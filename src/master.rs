@@ -173,6 +173,14 @@ fn read_current_inner(
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub version: String,
+    /// Dotted release of the tables (`1.3.0.300`), sent by the game since client 1.3. Provenance
+    /// only: kept in the source manifest, excluded from `content_sha256`, absent on older ones.
+    #[serde(
+        rename = "releaseVersion",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub release_version: Option<String>,
     pub files: Vec<Entry>,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -273,6 +281,10 @@ impl Manifest {
         }
         let manifest: Self = serde_json::from_slice(bytes).map_err(|_| MasterError::Format)?;
         if !safe_version(&manifest.version)
+            || manifest
+                .release_version
+                .as_deref()
+                .is_some_and(|v| !safe_version(v))
             || manifest.files.is_empty()
             || manifest.files.len() > 4096
         {

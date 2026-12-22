@@ -112,6 +112,11 @@ pub fn content_hash(
     source: &Manifest,
     inventory: &Inventory,
 ) -> Result<String, MasterError> {
+    // Provenance like `resource_version`: it must not change the identity of the tables.
+    let source = &Manifest {
+        release_version: None,
+        ..source.clone()
+    };
     let bytes=serde_json::to_vec(&serde_json::json!({"schema_version":1,"scope":scope,"source_manifest":source,"files":inventory.files})).map_err(|_|MasterError::Format)?;
     Ok(digest(&bytes))
 }

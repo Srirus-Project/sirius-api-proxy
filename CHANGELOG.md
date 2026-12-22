@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.7
+
+- Master manifests may carry `releaseVersion` (`1.3.0.300`), which the game sends since client 1.3.
+  The strict manifest parser rejected the new field, so every region failed with "Master validation
+  or storage failed" as soon as its `client_version` was raised. The value is validated, kept in the
+  stored and published source manifest, and optional. Like `resource_version` it is provenance and
+  not part of `content_sha256`: older manifests, snapshots and content hashes are unchanged. Other
+  unknown fields are still rejected.
+  - A `master_sync` consumer on 1.3.6 or older refuses manifests that carry the field. Upgrade
+    consumers before or together with the owner.
+- The protocol bundles are unchanged. JP 1.3.0 and Global 1.3.1 only add fields to the operations the
+  proxy uses.
+
 ## 1.3.6
 
 - Global protocol 1.0.3 is the default for HK/EN/KR (`protocol/global/1.0.3`, native codecs). It

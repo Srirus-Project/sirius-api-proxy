@@ -703,6 +703,7 @@ fn master_fixture() -> (
     use crate::master::{Entry, Manifest, MasterDecoder};
     let manifest = Manifest {
         version: "fixture-v1".into(),
+        release_version: None,
         files: vec![Entry {
             name: "MasterFixture.bin".into(),
             size: 160,
@@ -779,6 +780,27 @@ fn master_manifest_rejects_traversal_duplicates_bad_hash_and_unbounded_files() {
         .unwrap()
         .push(original["files"][0].clone());
     assert!(Manifest::parse(&serde_json::to_vec(&duplicate).unwrap()).is_err());
+}
+
+#[test]
+fn master_manifest_keeps_the_optional_release_version_and_stays_strict() {
+    use crate::master::Manifest;
+    let (manifest, _, _) = master_fixture();
+    // Manifests from before client 1.3 serialize to the same bytes, so content hashes hold.
+    let original = serde_json::to_value(manifest).unwrap();
+    assert!(original.get("releaseVersion").is_none());
+    let mut value = original.clone();
+    value["releaseVersion"] = json!("1.3.0.300");
+    let parsed = Manifest::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    assert_eq!(parsed.release_version.as_deref(), Some("1.3.0.300"));
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    for invalid in [json!("../escape"), json!(""), json!("1.3 0"), json!(1.3)] {
+        value["releaseVersion"] = invalid;
+        assert!(Manifest::parse(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
+    let mut unknown = original;
+    unknown["other"] = json!("x");
+    assert!(Manifest::parse(&serde_json::to_vec(&unknown).unwrap()).is_err());
 }
 
 #[test]
@@ -977,6 +999,7 @@ fn remote_master_config_at(root: &str, directory: &std::path::Path) -> Config {
 fn remote_master_manifest() -> Vec<u8> {
     let (mut manifest, _, _) = master_fixture();
     manifest.version = "master-fixture".into();
+    manifest.release_version = Some("1.3.0.300".into());
     serde_json::to_vec(&manifest).unwrap()
 }
 
@@ -17704,6 +17727,7 @@ fn install_plain_master(
     tables.sort_by_key(|(name, _)| *name);
     let source = crate::master::Manifest {
         version: version.into(),
+        release_version: None,
         files: tables
             .iter()
             .map(|(name, _)| crate::master::Entry {
