@@ -109,3 +109,98 @@ fn application_logging_off_text_bounds_and_invalid_output_are_enforced() {
             .is_ok_and(|c| c.validate().is_ok()));
     }
 }
+
+/// Writes two events for each target, one of a crate root and one of a module, and returns the names.
+macro_rules! log_events {
+    ($($name:literal),* $(,)?) => {{
+        $(
+            tracing::info!(target: $name, "root event");
+            tracing::info!(target: concat!($name, "::module"), "module event");
+        )*
+        [$($name),*]
+    }};
+}
+
+#[test]
+fn application_logging_accepts_exactly_the_crates_of_the_workspace() {
+    use crate::{
+        access_log::{Format, Output, Rotation},
+        application_log,
+    };
+    let manifest: toml_edit::DocumentMut = include_str!("../../../Cargo.toml").parse().unwrap();
+    let members = manifest["workspace"]["members"].as_array().unwrap();
+    let mut program: Vec<_> = members
+        .iter()
+        .map(|path| path.as_str().unwrap().strip_prefix("crates/").unwrap())
+        // Only dev-dependencies, so it cannot log in the program.
+        .filter(|name| *name != "sirius-testkit")
+        .chain([manifest["package"]["name"].as_str().unwrap()])
+        .map(|name| name.replace('-', "_"))
+        .collect();
+    program.sort();
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("application.log");
+    let config = application_log::Config {
+        level: application_log::Level::Trace,
+        format: Format::Json,
+        output: Output::File {
+            path: path.clone(),
+            rotation: Rotation::Never,
+            max_files: 1,
+        },
+        queue_capacity: 128,
+    };
+    let (subscriber, guard) = config.subscriber().unwrap();
+    let (written, _) = tracing::subscriber::with_default(subscriber, || {
+        let written = log_events![
+            "sirius_api",
+            "sirius_api_proxy",
+            "sirius_cache",
+            "sirius_client_auth",
+            "sirius_core",
+            "sirius_dispatch",
+            "sirius_game",
+            "sirius_global_sdk",
+            "sirius_http",
+            "sirius_internal",
+            "sirius_master",
+            "sirius_master_db",
+            "sirius_master_git",
+            "sirius_master_http",
+            "sirius_master_pipeline",
+            "sirius_net",
+            "sirius_postgres",
+            "sirius_protocol",
+            "sirius_registry",
+            "sirius_routing",
+            "sirius_telemetry",
+        ];
+        let refused = log_events![
+            "",
+            "hyper",
+            "reqwest",
+            "sirius",
+            "sirius_api_proxy_extra",
+            "sirius_ap",
+            "sirius_testkit",
+            "sqlx",
+        ];
+        (written, refused)
+    });
+    drop(guard);
+
+    assert_eq!(program, written);
+    assert_eq!(program, application_log::CRATES);
+    let expected: Vec<_> = written
+        .iter()
+        .flat_map(|name| [name.to_string(), format!("{name}::module")])
+        .collect();
+    let targets: Vec<_> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .map(|row| row["target"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(targets, expected);
+}

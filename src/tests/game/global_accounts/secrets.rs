@@ -36,8 +36,10 @@ async fn secrets_never_reach_logs_status_or_errors() {
         }
     }
     let buffer = Buffer::default();
+    // Everything the application log would write, and more: every level and every field.
+    let filter = crate::application_log::CRATES.map(|name| format!("{name}=trace"));
     let subscriber = tracing_subscriber::fmt()
-        .with_env_filter("sirius_api_proxy=trace")
+        .with_env_filter(filter.join(","))
         .with_writer(buffer.clone())
         .finish();
     // With a single registered dispatcher, tracing-core computes callsite interest from the

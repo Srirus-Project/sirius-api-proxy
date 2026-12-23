@@ -38,6 +38,12 @@ newlines in field values cannot forge extra log lines. Field strings are capped 
 on a UTF-8 boundary. Only application targets are enabled, even at debug/trace; dependency
 HTTP/TLS/debug payload logging is disabled. `RUST_LOG` is not an alternate configuration path.
 
+`target` is the Rust module that wrote the event. Its first part is the crate: `sirius_api_proxy` for
+the program itself, `sirius_game`, `sirius_dispatch`, `sirius_master_pipeline` and so on for the crates
+in `crates/` (with `_` for `-`). An event moves to another target when its code moves to another crate;
+up to 1.3.7 every target began with `sirius_api_proxy`. A log query should therefore select events by
+the fields `event` and `error_code`, or match every target that begins with `sirius_`.
+
 Allowed fields are message/event/stage/region/job_id/status/error_code, progress counters
 (completed/failed/total/bytes/cache_hits), listen/operation/attempt, the asset dispatch
 profile/target (a destination digest prefix) and the node routing node/cooldown_ms/failover

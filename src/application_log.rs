@@ -202,9 +202,7 @@ struct Record<'a> {
 }
 impl<S: Subscriber> Layer<S> for AppLayer {
     fn enabled(&self, metadata: &tracing::Metadata<'_>, _: Context<'_, S>) -> bool {
-        let target = metadata.target();
-        (target == APP_TARGET || target.starts_with(APP_PREFIX))
-            && self.config.level.accepts(metadata.level())
+        application_target(metadata.target()) && self.config.level.accepts(metadata.level())
     }
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let mut fields = Fields::default();
@@ -232,5 +230,34 @@ impl<S: Subscriber> Layer<S> for AppLayer {
         let _ = writeln!(self.writer.clone(), "{line}");
     }
 }
-const APP_TARGET: &str = "sirius_api_proxy";
-const APP_PREFIX: &str = "sirius_api_proxy::";
+/// Every crate of the program. Events of any other target are not written, so a crate that is missing
+/// here loses its log; a test compares the list with the workspace members.
+pub(crate) const CRATES: [&str; 21] = [
+    "sirius_api",
+    "sirius_api_proxy",
+    "sirius_cache",
+    "sirius_client_auth",
+    "sirius_core",
+    "sirius_dispatch",
+    "sirius_game",
+    "sirius_global_sdk",
+    "sirius_http",
+    "sirius_internal",
+    "sirius_master",
+    "sirius_master_db",
+    "sirius_master_git",
+    "sirius_master_http",
+    "sirius_master_pipeline",
+    "sirius_net",
+    "sirius_postgres",
+    "sirius_protocol",
+    "sirius_registry",
+    "sirius_routing",
+    "sirius_telemetry",
+];
+/// The target of an event is its module path unless the call site names one: a crate name, alone or
+/// followed by `::`.
+fn application_target(target: &str) -> bool {
+    let name = target.split_once("::").map_or(target, |(name, _)| name);
+    CRATES.contains(&name)
+}
