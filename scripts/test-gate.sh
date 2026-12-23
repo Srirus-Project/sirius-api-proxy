@@ -2,6 +2,7 @@
 # Test gate of this checkout. CI runs the same steps, one by one.
 #   scripts/test-gate.sh [step...]    without arguments: every step, in this order
 #     fmt check clippy test    format, build, lints and the tests that need nothing else
+#     msrv                     build with the rust-version of Cargo.toml, which rustup installs
 #     services                 the ignored tests that need PostgreSQL, Redis and GnuPG
 #     tooling                  the tests of the scripts in this directory
 # Step "services" expects an empty PostgreSQL 17 on 127.0.0.1 with the user "postgres" and the
@@ -13,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-all_steps=(fmt check clippy test services tooling)
+all_steps=(fmt check clippy test msrv services tooling)
 # The ignored tests of the current suite, without the manual measurement. A lower number means that
 # a filter or an attribute has silently taken some out.
 min_service_tests=16
@@ -45,6 +46,14 @@ run_services() {
   echo "test-gate: $passed service tests passed"
 }
 
+run_msrv() {
+  local version
+  version=$(sed -nE 's/^rust-version = "([0-9.]+)"$/\1/p' Cargo.toml)
+  [ -n "$version" ] || fail "no rust-version in Cargo.toml"
+  rustup toolchain install "$version" --profile minimal --no-self-update
+  cargo "+$version" check --locked --workspace
+}
+
 run_step() {
   echo "test-gate: step $1"
   case $1 in
@@ -52,6 +61,7 @@ run_step() {
     check) cargo check --locked --workspace --all-targets ;;
     clippy) cargo clippy --locked --workspace --all-targets --all-features -- -D warnings ;;
     test) cargo test --locked --workspace ;;
+    msrv) run_msrv ;;
     services) run_services ;;
     tooling) python3 -m unittest discover --start-directory scripts/tests ;;
   esac

@@ -4,9 +4,14 @@ from pathlib import Path
 import socket
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "test-gate.sh"
+RUSTUP = """#!/bin/sh
+echo "rustup $@" >> "$CARGO_LOG"
+exit "$STATUS"
+"""
 CARGO = """#!/bin/sh
 echo "$@" >> "$CARGO_LOG"
 echo "test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s"
@@ -20,8 +25,9 @@ class TestGate(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        (self.dir / "cargo").write_text(CARGO)
-        (self.dir / "cargo").chmod(0o755)
+        for name, text in {"cargo": CARGO, "rustup": RUSTUP}.items():
+            (self.dir / name).write_text(text)
+            (self.dir / name).chmod(0o755)
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(self.listener.close)
         self.services = {"SIRIUS_TEST_POSTGRES_PORT": str(self.listener.getsockname()[1]),
@@ -52,6 +58,15 @@ class TestGate(unittest.TestCase):
     def test_failed_step_stops_the_gate(self):
         self.assertNotEqual(self.gate("fmt", "test", status=1).returncode, 0)
         self.assertEqual(len(self.calls()), 1)
+
+    def test_msrv_checks_with_the_version_of_the_manifest(self):
+        result = self.gate("msrv")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = tomllib.loads((SCRIPT.parents[1] / "Cargo.toml").read_text(encoding="utf-8"))
+        version = manifest["workspace"]["package"]["rust-version"]
+        self.assertEqual(self.calls(), [f"rustup toolchain install {version} --profile minimal --no-self-update",
+                                        f"+{version} check --locked --workspace"])
+        self.assertNotEqual(self.gate("msrv", status=1).returncode, 0)
 
     def test_services_run_the_ignored_tests_one_after_another(self):
         result = self.gate("services", **self.services)

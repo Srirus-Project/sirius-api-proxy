@@ -15,7 +15,21 @@ fn dockerfile_stage<'a>(dockerfile: &'a str, header: &str) -> &'a str {
 fn dockerfile_caches_dependencies_before_sources() {
     let dockerfile = &lf(include_str!("../../../Dockerfile"));
     assert!(!dockerfile.contains("COPY . ."));
-    let chef = dockerfile_stage(dockerfile, "FROM rust:1.96-alpine AS chef");
+    // The builder follows the newest compiler. The oldest supported one has a CI job of its own.
+    let numbers = |version: &str| -> Vec<u32> {
+        let numbers = version.split('.').map(|number| number.parse().unwrap());
+        numbers.collect()
+    };
+    let compiler = (dockerfile.lines())
+        .find_map(|line| {
+            line.strip_prefix("FROM rust:")?
+                .strip_suffix("-alpine AS chef")
+        })
+        .expect("the first stage uses the official Rust image");
+    let manifest: toml_edit::DocumentMut = include_str!("../../../Cargo.toml").parse().unwrap();
+    let oldest = manifest["workspace"]["package"]["rust-version"].as_str();
+    assert!(numbers(compiler) >= numbers(oldest.unwrap()), "{compiler}");
+    let chef = dockerfile_stage(dockerfile, &format!("FROM rust:{compiler}-alpine AS chef"));
     assert!(chef.contains("cargo install cargo-chef --version 0.1.78 --locked"));
     let planner = dockerfile_stage(dockerfile, "FROM chef AS planner");
     // Without build.rs the recipe has no build script and cook skips the build-dependencies.

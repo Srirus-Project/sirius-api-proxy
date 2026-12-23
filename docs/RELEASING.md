@@ -21,8 +21,9 @@ or empty.
 
 ## Local gates
 
-1. Run the test gate: format, build, Clippy with all targets and features, the test suite, the tests
-   that need PostgreSQL, Redis and GnuPG, and the tests of the release scripts. In containers:
+1. Run the test gate: format, build, Clippy with all targets and features, the test suite, a build
+   with the oldest supported Rust, the tests that need PostgreSQL, Redis and GnuPG, and the tests of
+   the release scripts. In containers:
 
    ```sh
    docker compose -f scripts/test-gate.compose.yaml run --build --rm gate
@@ -54,9 +55,10 @@ or empty.
 ## Publication gate
 
 Every push to main and every pull request runs the CI workflow. Its last job, `CI OK`, passes only
-when every other job has passed: the Rust checks, the service tests, the Windows tests, the image with
-its offline smoke test, and the checks of the workflows and scripts. A skipped or cancelled job counts
-as a failure. Runs on main are never cancelled, so the head of every push gets a result.
+when every other job has passed: the Rust checks, the oldest supported Rust, the service tests, the
+Windows tests, the image with its offline smoke test, and the checks of the workflows and scripts. A
+skipped or cancelled job counts as a failure. Runs on main are never cancelled, so the head of every
+push gets a result.
 
 After review, explicitly configure Actions and registry permissions and create `vX.Y.Z` at the
 reviewed commit on main. The tag starts the release workflow:
