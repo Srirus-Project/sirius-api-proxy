@@ -1,0 +1,137 @@
+//! The notification worker of a region.
+
+use crate::{
+    client::GameClient,
+    tests::support::{config, notification_policy, peer_http_server, registry_fixture},
+};
+use std::{sync::Arc, time::Duration};
+
+#[tokio::test]
+async fn master_notification_worker_retries_failed_targets_without_rolling_back_or_resending_success(
+) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let (_root, _, output, _) = registry_fixture();
+    let before = std::fs::read(output.join("CURRENT")).unwrap();
+    let failures = Arc::new(AtomicBool::new(true));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new().fallback({
+        let failures = failures.clone();
+        let calls = calls.clone();
+        move || {
+            let failures = failures.clone();
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                if failures.load(Ordering::SeqCst) {
+                    (axum::http::StatusCode::SERVICE_UNAVAILABLE, "down")
+                } else {
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        "{\"status\":\"accepted\"}",
+                    )
+                }
+            }
+        }
+    });
+    let (origin, bad_server) = peer_http_server(app).await;
+    let good_calls = Arc::new(AtomicUsize::new(0));
+    let (good_origin, good_server) = peer_http_server(axum::Router::new().fallback({
+        let count = good_calls.clone();
+        move || {
+            let count = count.clone();
+            async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::ACCEPTED,
+                    "{\"status\":\"accepted\"}",
+                )
+            }
+        }
+    }))
+    .await;
+    let mut cfg = config();
+    cfg.master_directory = Some(output.clone());
+    let mut policy = notification_policy(origin);
+    let mut good = policy.targets[0].clone();
+    good.name = "healthy".into();
+    good.origin = good_origin;
+    policy.targets.push(good);
+    cfg.master_notify = Some(policy);
+    let mut worker =
+        crate::master_notify::Worker::new(&cfg, GameClient::new(cfg.clone()).unwrap()).unwrap();
+    assert!(worker.reconcile().await.is_err());
+    assert_eq!(good_calls.load(Ordering::SeqCst), 1);
+    failures.store(false, Ordering::SeqCst);
+    assert_eq!(worker.reconcile().await.unwrap(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(good_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(worker.reconcile().await.unwrap(), 0);
+    assert_eq!(std::fs::read(output.join("CURRENT")).unwrap(), before);
+    // Startup reconciliation and timed retry work without an in-memory signal.
+    failures.store(true, Ordering::SeqCst);
+    cfg.master_notify.as_mut().unwrap().interval_seconds = 10;
+    let fresh =
+        crate::master_notify::Worker::new(&cfg, GameClient::new(cfg.clone()).unwrap()).unwrap();
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(fresh.run(rx));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while good_calls.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    failures.store(false, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while calls.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(good_calls.load(Ordering::SeqCst), 2);
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    bad_server.abort();
+    good_server.abort();
+}
+
+#[tokio::test]
+async fn master_notification_shutdown_cancels_active_delivery_without_publication_changes() {
+    let (_root, _, output, _) = registry_fixture();
+    let before = std::fs::read(output.join("CURRENT")).unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let app = axum::Router::new().fallback({
+        let entered = entered.clone();
+        move || {
+            let entered = entered.clone();
+            async move {
+                entered.notify_one();
+                std::future::pending::<axum::http::StatusCode>().await
+            }
+        }
+    });
+    let (origin, server) = peer_http_server(app).await;
+    let mut cfg = config();
+    cfg.master_directory = Some(output.clone());
+    let mut policy = notification_policy(origin);
+    policy.request_timeout_ms = 30_000;
+    cfg.master_notify = Some(policy);
+    let worker =
+        crate::master_notify::Worker::new(&cfg, GameClient::new(cfg.clone()).unwrap()).unwrap();
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(worker.run(rx));
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap();
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(output.join("CURRENT")).unwrap(), before);
+    server.abort();
+}
