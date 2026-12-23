@@ -6,6 +6,7 @@ use sqlx::{
     ConnectOptions, PgPool, Row,
 };
 use std::{
+    net::IpAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -106,10 +107,7 @@ impl Config {
             || !(1..=10000).contains(&self.keep_snapshots)
             || !(1..=64).contains(&self.max_read_connections)
             || (self.plaintext_loopback
-                && !self
-                    .host
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback()))
+                && !self.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
             || (self.plaintext_loopback && self.root_certificate.is_some())
         {
             return Err(Error::Config);
@@ -175,6 +173,9 @@ impl Config {
                 ("lock_timeout", deadline.as_millis().to_string()),
             ])
             .disable_statement_logging();
+        if let Ok(address) = self.host.parse::<IpAddr>() {
+            options = options.hostaddr(address);
+        }
         if let Some(path) = &self.root_certificate {
             options = options.ssl_root_cert(path);
         }
@@ -187,10 +188,10 @@ impl Config {
 ///
 /// SQLx also reads PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE, PGSSLMODE and PGAPPNAME, but
 /// every one of those is unconditionally replaced by an explicit value, and PGPASSFILE is only
-/// consulted by the password-file lookup this transport never uses. PGHOSTADDR depends on its
-/// value, see [`ambient_address_redirects`]. Server installation variables (PGDATA, PGBIN,
-/// PGROOT, ...) are not client configuration at all. Hosts with PostgreSQL tooling (including
-/// GitHub Windows runners, which set PGUSER and PGPASSWORD) therefore keep working.
+/// consulted by the password-file lookup this transport never uses. PGHOSTADDR depends on the
+/// configured host, see [`ambient_address_redirects`]. Server installation variables (PGDATA,
+/// PGBIN, PGROOT, ...) are not client configuration at all. Hosts with PostgreSQL tooling
+/// (including GitHub Windows runners, which set PGUSER and PGPASSWORD) therefore keep working.
 ///
 /// Review this list whenever SQLx is upgraded; last done for 0.9.1. The tests below fail when a
 /// known libpq variable starts to survive.
@@ -200,14 +201,13 @@ pub(crate) fn ambient_libpq_configuration(is_set: impl Fn(&str) -> bool) -> bool
     INHERITED_LIBPQ_VARIABLES.iter().any(|name| is_set(name))
 }
 /// Since SQLx 0.9.1 the explicit host no longer replaces PGHOSTADDR: SQLx connects to that
-/// address, uses the host only to verify the certificate, and has no way to unset it. Refuse an
-/// address other than the configured one instead of sending the credentials there. SQLx ignores
-/// a value that is not an IP address, so that one is harmless.
+/// address and uses the host only to verify the certificate. An IP address as host is also set as
+/// the explicit address in `connect_options` and wins. For a DNS name there is no way to unset the
+/// variable, so refuse it instead of sending the credentials to another server. SQLx ignores a
+/// value that is not an IP address, so that one is harmless.
 fn ambient_address_redirects(host: &str, address: Option<&str>) -> bool {
-    use std::net::IpAddr;
-    address
-        .and_then(|value| value.parse::<IpAddr>().ok())
-        .is_some_and(|address| host.parse::<IpAddr>() != Ok(address))
+    let is_address = |value: &str| value.parse::<IpAddr>().is_ok();
+    !is_address(host) && address.is_some_and(is_address)
 }
 struct Snapshot {
     manifest: PublishedManifest,
@@ -880,10 +880,9 @@ mod tests {
     fn ambient_host_address_is_refused_only_when_it_redirects() {
         for (host, address, redirects) in [
             ("db.example", Some("203.0.113.9"), true),
-            ("127.0.0.1", Some("203.0.113.9"), true),
-            ("127.0.0.1", Some("::1"), true),
-            ("127.0.0.1", Some("127.0.0.1"), false),
-            ("::1", Some("0:0:0:0:0:0:0:1"), false),
+            ("db.example", Some("::1"), true),
+            ("127.0.0.1", Some("203.0.113.9"), false),
+            ("::1", Some("203.0.113.9"), false),
             ("db.example", Some("db.example"), false),
             ("db.example", Some(""), false),
             ("db.example", None, false),
@@ -978,7 +977,19 @@ mod tests {
         );
     }
     fn check_libpq_variables(password_env: &str) {
-        for (host, plaintext_loopback) in [("db.example", false), ("127.0.0.1", true)] {
+        const REFUSED: [&str; 5] = [
+            "PGHOSTADDR",
+            "PGOPTIONS",
+            "PGSSLCERT",
+            "PGSSLKEY",
+            "PGSSLROOTCERT",
+        ];
+        for (host, plaintext_loopback, expected) in [
+            ("db.example", false, &REFUSED[..]),
+            // An IP address as host leaves nothing for PGHOSTADDR to redirect.
+            ("192.0.2.7", false, &REFUSED[1..]),
+            ("127.0.0.1", true, &REFUSED[1..]),
+        ] {
             let config = Config {
                 host: host.into(),
                 port: port(),
@@ -1007,16 +1018,7 @@ mod tests {
                     Err(error) => panic!("{name}: {error}"),
                 }
             }
-            assert_eq!(
-                refused,
-                [
-                    "PGHOSTADDR",
-                    "PGOPTIONS",
-                    "PGSSLCERT",
-                    "PGSSLKEY",
-                    "PGSSLROOTCERT"
-                ]
-            );
+            assert_eq!(refused, expected, "{host}");
         }
     }
 }

@@ -192,10 +192,11 @@ fn master_database_rejects_only_inherited_libpq_client_environment() {
     for name in ["PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGOPTIONS"] {
         assert!(ambient(|n| n == name), "{name}");
     }
-    // SQLx reads these too, but explicit values always replace them (checked below against the
-    // real process environment); PGPASSFILE is never consulted. Server installation variables
-    // are set wherever PostgreSQL is installed (GitHub Windows runners also set PGUSER and
-    // PGPASSWORD) and must not disable the database transport.
+    // SQLx reads these too, but explicit values replace them (checked below against the real
+    // process environment). Only PGHOSTADDR also depends on the configured host and has a check
+    // of its own. PGPASSFILE is never consulted. Server installation variables are set wherever
+    // PostgreSQL is installed (GitHub Windows runners also set PGUSER and PGPASSWORD) and must
+    // not disable the database transport.
     for name in [
         "PGHOST",
         "PGHOSTADDR",

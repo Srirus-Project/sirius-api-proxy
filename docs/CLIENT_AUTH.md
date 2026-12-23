@@ -23,7 +23,7 @@ client_auth:
 
 The database transport follows [MASTER_DATABASE.md](MASTER_DATABASE.md): verified TLS by default,
 password by environment reference, and ambient libpq client settings (`PGSSLROOTCERT`,
-`PGSSLCERT`, `PGSSLKEY`, `PGOPTIONS`, and a `PGHOSTADDR` that differs from `host`) rejected.
+`PGSSLCERT`, `PGSSLKEY`, `PGOPTIONS`, and `PGHOSTADDR` when `host` is a DNS name) rejected.
 Sirius never creates or changes this schema; the issuing system owns it:
 
 ```sql

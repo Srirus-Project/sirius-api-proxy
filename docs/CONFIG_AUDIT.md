@@ -258,9 +258,9 @@ Other environment reads in Sirius:
   `SIRIUS_GLOBAL_SDK_APP_KEY` (`src/main.rs:419-423`); the service reads it from
   `global_login.sdk_app_key_env` (same default, `src/global_account.rs:48-60`, `src/client.rs:1448`).
 - PostgreSQL connections refuse to start while `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY` or
-  `PGOPTIONS` is set, or `PGHOSTADDR` names an address other than `host`; other SQLx-read `PG*`
+  `PGOPTIONS` is set, or `PGHOSTADDR` is an IP address and `host` a DNS name; other SQLx-read `PG*`
   variables are always overridden by explicit configuration
-  (`src/master_database.rs:148-156,184-211`).
+  (`src/master_database.rs:150-157,179-214`).
 
 ## Decisions
 
