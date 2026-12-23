@@ -2755,6 +2755,7 @@ dependencies = [
  "serde_json",
  "sirius-testkit",
  "tempfile",
+ "thiserror",
  "toml_edit",
  "tracing",
  "tracing-appender",

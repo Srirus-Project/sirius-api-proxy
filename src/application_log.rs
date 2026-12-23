@@ -1,6 +1,6 @@
 //! Application-only structured events, separate from HTTP access logs.
-use crate::access_log::{Format, Output};
 use serde::{Deserialize, Serialize};
+use sirius_telemetry::sink::{Format, Output};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -11,7 +11,7 @@ use tracing::{
     field::{Field, Visit},
     Event, Subscriber,
 };
-use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
+use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_subscriber::{
     layer::{Context, SubscriberExt},
     Layer,
@@ -66,14 +66,9 @@ fn invalid() -> io::Error {
 }
 impl Config {
     pub fn validate(&self) -> io::Result<()> {
-        crate::access_log::Config {
-            format: self.format.clone(),
-            output: self.output.clone(),
-            queue_capacity: self.queue_capacity,
-            ..Default::default()
-        }
-        .validate()
-        .map_err(|_| invalid())
+        self.output
+            .validate(self.queue_capacity)
+            .map_err(|_| invalid())
     }
     /// CLI bootstrap reads only the root logging section; the command validates the full config.
     pub fn from_file(path: Option<&Path>) -> io::Result<Self> {
@@ -100,11 +95,10 @@ impl Config {
     pub(crate) fn subscriber(
         &self,
     ) -> io::Result<(impl Subscriber + Send + Sync + 'static, WorkerGuard)> {
-        self.validate()?;
-        let (writer, guard) = NonBlockingBuilder::default()
-            .buffered_lines_limit(self.queue_capacity)
-            .lossy(true)
-            .finish(self.output.writer().map_err(|_| invalid())?);
+        let (writer, guard) = self
+            .output
+            .open(self.queue_capacity)
+            .map_err(|_| invalid())?;
         Ok((
             tracing_subscriber::registry().with(AppLayer {
                 config: self.clone(),

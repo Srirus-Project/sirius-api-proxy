@@ -11,48 +11,13 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Write},
     net::{IpAddr, SocketAddr},
-    path::PathBuf,
     sync::Arc,
     time::Instant,
 };
-use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
+use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 
-#[derive(Clone, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Format {
-    #[default]
-    Json,
-    Text,
-}
-#[derive(Clone, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Rotation {
-    Never,
-    Hourly,
-    #[default]
-    Daily,
-}
-#[derive(Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Output {
-    Stdout {},
-    Stderr {},
-    File {
-        path: PathBuf,
-        #[serde(default)]
-        rotation: Rotation,
-        #[serde(default = "max_files")]
-        max_files: usize,
-    },
-}
-impl Default for Output {
-    fn default() -> Self {
-        Self::Stdout {}
-    }
-}
-fn max_files() -> usize {
-    7
-}
+pub use sirius_telemetry::sink::{Format, Output, Rotation};
+
 fn queue_capacity() -> usize {
     4096
 }
@@ -82,20 +47,9 @@ impl Default for Config {
 impl Config {
     pub fn validate(&self) -> io::Result<()> {
         self.trust()?;
-        if !(1..=65536).contains(&self.queue_capacity) {
-            return Err(invalid());
-        }
-        if let Output::File {
-            path, max_files, ..
-        } = &self.output
-        {
-            if path.file_name().and_then(|p| p.to_str()).is_none()
-                || !(1..=3650).contains(max_files)
-            {
-                return Err(invalid());
-            }
-        }
-        Ok(())
+        self.output
+            .validate(self.queue_capacity)
+            .map_err(|_| invalid())
     }
     fn trust(&self) -> io::Result<Trust> {
         if self.trusted_proxies.len() > 128 {
@@ -191,14 +145,13 @@ struct Inner {
 pub struct AccessLog(Arc<Inner>);
 impl AccessLog {
     pub fn new(config: Config) -> io::Result<Self> {
-        config.validate()?;
-        let writer = config.output.writer()?;
-        let (writer, guard) = NonBlockingBuilder::default()
-            .buffered_lines_limit(config.queue_capacity)
-            .lossy(true)
-            .finish(writer);
+        let trust = config.trust()?;
+        let (writer, guard) = config
+            .output
+            .open(config.queue_capacity)
+            .map_err(|_| invalid())?;
         Ok(Self(Arc::new(Inner {
-            trust: config.trust()?,
+            trust,
             config,
             writer,
             _guard: guard,
@@ -293,40 +246,4 @@ async fn access(State(log): State<AccessLog>, mut request: Request, next: Next) 
         .headers_mut()
         .insert("x-request-id", id.parse().expect("generated UUID header"));
     response
-}
-
-impl Output {
-    pub(crate) fn writer(&self) -> io::Result<Box<dyn Write + Send>> {
-        Ok(match self {
-            Output::Stdout {} => Box::new(io::stdout()) as Box<dyn Write + Send>,
-            Output::Stderr {} => Box::new(io::stderr()),
-            Output::File {
-                path,
-                rotation,
-                max_files,
-            } => {
-                let directory = path
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(std::path::Path::new("."));
-                let name = path
-                    .file_name()
-                    .and_then(|p| p.to_str())
-                    .ok_or_else(invalid)?;
-                let rotation = match rotation {
-                    Rotation::Never => tracing_appender::rolling::Rotation::NEVER,
-                    Rotation::Hourly => tracing_appender::rolling::Rotation::HOURLY,
-                    Rotation::Daily => tracing_appender::rolling::Rotation::DAILY,
-                };
-                Box::new(
-                    tracing_appender::rolling::Builder::new()
-                        .rotation(rotation)
-                        .filename_prefix(name)
-                        .max_log_files(*max_files)
-                        .build(directory)
-                        .map_err(|_| invalid())?,
-                )
-            }
-        })
-    }
 }
