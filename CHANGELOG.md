@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- Security updates of the locked dependencies. No configuration or protocol changes. An advisory
+  check of `Cargo.lock` now reports only that `chrono` is unmaintained (RUSTSEC-2026-0543), for
+  which no fixed release exists.
+  - Certificate checks: `webpki-roots`, `webpki-root-certs` and `rustls-webpki` no longer trust the
+    emSign intermediates whose private key is public (RUSTSEC-2026-0381, -0382, -0383). rustls also
+    rejects handshake messages sent at the wrong encryption level (RUSTSEC-2026-0285) and gets the
+    fixes for RUSTSEC-2026-0346, -0348 and -0349.
+  - HTTP/2: a client could make the listener queue empty DATA frames without limit, before any
+    token check (RUSTSEC-2026-0258). Such a connection is now closed. A response that is dropped
+    while its request is still open returns its share of the connection window at once.
+  - JSON: nested raw values could overflow the stack and end the process (RUSTSEC-2026-0650).
+  - Without a known way to reach them in this service: tokio, url, zstd, rustix and ctutils, and
+    quinn and SQLite, which are in the lock file but not compiled.
+- **Check before the rollout.** The new root store drops 22 old roots. An endpoint whose chain ends
+  in one of them becomes unreachable. The built-in store is used for the game API (JP, HK, EN and
+  KR), an HTTPS upstream proxy, PostgreSQL and `rediss://`; look up who issued the certificate of
+  each. The CDN, SDK, peer, notification and dispatch clients use the system store.
+  - Dropped: Atos TrustedRoot 2011; Certigna; certSIGN ROOT CA; COMODO Certification Authority;
+    DigiCert Assured ID, Global and High Assurance EV Root CA; emSign ECC Root CA G3 and C3, emSign
+    Root CA C1; FIRMAPROFESIONAL CA ROOT-A WEB; GTS Root R2; QuoVadis Root CA 2 and 3; Secure
+    Global CA; SecureSign Root CA12; SecureTrust CA; SwissSign Gold CA G2; TeliaSonera Root CA v1;
+    Trustwave Global, Global ECC P256 and Global ECC P384 Certification Authority.
+
 ## 1.3.7
 
 - Master manifests may carry `releaseVersion` (`1.3.0.300`), which the game sends since client 1.3.
