@@ -1,5 +1,9 @@
 use crate::error::AppError;
 use serde::Deserialize;
+use sirius_core::{
+    family::Family,
+    names::{cdn_root, https_root},
+};
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 #[derive(Clone, Deserialize)]
@@ -257,60 +261,16 @@ pub enum CdnAuthorization {
     None,
 }
 
-pub(crate) fn secret(name: &str) -> Result<String, AppError> {
-    let value =
-        std::env::var(name).map_err(|_| AppError::Config("missing secret environment variable"))?;
-    if value.is_empty() || value.parse::<hyper::header::HeaderValue>().is_err() {
-        return Err(AppError::Config(
-            "empty or invalid secret environment variable",
-        ));
-    }
-    Ok(value)
-}
-
-pub(crate) fn https_root(value: &str) -> bool {
-    url::Url::parse(value).is_ok_and(|u| {
-        u.scheme() == "https"
-            && u.host_str().is_some()
-            && u.username().is_empty()
-            && u.password().is_none()
-            && u.query().is_none()
-            && u.fragment().is_none()
-            && u.path() == "/"
-            && !value.ends_with('/')
-    })
-}
-
-pub(crate) fn cdn_root(value: &str) -> bool {
-    url::Url::parse(value).is_ok_and(|u| {
-        u.scheme() == "https"
-            && u.host_str().is_some()
-            && u.username().is_empty()
-            && u.password().is_none()
-            && u.query().is_none()
-            && u.fragment().is_none()
-            && !value.ends_with('/')
-            && !value.contains('%')
-            && !value.contains('\\')
-            && !value.split('/').any(|s| matches!(s, "." | ".."))
-            && u.path().split('/').all(|s| {
-                s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_ .".contains(&b))
-                    && !s.contains(' ')
-            })
-    })
-}
 impl Config {
     pub fn platform(&self) -> crate::region::Platform {
         self.platform.unwrap_or(self.region.default_platform())
     }
     pub fn protocol_path(&self) -> std::path::PathBuf {
-        if self.region.family() == "global"
-            && self.protocol_directory == default_protocol_directory()
-        {
-            default_global_protocol_directory()
-        } else {
-            self.protocol_directory.clone()
+        match self.region.family() {
+            Family::Global if self.protocol_directory == default_protocol_directory() => {
+                default_global_protocol_directory()
+            }
+            Family::Jp | Family::Global | Family::Cn => self.protocol_directory.clone(),
         }
     }
     pub fn validate(&self) -> Result<(), AppError> {
@@ -427,7 +387,7 @@ impl Config {
                 CdnAuthorization::None => {
                     // JP Master requires its credential; anonymous access is verified only for
                     // Global. A configured credential for the same root would be ambiguous.
-                    if self.region.family() != "global"
+                    if !self.region.family().allows_anonymous_cdn()
                         || update.username_env.is_some()
                         || self.cdn_credential_env.contains_key(&self.default_cdn_root)
                     {
@@ -439,7 +399,7 @@ impl Config {
             }
         }
         if let Some(snapshot) = &self.resource_snapshot {
-            if self.region.family() != "global" {
+            if !self.region.family().builds_snapshots_from_catalog() {
                 return Err(AppError::Config(
                     "resource_snapshot is only for HK/EN/KR; JP resource snapshots come from x-asset-version",
                 ));

@@ -1,13 +1,13 @@
 //! Owner-to-consumer Master synchronization using pinned plaintext manifests.
 use crate::{
     client::GameClient,
-    config::secret,
     error::AppError,
     master::{self, MasterError},
-    master_registry::{self, PublishedManifest, Scope},
+    master_registry::{self, PublishedManifest},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sirius_core::{scope::Scope, secret::secret};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 #[derive(Clone, Deserialize)]
@@ -338,7 +338,8 @@ impl Syncer {
                 )
                 .await?
             };
-            if bytes.len() as u64 != file.size || master_registry::digest(&bytes) != file.sha256 {
+            if bytes.len() as u64 != file.size || sirius_core::digest::digest(&bytes) != file.sha256
+            {
                 return Err(Error::Integrity);
             }
             tokio::fs::write(staging.path().join(&file.name), bytes)

@@ -210,7 +210,7 @@ async fn database_status_documents_after_a_publication_are_recorded() {
     // The scope of this run is part of the content hash.
     for document in reports.documents.values_mut() {
         let hash = document["last_success"]["content_sha256"].take();
-        assert!(crate::master_registry::hash_valid(hash.as_str().unwrap()));
+        assert!(sirius_core::digest::hash_valid(hash.as_str().unwrap()));
     }
     reports.check("database_published");
 }

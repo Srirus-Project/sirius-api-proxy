@@ -5,7 +5,12 @@ use serde::{
     de::{Deserializer, MapAccess, SeqAccess, Visitor},
     Deserialize, Serialize,
 };
-use sha2::{Digest, Sha256};
+use sirius_core::{
+    digest::digest,
+    file_lock::Exclusive,
+    files::sync_existing_file,
+    names::{safe_component, safe_version},
+};
 use std::{
     collections::BTreeSet,
     fmt, fs,
@@ -39,7 +44,7 @@ pub enum MasterError {
 }
 
 pub(crate) struct WriterLock {
-    _file: crate::file_lock::Exclusive,
+    _file: Exclusive,
 }
 impl WriterLock {
     pub(crate) fn acquire(directory: &Path) -> Result<Self, MasterError> {
@@ -50,7 +55,7 @@ impl WriterLock {
             .read(true)
             .write(true)
             .open(directory.join(".writer.lock"))?;
-        let file = crate::file_lock::Exclusive::acquire(file).map_err(|_| MasterError::Busy)?;
+        let file = Exclusive::acquire(file).map_err(|_| MasterError::Busy)?;
         Ok(Self { _file: file })
     }
 }
@@ -131,7 +136,7 @@ fn read_current_inner(
             return Err(MasterError::NotFound);
         }
         let bytes = read_bounded(&directory.join(format!("{table}.json")), MAX_JSON)?;
-        let sha256 = crate::master_registry::digest(&bytes);
+        let sha256 = digest(&bytes);
         let indexed = crate::master_registry::verify_indexed_digest(
             &directory,
             &manifest,
@@ -158,7 +163,7 @@ fn read_current_inner(
             status["resource_version"] = resource.into();
         }
         let bytes = serde_json::to_vec(&status).map_err(|_| MasterError::Format)?;
-        (crate::master_registry::digest(&bytes), bytes, false)
+        (digest(&bytes), bytes, false)
     };
     Ok((
         MasterDocument {
@@ -239,28 +244,6 @@ pub fn key_from_hex(value: &str) -> Result<[u8; 32], MasterError> {
         *b = u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).map_err(|_| MasterError::Key)?;
     }
     Ok(key)
-}
-pub(crate) fn safe_component(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-// Master versions may contain a version/hash pair, but never arbitrary paths.
-pub(crate) fn safe_version(value: &str) -> bool {
-    let mut parts = value.split('/');
-    let version = parts.next().unwrap_or_default();
-    let hash = parts.next();
-    !version.is_empty()
-        && version.len() <= 128
-        && value.len() <= 256
-        && !matches!(version, "." | "..")
-        && version
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        && hash.is_none_or(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        && parts.next().is_none()
 }
 pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, MasterError> {
     let file = fs::File::open(path)?;
@@ -378,9 +361,7 @@ impl MasterDecoder {
         if data.len() as u64 > MAX_ENCRYPTED {
             return Err(MasterError::Limit);
         }
-        if data.len() as u64 != entry.size
-            || !format!("{:x}", Sha256::digest(data)).eq_ignore_ascii_case(&entry.hash)
-        {
+        if data.len() as u64 != entry.size || !digest(data).eq_ignore_ascii_case(&entry.hash) {
             return Err(MasterError::Integrity);
         }
         let ciphertext = data.get(32..).ok_or(MasterError::Cipher)?;
@@ -404,16 +385,6 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), MasterError> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
-}
-/// Flush an existing, already-written file to stable storage. Unix can fsync a read-only
-/// descriptor. Windows FlushFileBuffers requires a handle with write access and fails with
-/// ERROR_ACCESS_DENIED on a read-only one, so open it writable there (never created or truncated).
-pub(crate) fn sync_existing_file(path: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    let file = fs::OpenOptions::new().write(true).open(path)?;
-    #[cfg(not(windows))]
-    let file = fs::File::open(path)?;
-    file.sync_all()
 }
 // Unix supports fsync on directory handles. Windows File::open cannot open a
 // directory as a normal file. Every data file and CURRENT is still synced
@@ -588,9 +559,7 @@ pub(crate) fn prepare_registry(
             return Err(MasterError::Format);
         }
         let bytes = read_bounded(&path, entry.size)?;
-        if bytes.len() as u64 != entry.size
-            || crate::master_registry::digest(&bytes) != entry.sha256
-        {
+        if bytes.len() as u64 != entry.size || digest(&bytes) != entry.sha256 {
             return Err(MasterError::Integrity);
         }
         validate_json(&bytes).map_err(|_| MasterError::Format)?;

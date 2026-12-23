@@ -16,7 +16,6 @@ mod native;
 mod path_health;
 mod proto_source;
 mod routes;
-mod single_flight;
 
 pub mod region;
 
@@ -69,8 +68,6 @@ pub mod master_git_worker;
 
 pub mod master_database;
 pub mod master_database_worker;
-
-mod file_lock;
 
 pub mod registry_service;
 

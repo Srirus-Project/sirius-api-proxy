@@ -1,11 +1,9 @@
 //! Explicit per-region CONNECT transport beneath the game's verified TLS/HTTP2 layer.
-use crate::{
-    config::{secret, UpstreamConfig},
-    error::AppError,
-};
+use crate::{config::UpstreamConfig, error::AppError};
 use hyper::Uri;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder, MaybeHttpsStream};
 use hyper_util::{client::legacy::connect::HttpConnector, rt::TokioIo};
+use sirius_core::secret::secret;
 use std::{
     future::Future,
     io,

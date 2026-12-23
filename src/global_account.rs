@@ -9,6 +9,10 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sirius_core::{
+    files::{private_options, read_private_file},
+    secret::secret,
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
@@ -167,7 +171,7 @@ impl Identity {
         let mut players = BTreeMap::new();
         for (name, pin) in file.players {
             let region = Region::from_config_name(&name)
-                .filter(|r| r.family() == "global")
+                .filter(|r| r.family().logs_in_through_sdk())
                 .ok_or_else(invalid)?;
             if !header_value(&pin.expected_player_id) {
                 return Err(invalid());
@@ -181,7 +185,7 @@ impl Identity {
         })
     }
     pub fn load(path: &Path) -> Result<Self, AppError> {
-        let bytes = crate::accounts::read_private_file(
+        let bytes = read_private_file(
             path,
             MAX_IDENTITY_BYTES,
             "Global identity file unavailable",
@@ -331,19 +335,13 @@ pub struct BootstrapOptions {
     pub create_sdk_guest: bool,
 }
 
-fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
-}
 fn write_private(path: &Path, value: &Value) -> Result<(), &'static str> {
     use std::io::Write;
-    let mut file = create_private(path).map_err(|_| "cannot create the private output file")?;
+    let mut file = private_options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|_| "cannot create the private output file")?;
     let bytes = serde_json::to_vec_pretty(value).map_err(|_| "cannot encode output")?;
     file.write_all(&bytes)
         .and_then(|_| file.sync_all())
@@ -361,7 +359,7 @@ pub(crate) fn attempt_marker(identity: &Path) -> PathBuf {
 /// attempt marker is created before the request; an existing marker or identity file refuses,
 /// so an uncertain outcome is never repeated automatically.
 pub async fn bootstrap(options: &BootstrapOptions) -> Result<Value, &'static str> {
-    let device_bytes = crate::accounts::read_private_file(
+    let device_bytes = read_private_file(
         &options.device_file,
         MAX_IDENTITY_BYTES,
         "device file unavailable",
@@ -409,7 +407,7 @@ pub async fn bootstrap(options: &BootstrapOptions) -> Result<Value, &'static str
             "note": "pass --create-sdk-guest to create one SDK guest identity; it is not repeated",
         }));
     }
-    let app_key = crate::config::secret(&options.app_key_env)
+    let app_key = secret(&options.app_key_env)
         .map_err(|_| "the SDK app key environment variable is missing or invalid")?;
     let client = SdkClient::new(
         &options.sdk_origin,

@@ -6,6 +6,7 @@ use crate::tests::support::{
 use prost::Message;
 use prost_reflect::DynamicMessage;
 use serde_json::Value;
+use sirius_core::family::Family;
 use std::collections::BTreeMap;
 
 // Per-stage latency measurement (manual; never asserts timings).
@@ -254,13 +255,18 @@ fn perf_stages() {
     // so both rows run the full production decode, JSON conversion included.
     let mut ranking = None;
     for (family, directory, routes) in [
-        ("jp", crate::config::default_protocol_directory(), ROUTES),
         (
-            "global",
+            Family::Jp,
+            crate::config::default_protocol_directory(),
+            ROUTES,
+        ),
+        (
+            Family::Global,
             crate::config::default_global_protocol_directory(),
             GLOBAL_ROUTES,
         ),
     ] {
+        let family_name = family.name();
         let native = ProtocolBundle::load(&directory).unwrap();
         assert_eq!(native.status.codec, "native");
         let dynamic = ProtocolBundle {
@@ -283,20 +289,20 @@ fn perf_stages() {
             let name = route.rsplit_once('.').map_or(*route, |(_, name)| name);
             for (codec, bundle) in [("native", &native), ("dynamic", &dynamic)] {
                 perf_measure(
-                    &format!("codec.{family}.{name}.decode.{codec}"),
+                    &format!("codec.{family_name}.{name}.decode.{codec}"),
                     bytes.len(),
                     20,
                     none,
                     |_| bundle.decode(route, black_box(&bytes)).unwrap(),
                 );
             }
-            if family == "jp" && *route == EVENT_RANKING {
+            if family == Family::Jp && *route == EVENT_RANKING {
                 ranking = Some(decoded);
             }
         }
         for (codec, bundle) in [("native", &native), ("dynamic", &dynamic)] {
             perf_measure(
-                &format!("codec.{family}.encode_all_routes.{codec}"),
+                &format!("codec.{family_name}.encode_all_routes.{codec}"),
                 0,
                 20,
                 || inputs.clone(),

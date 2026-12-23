@@ -1,7 +1,8 @@
 //! Bounded owner-to-consumer wakeup delivery. Acceptance is not synchronization success.
-use crate::{master_registry::Scope, master_sync::UpdateHint};
+use crate::master_sync::UpdateHint;
 use reqwest::{header, StatusCode};
 use serde::Deserialize;
+use sirius_core::scope::Scope;
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
@@ -217,7 +218,7 @@ pub(crate) fn validate_tokens(
     let mut outgoing = Vec::new();
     for c in configs {
         for target in c.master_notify.iter().flat_map(|n| &n.targets) {
-            let token = crate::config::secret(&target.token_env)?;
+            let token = sirius_core::secret::secret(&target.token_env)?;
             if protected.contains(&token)
                 || outgoing
                     .iter()
@@ -243,7 +244,7 @@ impl Targets {
                 target.name.clone(),
                 Target::new(
                     &target.origin,
-                    &crate::config::secret(&target.token_env)?,
+                    &sirius_core::secret::secret(&target.token_env)?,
                     scope.clone(),
                     target.regional_paths,
                     target.allow_http,

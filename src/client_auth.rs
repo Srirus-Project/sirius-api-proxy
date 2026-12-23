@@ -120,8 +120,8 @@ impl Authenticator {
         protected: &[String],
     ) -> Result<Self, AppError> {
         config.validate()?;
-        let key = crate::config::secret(&config.signing_key_env)?;
-        let password = crate::config::secret(&config.database.password_env)?;
+        let key = sirius_core::secret::secret(&config.signing_key_env)?;
+        let password = sirius_core::secret::secret(&config.database.password_env)?;
         if key.len() < 32 || key.len() > 4096 || key == password || protected.contains(&key) {
             return Err(AppError::Config(
                 "client token signing key must be at least 32 bytes and distinct from other credentials",

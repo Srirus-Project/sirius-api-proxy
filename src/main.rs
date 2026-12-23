@@ -183,7 +183,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let deployment = DeploymentConfig::parse(&std::fs::read_to_string(path)?)?;
         sirius_api_proxy::region::warn_deprecated_alias();
         let config = deployment.single()?;
-        let scope = sirius_api_proxy::master_registry::Scope {
+        let scope = sirius_core::scope::Scope {
             region: config.region,
             environment: config.environment.clone(),
             platform: config.platform(),

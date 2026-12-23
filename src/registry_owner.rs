@@ -1,7 +1,8 @@
 //! Standalone owner synchronization and optional transactional database publication.
-use crate::{error::AppError, master_database as db, master_registry::Scope, master_sync};
+use crate::{error::AppError, master_database as db, master_sync};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sirius_core::scope::Scope;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{Notify, RwLock};
 #[derive(Clone, Deserialize)]
@@ -103,7 +104,7 @@ impl Worker {
         if !self.has_source() {
             return Err(AppError::NotFound);
         }
-        if hint.scope != self.scope || !crate::master_registry::hash_valid(&hint.content_sha256) {
+        if hint.scope != self.scope || !sirius_core::digest::hash_valid(&hint.content_sha256) {
             return Err(AppError::InvalidRequest);
         }
         self.refresh();

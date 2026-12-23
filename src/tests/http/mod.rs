@@ -2,7 +2,6 @@
 
 mod access_log;
 mod compression;
-mod error;
 mod health;
 mod listener;
 

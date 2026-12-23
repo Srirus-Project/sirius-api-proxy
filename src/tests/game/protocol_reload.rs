@@ -11,6 +11,7 @@ use crate::{
 use prost::Message;
 use prost_reflect::DynamicMessage;
 use serde_json::json;
+use sirius_core::family::Family;
 use std::{collections::BTreeMap, time::Duration};
 
 #[tokio::test]
@@ -114,7 +115,7 @@ fn global_native_codec_and_protocol_family_are_independent() {
         crate::protocol::ProtocolBundle::load(&crate::config::default_global_protocol_directory())
             .unwrap();
     assert_eq!(bundle.status.codec, "native");
-    assert_eq!(bundle.status.family, "global");
+    assert_eq!(bundle.status.family, Family::Global);
     assert_ne!(bundle.status.sha256, crate::native::SHA256);
     let wire = vec![0x0a, 1, b'm', 0x12, 1, b'r'];
     assert_eq!(
@@ -175,7 +176,7 @@ async fn global_hot_reload_preserves_family_and_returns_to_native_on_restore() {
     );
     let changed = c.reload_protocol().await.unwrap();
     assert_eq!(changed.codec, "dynamic");
-    assert_eq!(changed.family, "global");
+    assert_eq!(changed.family, Family::Global);
     std::fs::write(
         temp.path().join("bundle.json"),
         r#"{"version":"1.0.3","family":"jp"}"#,

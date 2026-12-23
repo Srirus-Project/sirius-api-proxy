@@ -1,10 +1,14 @@
 //! Content-verified plaintext manifests over immutable Sirius Master snapshots.
 use crate::{
     master::{self, Manifest, MasterError},
-    region::{Platform, Region},
+    region::Region,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sirius_core::names::{safe_component, safe_version};
+pub use sirius_core::{
+    digest::{digest, hash_valid},
+    scope::Scope,
+};
 use std::{
     collections::BTreeSet,
     fs,
@@ -28,13 +32,6 @@ pub struct Inventory {
     pub version: String,
     pub files: Vec<File>,
 }
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Scope {
-    pub region: Region,
-    pub environment: String,
-    pub platform: Platform,
-}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishedManifest {
@@ -52,36 +49,18 @@ pub struct PublishedManifest {
     /// Original encrypted-file metadata, without any CDN credentials or keys.
     pub source_manifest: Manifest,
 }
-/// `deserialize_with` for configuration scopes (`registry-serve`, `master-db-*`): like
-/// [`Scope`], but the region also accepts the deprecated alias of `hk`.
-pub fn config_scope<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Scope, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ConfigScope {
-        #[serde(deserialize_with = "crate::region::config_region")]
-        region: Region,
-        environment: String,
-        platform: Platform,
-    }
-    let scope = ConfigScope::deserialize(deserializer)?;
-    Ok(Scope {
-        region: scope.region,
-        environment: scope.environment,
-        platform: scope.platform,
-    })
-}
 impl PublishedManifest {
     pub fn validate(&self, scope: &Scope) -> Result<(), MasterError> {
         if self.schema_version != 1
             || &self.scope != scope
             || !scope.region.master_supported()
             || !self.snapshot.starts_with("master-")
-            || !master::safe_component(&self.snapshot)
+            || !safe_component(&self.snapshot)
             || self.version != self.source_manifest.version
             || self
                 .resource_version
                 .as_deref()
-                .is_some_and(|v| !master::safe_version(v))
+                .is_some_and(|v| !safe_version(v))
         {
             return Err(MasterError::Format);
         }
@@ -125,21 +104,12 @@ pub struct Document {
     pub etag: String,
     pub version: String,
 }
-pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
 pub fn file(name: String, bytes: &[u8]) -> File {
     File {
         name,
         size: bytes.len() as u64,
         sha256: digest(bytes),
     }
-}
-pub fn hash_valid(hash: &str) -> bool {
-    hash.len() == 64
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 impl Inventory {
     pub fn validate(&self, source: &Manifest) -> Result<(), MasterError> {
@@ -180,7 +150,7 @@ fn regular(path: &Path, limit: u64) -> Result<Vec<u8>, MasterError> {
     master::read_bounded(path, limit)
 }
 fn snapshot_directory(root: &Path, snapshot: &str) -> Result<PathBuf, MasterError> {
-    if !snapshot.starts_with("master-") || !master::safe_component(snapshot) {
+    if !snapshot.starts_with("master-") || !safe_component(snapshot) {
         return Err(MasterError::NotFound);
     }
     let path = root.join(snapshot);
@@ -343,7 +313,7 @@ fn table_read(
     expected_hash: &str,
     validate_indexed: bool,
 ) -> Result<Document, MasterError> {
-    if !master::safe_component(table) || !hash_valid(expected_hash) {
+    if !safe_component(table) || !hash_valid(expected_hash) {
         return Err(MasterError::NotFound);
     }
     let directory = snapshot_directory(root, snapshot)?;
@@ -463,7 +433,7 @@ pub fn history(root: &Path, scope: Scope, limit: usize) -> Result<History, Maste
 }
 
 pub fn valid_history_cursor(value: &str) -> bool {
-    value.len() <= 128 && value.starts_with("master-") && master::safe_component(value)
+    value.len() <= 128 && value.starts_with("master-") && safe_component(value)
 }
 
 pub fn history_page(
@@ -650,7 +620,7 @@ fn publication(
                 || record.snapshot != snapshot
                 || record.previous_snapshot.as_ref().is_some_and(|previous| {
                     !previous.starts_with("master-")
-                        || !master::safe_component(previous)
+                        || !safe_component(previous)
                         || visited.contains(previous)
                 })
             {
@@ -758,7 +728,7 @@ pub(crate) fn retention_boundary(root: &Path) -> Result<Option<String>, MasterEr
         serde_json::from_slice(&bytes).map_err(|_| MasterError::Format)?;
     if record.schema_version != 1
         || !record.boundary.starts_with("master-")
-        || !master::safe_component(&record.boundary)
+        || !safe_component(&record.boundary)
     {
         return Err(MasterError::Format);
     }

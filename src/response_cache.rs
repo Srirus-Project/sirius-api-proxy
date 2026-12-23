@@ -161,7 +161,7 @@ impl Cache {
             ..
         } = &config
         {
-            let secret = crate::config::secret(url_env)?;
+            let secret = sirius_core::secret::secret(url_env)?;
             let url =
                 url::Url::parse(&secret).map_err(|_| AppError::Config("invalid Redis URL"))?;
             if !matches!(url.scheme(), "redis" | "rediss")

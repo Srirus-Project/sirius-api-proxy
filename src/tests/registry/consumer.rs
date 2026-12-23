@@ -339,7 +339,7 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
 #[tokio::test]
 async fn standalone_registry_compression_public_only() {
     let (_root, source, receipt, table) = large_registry_fixture();
-    let sha = crate::master_registry::digest(&table);
+    let sha = sirius_core::digest::digest(&table);
     let mut cfg = standalone_registry_config(source.clone());
     cfg.http_compression = compression_on();
     let app = cfg.prepare().unwrap().router;

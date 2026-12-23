@@ -1,6 +1,10 @@
 //! Optional transactional PostgreSQL mirror of verified, generic Master documents.
-use crate::master_registry::{self as registry, PublishedManifest, Scope};
+use crate::master_registry::{self as registry, PublishedManifest};
 use serde::{Deserialize, Serialize};
+use sirius_core::{
+    digest::{digest, hash_valid},
+    scope::Scope,
+};
 use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
     ConnectOptions, PgPool, Row,
@@ -75,7 +79,7 @@ const READ_ACQUIRE_LIMIT: Duration = Duration::from_secs(5);
 #[serde(deny_unknown_fields)]
 pub struct Import {
     pub source: PathBuf,
-    #[serde(deserialize_with = "crate::master_registry::config_scope")]
+    #[serde(deserialize_with = "sirius_core::scope::config_scope")]
     pub scope: Scope,
     pub database: Config,
 }
@@ -526,7 +530,7 @@ pub(crate) fn migration_plan_digest(history: &registry::History) -> Result<Strin
         legacy_boundary: history.legacy_boundary,
         retention_boundary: history.retention_boundary,
     };
-    Ok(registry::digest(
+    Ok(digest(
         &serde_json::to_vec(&plan).map_err(|_| Error::Snapshot)?,
     ))
 }
@@ -676,12 +680,12 @@ pub(crate) fn history_entry(row: HistoryRow) -> Result<HistoryEntry, Error> {
         _ => return Err(Error::Integrity),
     };
     if row.id <= 0
-        || !registry::hash_valid(&row.content_hash)
+        || !hash_valid(&row.content_hash)
         || (row.resource_version.is_some() && row.version.is_none())
         || [&row.version, &row.resource_version]
             .into_iter()
             .flatten()
-            .any(|v| !crate::master::safe_version(v))
+            .any(|v| !sirius_core::names::safe_version(v))
     {
         return Err(Error::Integrity);
     }
@@ -738,8 +742,8 @@ impl Reader {
         table: Option<&str>,
     ) -> Result<registry::Document, Error> {
         if !scope.region.master_supported()
-            || hash.is_some_and(|h| !registry::hash_valid(h))
-            || table.is_some_and(|t| hash.is_none() || !crate::master::safe_component(t))
+            || hash.is_some_and(|h| !hash_valid(h))
+            || table.is_some_and(|t| hash.is_none() || !sirius_core::names::safe_component(t))
         {
             return Err(Error::InvalidRequest);
         }
@@ -791,7 +795,7 @@ impl Reader {
             let data = data.ok_or(Error::Integrity)?;
             if data.len() as u64 != expected.size
                 || digest != expected.sha256
-                || registry::digest(&data) != expected.sha256
+                || sirius_core::digest::digest(&data) != expected.sha256
             {
                 return Err(Error::Integrity);
             }
@@ -802,7 +806,7 @@ impl Reader {
         };
         tx.commit().await.map_err(|_| Error::Database)?;
         Ok(registry::Document {
-            etag: format!("\"{}\"", registry::digest(&bytes)),
+            etag: format!("\"{}\"", digest(&bytes)),
             version: manifest.version,
             bytes,
         })

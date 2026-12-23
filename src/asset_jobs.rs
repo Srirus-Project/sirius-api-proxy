@@ -3,7 +3,7 @@
 use crate::region::Region;
 use reqwest::{header, StatusCode, Url};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sirius_core::digest::digest;
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
@@ -147,9 +147,7 @@ impl Client {
             .header("Idempotency-Key", key)
             .body(serde_json::to_vec(request).map_err(|_| Error::Config)?);
         let job = self.send(builder, StatusCode::ACCEPTED, request).await?;
-        if job.idempotency_sha256.as_deref()
-            != Some(format!("{:x}", Sha256::digest(key.as_bytes())).as_str())
-        {
+        if job.idempotency_sha256 != Some(digest(key.as_bytes())) {
             return Err(Error::Protocol);
         }
         Ok(job)

@@ -1,6 +1,6 @@
 //! Documents of the service itself: health, regions, protocol, nodes and accounts.
 
-use super::{assert_recorded, stable};
+use super::{assert_recorded, recorded_json, stable};
 use crate::{
     api,
     config::Config,
@@ -10,7 +10,10 @@ use crate::{
         pool_config, regional_config, routing_target, Reply,
     },
 };
+use http_body_util::BodyExt;
+use hyper::Request;
 use serde_json::{json, Map, Value};
+use tower::ServiceExt;
 
 const RECORD: &str = "status-service.json";
 
@@ -44,6 +47,28 @@ async fn region_documents_are_recorded() {
         documents.insert(region.name().into(), answer);
     }
     assert_recorded(RECORD, "regions", &documents.into());
+}
+
+/// Not only the parsed document: the text itself is what a client may have stored.
+#[tokio::test]
+async fn region_documents_keep_their_bytes() {
+    let game = fixture(vec![]).await;
+    let recorded = recorded_json(RECORD);
+    for region in [Region::Jp, Region::En] {
+        let app = api::router(
+            client(&game, regional_config(region)),
+            "api".into(),
+            "internal".into(),
+        );
+        let request = Request::get("/api/v1/regions")
+            .header("authorization", "Bearer api")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let body = app.oneshot(request).await.unwrap().into_body();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        let expected = &recorded["regions"][region.name()]["body"];
+        assert_eq!(std::str::from_utf8(&bytes).unwrap(), expected.to_string());
+    }
 }
 
 /// Both families with their default bundle. The fingerprints are the independent vectors.

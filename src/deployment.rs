@@ -1,13 +1,10 @@
 //! Service assembly keeps each region's protocol, account and observations independent.
 use crate::{
-    api,
-    client::GameClient,
-    config::{secret, Config},
-    error::AppError,
-    master_update::MasterUpdater,
+    api, client::GameClient, config::Config, error::AppError, master_update::MasterUpdater,
 };
 use axum::Router;
 use serde::Deserialize;
+use sirius_core::secret::secret;
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
 
 #[derive(Clone, Deserialize)]

@@ -39,12 +39,12 @@ fn default_bundle_fingerprints_match_the_independent_vectors() {
         let status = crate::protocol::ProtocolBundle::load(&default)
             .unwrap()
             .status;
-        assert_eq!(status.family, bundle["family"].as_str().unwrap());
+        assert_eq!(status.family.name(), bundle["family"].as_str().unwrap());
         assert_eq!(status.version, bundle["version"].as_str().unwrap());
         assert_eq!(status.sha256, bundle["sha256"].as_str().unwrap());
         assert_eq!(
-            crate::native::fingerprint(&status.family),
-            bundle["sha256"].as_str().unwrap()
+            crate::native::fingerprint(status.family),
+            bundle["sha256"].as_str()
         );
     }
 }

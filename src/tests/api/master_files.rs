@@ -55,10 +55,7 @@ async fn master_http_serves_imported_raw_json_with_version_without_game_calls() 
             assert_eq!(response.headers()["cache-control"], "private, no-cache");
             let etag = response.headers()["etag"].to_str().unwrap().to_owned();
             let bytes = response.into_body().collect().await.unwrap().to_bytes();
-            assert_eq!(
-                etag,
-                format!("\"{}\"", crate::master_registry::digest(&bytes))
-            );
+            assert_eq!(etag, format!("\"{}\"", sirius_core::digest::digest(&bytes)));
             if path.ends_with("MasterFixture") {
                 assert_eq!(
                     bytes.as_ref(),
@@ -189,10 +186,7 @@ async fn master_current_reads_revalidate_with_content_etag() {
         let (status, headers, bytes) = conditional_get(&app, path, "api", None).await;
         assert_eq!(status, 200);
         let etag = headers["etag"].to_str().unwrap().to_owned();
-        assert_eq!(
-            etag,
-            format!("\"{}\"", crate::master_registry::digest(&bytes))
-        );
+        assert_eq!(etag, format!("\"{}\"", sirius_core::digest::digest(&bytes)));
         for condition in [
             etag.clone(),
             format!("W/{etag}"),
@@ -278,10 +272,7 @@ async fn master_current_etag_on_legacy_snapshot() {
     let (status, headers, bytes) = conditional_get(&app, table, "api", None).await;
     assert_eq!(status, 200);
     let etag = headers["etag"].to_str().unwrap().to_owned();
-    assert_eq!(
-        etag,
-        format!("\"{}\"", crate::master_registry::digest(&bytes))
-    );
+    assert_eq!(etag, format!("\"{}\"", sirius_core::digest::digest(&bytes)));
     assert_eq!(
         conditional_get(&app, table, "api", Some(&etag)).await.0,
         304
@@ -293,7 +284,7 @@ async fn master_current_etag_on_legacy_snapshot() {
     assert_eq!(bytes, b"[{\"id\":2}]");
     assert_eq!(
         headers["etag"],
-        format!("\"{}\"", crate::master_registry::digest(b"[{\"id\":2}]"))
+        format!("\"{}\"", sirius_core::digest::digest(b"[{\"id\":2}]"))
     );
     assert_ne!(headers["etag"], etag.as_str());
     assert!(!snapshot.join("tables.json").exists());

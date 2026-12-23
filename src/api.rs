@@ -1,6 +1,6 @@
 use crate::{
     client::{GameClient, PLAYER_DATA, WHOAMI},
-    error::AppError,
+    error::{ApiError, AppError},
     peer::Operation,
 };
 use axum::{
@@ -12,13 +12,17 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sirius_core::{
+    digest::hash_valid, family::Family, names::safe_component, region::Region,
+    rpc::strip_account_fields, scope::Scope,
+};
 use std::{sync::Arc, time::Instant};
 
 pub(crate) async fn authorize(
     State(token): State<Arc<str>>,
     request: Request,
     next: Next,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     if request.headers().get_all("authorization").iter().count() != 1
         || request
             .headers()
@@ -26,7 +30,7 @@ pub(crate) async fn authorize(
             .and_then(|h| h.to_str().ok())
             != Some(&format!("Bearer {token}"))
     {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::Unauthorized.into());
     }
     Ok(next.run(request).await)
 }
@@ -37,7 +41,7 @@ async fn authorize_api(
     State((token, client)): State<(Arc<str>, Arc<GameClient>)>,
     request: Request,
     next: Next,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     let headers = request.headers();
     let users = headers.get_all(crate::client_auth::HEADER).iter().count();
     if users == 0 {
@@ -45,7 +49,7 @@ async fn authorize_api(
     }
     let auth = client.client_auth().ok_or(AppError::Unauthorized)?;
     if users != 1 || headers.contains_key("authorization") {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::Unauthorized.into());
     }
     let value = headers
         .get(crate::client_auth::HEADER)
@@ -190,7 +194,7 @@ pub fn router_at(
 async fn master_sync_hint(
     State(c): State<Arc<GameClient>>,
     Json(hint): Json<crate::master_sync::UpdateHint>,
-) -> Result<(axum::http::StatusCode, Json<Value>), AppError> {
+) -> Result<(axum::http::StatusCode, Json<Value>), ApiError> {
     c.request_master_sync(&hint)?;
     Ok((
         axum::http::StatusCode::ACCEPTED,
@@ -203,13 +207,13 @@ async fn nodes(State(c): State<Arc<GameClient>>) -> Json<Value> {
 }
 async fn protocol_status(
     State(c): State<Arc<GameClient>>,
-) -> Result<Json<crate::protocol::ProtocolStatus>, AppError> {
-    c.protocol_status().map(Json)
+) -> Result<Json<crate::protocol::ProtocolStatus>, ApiError> {
+    Ok(Json(c.protocol_status()?))
 }
 async fn protocol_reload(
     State(c): State<Arc<GameClient>>,
-) -> Result<Json<crate::protocol::ProtocolStatus>, AppError> {
-    c.reload_protocol().await.map(Json)
+) -> Result<Json<crate::protocol::ProtocolStatus>, ApiError> {
+    Ok(Json(c.reload_protocol().await?))
 }
 
 /// CURRENT-relative reads revalidate with a content ETag. Integrity, region and table
@@ -219,7 +223,7 @@ async fn master_document(
     c: Arc<GameClient>,
     table: Option<String>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     let directory = c
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
@@ -240,7 +244,7 @@ async fn master_document(
         crate::master::MasterError::NotFound => AppError::NotFound,
         _ => AppError::MasterUnavailable,
     })?;
-    registry_document(
+    let response = registry_document(
         crate::master_registry::Document {
             etag: format!("\"{}\"", document.sha256),
             version: document.version,
@@ -248,26 +252,25 @@ async fn master_document(
         },
         headers,
         false,
-    )
-    .map(|response| crate::master_admission::attach(admission, response))
+    )?;
+    Ok(crate::master_admission::attach(admission, response))
 }
 async fn master_status(
     State(c): State<Arc<GameClient>>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     master_document(c, None, headers).await
 }
 async fn master_table(
     State(c): State<Arc<GameClient>>,
     Path(table): Path<String>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     master_document(c, Some(table), headers).await
 }
 /// Per-operation status: `live_verified` was exercised against the production service;
 /// `implemented_unverified` uses the verified protocol but was not exercised live.
-fn operations(region: crate::region::Region) -> Value {
-    use crate::region::Region;
+fn operations(region: Region) -> Value {
     const OPERATIONS: [&str; 10] = [
         "version",
         "announcements",
@@ -280,23 +283,24 @@ fn operations(region: crate::region::Region) -> Value {
         "account_identity",
         "player_data",
     ];
-    let status = |operation: &str| match region {
-        Region::Cn => "reserved",
-        Region::Jp if operation == "account_login" => "static_credentials",
-        Region::Jp => "live_verified",
-        _ if matches!(
-            operation,
-            "version"
-                | "account_login"
-                | "player_data"
-                | "announcements"
-                | "profile"
-                | "music_ranking"
-        ) =>
+    let status = |operation: &str| match region.family() {
+        Family::Cn => "reserved",
+        Family::Jp if operation == "account_login" => "static_credentials",
+        Family::Jp => "live_verified",
+        Family::Global
+            if matches!(
+                operation,
+                "version"
+                    | "account_login"
+                    | "player_data"
+                    | "announcements"
+                    | "profile"
+                    | "music_ranking"
+            ) =>
         {
             "live_verified"
         }
-        _ => "implemented_unverified",
+        Family::Global => "implemented_unverified",
     };
     let mut map = serde_json::Map::new();
     for operation in OPERATIONS {
@@ -304,28 +308,41 @@ fn operations(region: crate::region::Region) -> Value {
     }
     map.insert(
         "servers".into(),
-        json!(match region {
-            Region::Cn => "reserved",
-            Region::Jp => "unsupported",
-            _ => "live_verified",
+        json!(match region.family() {
+            Family::Cn => "reserved",
+            Family::Jp => "unsupported",
+            Family::Global => "live_verified",
         }),
     );
     Value::Object(map)
 }
+/// What this proxy offers for every region, in the order of [`Region::ALL`].
+fn regions_body(selected: Region) -> Value {
+    let regions = Region::ALL.map(|region| {
+        let family = region.family();
+        json!({
+            "region": region,
+            "area_id": region.area_id(),
+            "protocol_family": family,
+            "reserved": family == Family::Cn,
+            "master_data": region.master_supported(),
+            "capability": match family {
+                Family::Cn => "reserved",
+                Family::Jp => "jp_proxy",
+                Family::Global => "global_proxy",
+            },
+            "operations": operations(region),
+        })
+    });
+    json!({"selected": selected, "regions": regions})
+}
 async fn regions(State(c): State<Arc<GameClient>>) -> Json<Value> {
-    use crate::region::Region;
-    let regions=[Region::Jp,Region::Hk,Region::En,Region::Kr,Region::Cn].map(|region| json!({
-        "region":region,"area_id":region.area_id(),"protocol_family":region.family(),"reserved":region==Region::Cn,
-        "master_data":region.master_supported(),
-        "capability":if region==Region::Cn {"reserved"} else if region==Region::Jp {"jp_proxy"} else {"global_proxy"},
-        "operations":operations(region)
-    }));
-    Json(json!({"selected":c.region(),"regions":regions}))
+    Json(regions_body(c.region()))
 }
-async fn servers(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, AppError> {
-    c.public_call(Operation::Servers {}).await.map(Json)
+async fn servers(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.public_call(Operation::Servers {}).await?))
 }
-async fn system(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, AppError> {
+async fn system(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
     let execution = c.public_query(Operation::Version {}).await;
     match execution.result {
         Ok(_) => Ok(Json(
@@ -334,7 +351,7 @@ async fn system(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, AppErro
         Err(AppError::Grpc(_) | AppError::Maintenance(_)) => Ok(Json(
             json!({"status":"unavailable","region":c.region(),"platform":c.platform(),"observation":execution.observation}),
         )),
-        Err(e) => Err(e),
+        Err(e) => Err(e.into()),
     }
 }
 #[derive(Deserialize)]
@@ -346,69 +363,68 @@ struct ListQuery {
 async fn announcements(
     State(c): State<Arc<GameClient>>,
     Query(q): Query<ListQuery>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Json<Value>, ApiError> {
     if !(0..=2).contains(&q.tab) {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
-    c.public_call(Operation::Announcements { tab: q.tab })
-        .await
-        .map(Json)
+    Ok(Json(
+        c.public_call(Operation::Announcements { tab: q.tab })
+            .await?,
+    ))
 }
 async fn announcement(
     State(c): State<Arc<GameClient>>,
     Path(id): Path<i64>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Json<Value>, ApiError> {
     if id <= 0 {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
-    c.public_call(Operation::Announcement { id })
-        .await
-        .map(Json)
+    Ok(Json(c.public_call(Operation::Announcement { id }).await?))
 }
 async fn profile(
     State(c): State<Arc<GameClient>>,
     Path(id): Path<i64>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Json<Value>, ApiError> {
     if id <= 0 {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
-    c.public_call(Operation::Profile { profile_id: id })
-        .await
-        .map(Json)
+    Ok(Json(
+        c.public_call(Operation::Profile { profile_id: id }).await?,
+    ))
 }
-async fn snapshot(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, AppError> {
-    c.snapshot().await.map(Json)
+async fn snapshot(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.snapshot().await?))
 }
 
-async fn accounts(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, AppError> {
-    c.account_status().map(Json)
+async fn accounts(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.account_status()?))
 }
-async fn reload_accounts(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, AppError> {
-    c.reload_accounts().await.map(Json)
+async fn reload_accounts(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.reload_accounts().await?))
 }
 async fn named_account(
     State(c): State<Arc<GameClient>>,
     Path(name): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    c.call_account(&name, WHOAMI).await.map(Json)
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.call_account(&name, WHOAMI).await?))
 }
 async fn named_player_data(
     State(c): State<Arc<GameClient>>,
     Path(name): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    c.call_account(&name, PLAYER_DATA).await.map(Json)
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.call_account(&name, PLAYER_DATA).await?))
 }
 
-async fn account(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, AppError> {
-    c.call(WHOAMI, json!({})).await.map(Json)
+async fn account(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.call(WHOAMI, json!({})).await?))
 }
 
-async fn master_update_status(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, AppError> {
+async fn master_update_status(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
     Ok(Json(c.master_update_status().await))
 }
 
-async fn player_data(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, AppError> {
-    c.call(PLAYER_DATA, json!({})).await.map(Json)
+async fn player_data(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.call(PLAYER_DATA, json!({})).await?))
 }
 
 #[derive(Deserialize)]
@@ -441,22 +457,23 @@ async fn event_ranking(
     State(c): State<Arc<GameClient>>,
     Path(id): Path<i64>,
     Query(q): Query<RankingQuery>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Json<Value>, ApiError> {
     if id <= 0 {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
     let ranks = parse_ranks(&q.ranks)?;
-    c.public_call(Operation::EventRanking {
-        event_id: id,
-        ranks,
-    })
-    .await
-    .map(Json)
+    Ok(Json(
+        c.public_call(Operation::EventRanking {
+            event_id: id,
+            ranks,
+        })
+        .await?,
+    ))
 }
 async fn event_deck(
     State(c): State<Arc<GameClient>>,
     Path((id, player)): Path<(i64, String)>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Json<Value>, ApiError> {
     if id <= 0
         || player.is_empty()
         || player.len() > 128
@@ -464,41 +481,39 @@ async fn event_deck(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
-    c.public_call(Operation::EventDeck {
-        event_id: id,
-        player_id: player,
-    })
-    .await
-    .map(Json)
+    Ok(Json(
+        c.public_call(Operation::EventDeck {
+            event_id: id,
+            player_id: player,
+        })
+        .await?,
+    ))
 }
 async fn public_ranking(
     c: Arc<GameClient>,
     id: i64,
     operation: Operation,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Json<Value>, ApiError> {
     if id <= 0 {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
+    let (route, _) = operation.rpc()?;
     let mut response = c.public_call(operation).await?;
-    // These fields describe the shared service account, not the queried player.
-    if let Some(object) = response.as_object_mut() {
-        object.remove("myRank");
-        object.remove("myScore");
-    }
+    strip_account_fields(route, &mut response);
     Ok(Json(response))
 }
 async fn music_ranking(
     State(c): State<Arc<GameClient>>,
     Path(id): Path<i64>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Json<Value>, ApiError> {
     public_ranking(c, id, Operation::MusicRanking { music_id: id }).await
 }
 async fn challenge_ranking(
     State(c): State<Arc<GameClient>>,
     Path(id): Path<i64>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Json<Value>, ApiError> {
     public_ranking(
         c,
         id,
@@ -514,12 +529,12 @@ async fn registry_response(
     snapshot: Option<String>,
     table: Option<(String, String)>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     let root = c
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
-    let scope = crate::master_registry::Scope {
+    let scope = Scope {
         region: c.region(),
         environment: c.environment().into(),
         platform: c.platform(),
@@ -551,8 +566,8 @@ async fn registry_response(
         crate::master::MasterError::NotFound => AppError::NotFound,
         _ => AppError::MasterUnavailable,
     })?;
-    registry_document(document, headers, pinned)
-        .map(|response| crate::master_admission::attach(admission, response))
+    let response = registry_document(document, headers, pinned)?;
+    Ok(crate::master_admission::attach(admission, response))
 }
 pub(crate) fn registry_document(
     document: crate::master_registry::Document,
@@ -591,21 +606,21 @@ pub(crate) fn registry_document(
 async fn registry_current(
     State(c): State<Arc<GameClient>>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     registry_response(c, None, None, headers).await
 }
 async fn registry_manifest(
     State(c): State<Arc<GameClient>>,
     Path(snapshot): Path<String>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     registry_response(c, Some(snapshot), None, headers).await
 }
 async fn registry_table(
     State(c): State<Arc<GameClient>>,
     Path((snapshot, table, hash)): Path<(String, String, String)>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     registry_response(c, Some(snapshot), Some((table, hash)), headers).await
 }
 
@@ -622,20 +637,20 @@ fn history_limit() -> usize {
 async fn registry_history(
     State(c): State<Arc<GameClient>>,
     Query(query): Query<HistoryQuery>,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     if !(1..=100).contains(&query.limit)
         || query
             .before
             .as_deref()
             .is_some_and(|v| !crate::master_registry::valid_history_cursor(v))
     {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
     let root = c
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
-    let scope = crate::master_registry::Scope {
+    let scope = Scope {
         region: c.region(),
         environment: c.environment().into(),
         platform: c.platform(),
@@ -655,22 +670,22 @@ async fn registry_history(
         .body(axum::body::Body::from(
             serde_json::to_vec(&value).map_err(|_| AppError::MasterUnavailable)?,
         ))
-        .map_err(|_| AppError::MasterUnavailable)
+        .map_err(|_| AppError::MasterUnavailable.into())
 }
 
 async fn registry_by_hash(
     State(c): State<Arc<GameClient>>,
     Path(hash): Path<String>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
-    if !crate::master_registry::hash_valid(&hash) {
-        return Err(AppError::InvalidRequest);
+) -> Result<Response, ApiError> {
+    if !hash_valid(&hash) {
+        return Err(AppError::InvalidRequest.into());
     }
     let root = c
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
-    let scope = crate::master_registry::Scope {
+    let scope = Scope {
         region: c.region(),
         environment: c.environment().into(),
         platform: c.platform(),
@@ -684,7 +699,7 @@ async fn registry_by_hash(
         crate::master::MasterError::NotFound => AppError::NotFound,
         _ => AppError::MasterUnavailable,
     })?;
-    registry_document(document, headers, false)
+    Ok(registry_document(document, headers, false)?)
 }
 
 async fn master_database_status(State(c): State<Arc<GameClient>>) -> Json<Value> {
@@ -701,8 +716,8 @@ fn database_error(error: crate::master_database::Error) -> AppError {
         _ => AppError::MasterUnavailable,
     }
 }
-fn database_scope(c: &GameClient) -> crate::master_registry::Scope {
-    crate::master_registry::Scope {
+fn database_scope(c: &GameClient) -> Scope {
+    Scope {
         region: c.region(),
         environment: c.environment().into(),
         platform: c.platform(),
@@ -713,15 +728,11 @@ async fn database_response(
     hash: Option<String>,
     table: Option<String>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
-    if hash
-        .as_deref()
-        .is_some_and(|h| !crate::master_registry::hash_valid(h))
-        || table
-            .as_deref()
-            .is_some_and(|t| !crate::master::safe_component(t))
+) -> Result<Response, ApiError> {
+    if hash.as_deref().is_some_and(|h| !hash_valid(h))
+        || table.as_deref().is_some_and(|t| !safe_component(t))
     {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
     let reader = c
         .master_database_reader()
@@ -737,27 +748,27 @@ async fn database_response(
         .map_err(database_error)?;
     // Manifests contain the first local snapshot UUID for retained content. Retention
     // may permit later re-publication with another UUID, so only exact tables are immutable.
-    registry_document(doc, headers, table.is_some())
-        .map(|response| crate::master_admission::attach(admission, response))
+    let response = registry_document(doc, headers, table.is_some())?;
+    Ok(crate::master_admission::attach(admission, response))
 }
 async fn database_current(
     State(c): State<Arc<GameClient>>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     database_response(c, None, None, headers).await
 }
 async fn database_manifest(
     State(c): State<Arc<GameClient>>,
     Path(hash): Path<String>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     database_response(c, Some(hash), None, headers).await
 }
 async fn database_table(
     State(c): State<Arc<GameClient>>,
     Path((hash, table)): Path<(String, String)>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     database_response(c, Some(hash), Some(table), headers).await
 }
 #[derive(Deserialize)]
@@ -770,9 +781,9 @@ struct DatabaseHistoryQuery {
 async fn database_history(
     State(c): State<Arc<GameClient>>,
     Query(q): Query<DatabaseHistoryQuery>,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     if !(1..=200).contains(&q.limit) || q.before.is_some_and(|n| n <= 0) {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
     let reader = c
         .master_database_reader()
@@ -787,22 +798,22 @@ async fn database_history(
         .body(axum::body::Body::from(
             serde_json::to_vec(&page).map_err(|_| AppError::MasterUnavailable)?,
         ))
-        .map_err(|_| AppError::MasterUnavailable)
+        .map_err(|_| AppError::MasterUnavailable.into())
 }
 
 async fn registry_bundle_current(
     State(c): State<Arc<GameClient>>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     registry_bundle(c, None, headers).await
 }
 async fn registry_bundle_hash(
     State(c): State<Arc<GameClient>>,
     Path(hash): Path<String>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
-    if !crate::master_registry::hash_valid(&hash) {
-        return Err(AppError::InvalidRequest);
+) -> Result<Response, ApiError> {
+    if !hash_valid(&hash) {
+        return Err(AppError::InvalidRequest.into());
     }
     registry_bundle(c, Some(hash), headers).await
 }
@@ -810,7 +821,7 @@ async fn registry_bundle(
     c: Arc<GameClient>,
     hash: Option<String>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     let permit = crate::master_bundle::permit()?;
     let root = c
         .master_directory()
@@ -856,5 +867,5 @@ async fn registry_bundle(
         permit,
     )
     .await?;
-    bundle.response(headers, &version, &hash)
+    Ok(bundle.response(headers, &version, &hash)?)
 }

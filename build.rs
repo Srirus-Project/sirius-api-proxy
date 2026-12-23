@@ -1,10 +1,8 @@
 #[path = "src/proto_source.rs"]
 mod proto_source;
-#[allow(dead_code)]
-#[path = "src/routes.rs"]
-mod routes;
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use prost::Message;
+use sirius_core::{family::Family, rpc};
 use std::{env, fs, path::PathBuf};
 
 fn rust_type(message: prost_reflect::MessageDescriptor) -> String {
@@ -24,18 +22,18 @@ fn rust_type(message: prost_reflect::MessageDescriptor) -> String {
     )
 }
 fn main() {
-    generate("jp", "protocol/sirius/1.0.4");
-    generate("global", "protocol/global/1.0.3");
+    generate(Family::Jp, "protocol/sirius/1.0.4");
+    generate(Family::Global, "protocol/global/1.0.3");
 }
-fn generate(family: &str, path: &str) {
+fn generate(family: Family, path: &str) {
+    let name = family.name();
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let bundle = root.join(path);
     println!("cargo:rerun-if-changed={}", bundle.display());
     println!("cargo:rerun-if-changed=src/proto_source.rs");
-    println!("cargo:rerun-if-changed=src/routes.rs");
     let compiled = proto_source::compile(&bundle).expect("compile built-in proto bundle");
     let pool = prost_reflect::DescriptorPool::decode(compiled.encoded.as_slice()).unwrap();
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(family);
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(name);
     fs::create_dir_all(&out).unwrap();
     // The mapping keeps the types of descriptor.proto, which the method annotations import, out of
     // the generated code. No compiled message refers to a Google type, so pbjson-types is not a
@@ -66,19 +64,19 @@ fn generate(family: &str, path: &str) {
         })
         .collect();
     for package in packages {
-        let name = format!("{package}.serde.rs");
-        if out.join(&name).exists() {
+        let codec = format!("{package}.serde.rs");
+        if out.join(&codec).exists() {
             let types = out.join(format!("{package}.rs"));
             let mut content = fs::read_to_string(&types).unwrap();
             content.push_str(&format!(
-                "\ninclude!(concat!(env!(\"OUT_DIR\"), \"/{family}/{name}\"));\n"
+                "\ninclude!(concat!(env!(\"OUT_DIR\"), \"/{name}/{codec}\"));\n"
             ));
             fs::write(types, content).unwrap();
         }
     }
     let mut encode = String::new();
     let mut decode = String::new();
-    for route in routes::contract_for_family(family) {
+    for route in rpc::contract_for_family(family) {
         let (service, method) = route.trim_start_matches('/').rsplit_once('/').unwrap();
         let method = pool
             .get_service_by_name(service)
@@ -116,7 +114,7 @@ fn generate(family: &str, path: &str) {
     let content = fs::read_to_string(&messages).unwrap();
     let content = content.replace(
         &format!("include!(\"{}/", out.display()),
-        &format!("include!(concat!(env!(\"OUT_DIR\"), \"/{family}/"),
+        &format!("include!(concat!(env!(\"OUT_DIR\"), \"/{name}/"),
     );
     let content = content
         .lines()

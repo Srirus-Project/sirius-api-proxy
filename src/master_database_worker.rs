@@ -1,10 +1,10 @@
 //! Retryable database publication independent of installed Master files and other consumers.
 use crate::{
     client::GameClient, config::Config as GameConfig, error::AppError, master_database as db,
-    master_registry::Scope,
 };
 use serde::Deserialize;
 use serde_json::json;
+use sirius_core::scope::Scope;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +38,7 @@ pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
     let mut protected = crate::master_notify::protected_tokens(configs);
     for c in configs {
         for target in c.master_notify.iter().flat_map(|n| &n.targets) {
-            protected.push(crate::config::secret(&target.token_env)?);
+            protected.push(sirius_core::secret::secret(&target.token_env)?);
         }
         if let Some(name) = c
             .master_git
@@ -47,7 +47,7 @@ pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
             .and_then(|r| r.authorization_env.as_ref())
         {
             protected.extend(crate::master_git_worker::credential_parts(
-                &crate::config::secret(name)?,
+                &sirius_core::secret::secret(name)?,
             )?);
         }
         if let Some(name) = c
@@ -56,7 +56,7 @@ pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
             .and_then(|g| g.remote.as_ref())
             .and_then(|r| r.proxy_url_env.as_ref())
         {
-            let url = url::Url::parse(&crate::config::secret(name)?)
+            let url = url::Url::parse(&sirius_core::secret::secret(name)?)
                 .map_err(|_| AppError::Config("invalid Git proxy configuration"))?;
             if let Some(password) = url.password() {
                 let encoded = format!(
@@ -87,7 +87,7 @@ pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
                     "Master database credentials or transport configuration unavailable",
                 )
             })?;
-            let password = crate::config::secret(&database.connection.password_env)?;
+            let password = sirius_core::secret::secret(&database.connection.password_env)?;
             if protected.contains(&password) {
                 return Err(AppError::Config("Master database password must be distinct from API/game/CDN/peer/notification/Git credentials"));
             }

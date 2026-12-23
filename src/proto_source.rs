@@ -1,6 +1,7 @@
 //! Shared, deterministic source snapshot compiler used by build.rs and runtime.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use sirius_core::family::Family;
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 #[derive(Debug)]
 pub struct SourceError;
@@ -9,13 +10,13 @@ pub struct SourceError;
 struct Manifest {
     version: String,
     #[serde(default = "jp_family")]
-    family: String,
+    family: Family,
 }
-fn jp_family() -> String {
-    "jp".into()
+fn jp_family() -> Family {
+    Family::Jp
 }
 pub struct Compiled {
-    pub family: String,
+    pub family: Family,
     pub version: String,
     pub encoded: Vec<u8>,
     pub sha256: String,
@@ -99,7 +100,7 @@ pub fn compile(directory: &Path) -> Result<Compiled, SourceError> {
     let manifest: Manifest = serde_json::from_str(&read(&directory.join("bundle.json"), 4096)?)
         .map_err(|_| SourceError)?;
     semver::Version::parse(&manifest.version).map_err(|_| SourceError)?;
-    if !matches!(manifest.family.as_str(), "jp" | "global") {
+    if !manifest.family.has_protocol() {
         return invalid();
     }
     let root = directory.join("proto");
@@ -117,7 +118,7 @@ pub fn compile(directory: &Path) -> Result<Compiled, SourceError> {
         .map_err(|_| SourceError)?;
     let encoded = compiler.encode_file_descriptor_set();
     let mut hash = Sha256::new();
-    hash.update(manifest.family.as_bytes());
+    hash.update(manifest.family.name());
     hash.update([0]);
     hash.update(manifest.version.as_bytes());
     hash.update([0]);

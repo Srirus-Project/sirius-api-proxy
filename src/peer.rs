@@ -1,9 +1,8 @@
 //! Versioned, local-only peer reads. No generic RPC, credentials or forwarding hops.
 use crate::{
     client::GameClient,
-    error::AppError,
+    error::{ApiError, AppError},
     region::{Platform, Region},
-    routes,
 };
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -14,6 +13,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sirius_core::rpc;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -56,15 +56,15 @@ impl Operation {
             }
         };
         Ok(match self {
-            Self::Version {} => (routes::VERSION, json!({})),
-            Self::Servers {} => (routes::SERVER_LIST, json!({})),
+            Self::Version {} => (rpc::VERSION, json!({})),
+            Self::Servers {} => (rpc::SERVER_LIST, json!({})),
             Self::Announcements { tab } if (0..=2).contains(tab) => {
-                (routes::ANNOUNCEMENTS, json!({"selectedTab":tab}))
+                (rpc::ANNOUNCEMENTS, json!({"selectedTab":tab}))
             }
             Self::Announcements { .. } => return Err(AppError::InvalidRequest),
-            Self::Announcement { id: value } => (routes::ANNOUNCEMENT, json!({"id":id(*value)?})),
+            Self::Announcement { id: value } => (rpc::ANNOUNCEMENT, json!({"id":id(*value)?})),
             Self::Profile { profile_id } => {
-                (routes::PROFILE, json!({"playerProfileId":id(*profile_id)?}))
+                (rpc::PROFILE, json!({"playerProfileId":id(*profile_id)?}))
             }
             Self::EventRanking { event_id, ranks } => {
                 let unique = ranks.iter().collect::<std::collections::BTreeSet<_>>();
@@ -76,7 +76,7 @@ impl Operation {
                     return Err(AppError::InvalidRequest);
                 }
                 (
-                    routes::EVENT_RANKING,
+                    rpc::EVENT_RANKING,
                     json!({"eventId":id(*event_id)?,"ranks":ranks}),
                 )
             }
@@ -93,15 +93,15 @@ impl Operation {
                     return Err(AppError::InvalidRequest);
                 }
                 (
-                    routes::EVENT_DECK,
+                    rpc::EVENT_DECK,
                     json!({"eventId":id(*event_id)?,"playerId":player_id}),
                 )
             }
             Self::MusicRanking { music_id } => {
-                (routes::MUSIC_RANKING, json!({"musicId":id(*music_id)?}))
+                (rpc::MUSIC_RANKING, json!({"musicId":id(*music_id)?}))
             }
             Self::ChallengeRanking { challenge_music_id } => (
-                routes::CHALLENGE_RANKING,
+                rpc::CHALLENGE_RANKING,
                 json!({"challengeMusicId":id(*challenge_music_id)?}),
             ),
         })
@@ -191,9 +191,9 @@ pub fn router(client: Arc<GameClient>, prefix: &str, token: String) -> Router {
 async fn query(
     State(client): State<Arc<GameClient>>,
     Json(request): Json<Request>,
-) -> Result<(StatusCode, Json<Reply>), AppError> {
+) -> Result<(StatusCode, Json<Reply>), ApiError> {
     if uuid::Uuid::parse_str(&request.request_id).is_err() || request.request_id.len() != 36 {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
     let (route, input) = request.operation.rpc()?;
     let identity = client.peer_identity()?;
@@ -208,12 +208,7 @@ async fn query(
             .await
         {
             Ok(mut data) => {
-                if matches!(route, routes::MUSIC_RANKING | routes::CHALLENGE_RANKING) {
-                    if let Some(object) = data.as_object_mut() {
-                        object.remove("myRank");
-                        object.remove("myScore");
-                    }
-                }
+                rpc::strip_account_fields(route, &mut data);
                 Outcome::Success { data }
             }
             Err(error) => {

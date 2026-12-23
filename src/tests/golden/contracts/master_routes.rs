@@ -45,7 +45,7 @@ impl Routes {
             |_| json!(String::from_utf8(body.clone()).unwrap()),
             |value: Value| {
                 if let Some(etag) = headers.get("etag") {
-                    let digest = crate::master_registry::digest(&body);
+                    let digest = sirius_core::digest::digest(&body);
                     assert_eq!(etag.to_str().unwrap(), format!("\"{digest}\""), "{path}");
                 }
                 value

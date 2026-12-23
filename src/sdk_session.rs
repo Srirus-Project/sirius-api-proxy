@@ -15,6 +15,10 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sirius_core::{
+    file_lock::Exclusive,
+    files::{private_options, read_private_file},
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -58,15 +62,6 @@ fn expiring(id_token: &str, now: DateTime<Utc>) -> bool {
 }
 fn header_safe(value: &str) -> bool {
     !value.is_empty() && value.len() <= 4096 && value.parse::<hyper::header::HeaderValue>().is_ok()
-}
-fn private_options() -> std::fs::OpenOptions {
-    let mut options = std::fs::OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options
 }
 
 /// An SDK refusal of the identity: the SDK's numeric code and when it was received.
@@ -219,7 +214,7 @@ impl SdkSession {
     pub async fn exclusive(
         &self,
         deadline: tokio::time::Instant,
-    ) -> Result<Option<crate::file_lock::Exclusive>, AppError> {
+    ) -> Result<Option<Exclusive>, AppError> {
         let Some(file) = &self.file else {
             return Ok(None);
         };
@@ -242,7 +237,7 @@ impl SdkSession {
             let attempt = handle
                 .try_clone()
                 .map_err(std::fs::TryLockError::Error)
-                .and_then(crate::file_lock::Exclusive::acquire);
+                .and_then(Exclusive::acquire);
             match attempt {
                 Ok(held) => break held,
                 Err(std::fs::TryLockError::WouldBlock) => {
@@ -317,7 +312,7 @@ impl SdkSession {
     /// or foreign file is ignored with a warning. An `id_token` without a future `exp` is not
     /// adopted (a refusal in the same file still is).
     fn read(&self, path: &Path) -> Option<Loaded> {
-        let bytes = match crate::accounts::read_private_file(
+        let bytes = match read_private_file(
             path,
             MAX_FILE_BYTES,
             "unavailable",

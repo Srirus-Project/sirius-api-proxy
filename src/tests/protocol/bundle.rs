@@ -7,6 +7,7 @@ use crate::{
 use prost::Message;
 use prost_reflect::DynamicMessage;
 use serde_json::json;
+use sirius_core::family::Family;
 
 #[test]
 fn proxy_descriptor_and_int64_json_are_lossless() {
@@ -101,14 +102,14 @@ fn shipped_protocol_and_fixture_contain_only_proxy_dependency_closure() {
                     .collect::<Vec<_>>()
             })
             .collect();
-        let expected_routes = crate::protocol::ROUTES
+        let expected_routes = sirius_core::rpc::ROUTES
             .iter()
             .map(|route| route.to_string())
             .collect();
         assert_eq!(actual_routes, expected_routes);
         let mut reachable = BTreeSet::new();
         let mut pending = Vec::new();
-        for route in crate::protocol::ROUTES {
+        for route in sirius_core::rpc::ROUTES {
             let method = crate::protocol::method(&p, route).unwrap();
             pending.extend([
                 Kind::Message(method.input()),
@@ -148,5 +149,23 @@ fn shipped_protocol_and_fixture_contain_only_proxy_dependency_closure() {
                 .collect::<Vec<_>>(),
             ["google/protobuf/descriptor.proto"]
         );
+    }
+}
+
+/// The same files are accepted as a JP bundle, so only the family is the reason.
+#[test]
+fn bundles_of_the_reserved_or_an_unknown_family_are_refused() {
+    let bundle = copy_protocol_bundle();
+    let load = |family: &str| {
+        std::fs::write(
+            bundle.path().join("bundle.json"),
+            json!({"version": "1.0.4", "family": family}).to_string(),
+        )
+        .unwrap();
+        crate::protocol::ProtocolBundle::load(bundle.path())
+    };
+    assert_eq!(load("jp").unwrap().status.family, Family::Jp);
+    for family in ["cn", "global", "JP", "hk", ""] {
+        assert!(load(family).is_err(), "{family}");
     }
 }

@@ -32,6 +32,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use prost_reflect::{DynamicMessage, SerializeOptions};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use sirius_core::family::Family;
 use std::{
     collections::{BTreeSet, HashSet},
     convert::Infallible,
@@ -142,7 +143,7 @@ impl Recorder {
         let servers = self
             .step("server list", client.public_call(Operation::Servers {}))
             .await;
-        assert_eq!(servers.is_ok(), client.region().family() == "global");
+        assert_eq!(servers.is_ok(), client.region().family() == Family::Global);
         // Beyond the integers that a JSON number keeps exactly.
         let profile = || Operation::Profile {
             profile_id: 9_007_199_254_740_993,
@@ -449,11 +450,11 @@ fn assert_recorded(file: &str, recorded: &str, codec: &str, steps: &[Step]) {
 
 /// Every RPC of the family was sent and, in a native run, encoded by the native codec, which hands
 /// values it cannot express to the dynamic one without saying so.
-fn assert_complete(family: &str, codec: &str, steps: &[Step]) {
-    let pool = crate::protocol::ProtocolBundle::load(&if family == "global" {
-        crate::config::default_global_protocol_directory()
-    } else {
-        crate::config::default_protocol_directory()
+fn assert_complete(family: Family, codec: &str, steps: &[Step]) {
+    let pool = crate::protocol::ProtocolBundle::load(&match family {
+        Family::Jp => crate::config::default_protocol_directory(),
+        Family::Global => crate::config::default_global_protocol_directory(),
+        Family::Cn => unreachable!("reserved"),
     })
     .unwrap()
     .pool;
@@ -480,7 +481,8 @@ fn assert_complete(family: &str, codec: &str, steps: &[Step]) {
     assert_eq!(
         routes,
         contract_for_family(family).iter().copied().collect(),
-        "an RPC of the {family} contract is missing in the scenario"
+        "an RPC of the {} contract is missing in the scenario",
+        family.name()
     );
 }
 
@@ -489,7 +491,7 @@ async fn jp_requests_match_the_transcript_with_both_codecs() {
     for codec in CODECS {
         let steps = jp(codec).await;
         assert_recorded("jp.txt", JP, codec, &steps);
-        assert_complete("jp", codec, &steps);
+        assert_complete(Family::Jp, codec, &steps);
     }
 }
 
@@ -498,7 +500,7 @@ async fn global_requests_match_the_transcript_with_both_codecs() {
     for codec in CODECS {
         let steps = en(codec).await;
         assert_recorded("global.txt", GLOBAL, codec, &steps);
-        assert_complete("global", codec, &steps);
+        assert_complete(Family::Global, codec, &steps);
     }
 }
 

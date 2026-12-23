@@ -135,7 +135,7 @@ impl Client {
         validate_identity(&request.identity)?;
         let (route, _) = request.operation.rpc().map_err(|_| Error::Config)?;
         if request.identity.region != self.region
-            || !crate::routes::for_family(self.region.family()).contains(&route)
+            || !sirius_core::rpc::for_family(self.region.family()).contains(&route)
             || uuid::Uuid::parse_str(&request.request_id)
                 .map_or(true, |id| id.to_string() != request.request_id)
         {

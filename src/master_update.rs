@@ -1,11 +1,12 @@
 //! Formal-client manifest download flow. No ZIP candidates or automatic registration.
 use crate::{
     client::GameClient,
-    config::{secret, Config},
+    config::Config,
     master::{self, Manifest, MasterDecoder, MasterError},
 };
 use chrono::Utc;
 use serde_json::{json, Value};
+use sirius_core::secret::secret;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
@@ -241,7 +242,7 @@ impl MasterUpdater {
             crate::config::CdnAuthorization::None => {
                 if update.username_env.is_some()
                     || !config.region.master_supported()
-                    || config.region.family() != "global"
+                    || !config.region.family().allows_anonymous_cdn()
                 {
                     return Err(UpdateError::Config);
                 }

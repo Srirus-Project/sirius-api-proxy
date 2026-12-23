@@ -2,6 +2,7 @@
 use crate::error::AppError;
 use prost::Message;
 use serde::{de::DeserializeOwned, Serialize};
+use sirius_core::family::Family;
 // Each protocol family has independent generated messages and dispatch tables.
 #[allow(clippy::all, dead_code)]
 mod jp {
@@ -17,33 +18,34 @@ mod global {
 }
 #[cfg(test)]
 pub const SHA256: &str = jp::SHA256;
-pub fn fingerprint(family: &str) -> &'static str {
-    if family == "global" {
-        global::SHA256
-    } else {
-        jp::SHA256
+/// The bundle the generated codecs of a family belong to.
+pub fn fingerprint(family: Family) -> Option<&'static str> {
+    match family {
+        Family::Jp => Some(jp::SHA256),
+        Family::Global => Some(global::SHA256),
+        Family::Cn => None,
     }
 }
 pub fn encode(
-    family: &str,
+    family: Family,
     route: &str,
     value: &serde_json::Value,
 ) -> Result<Option<Vec<u8>>, AppError> {
-    if family == "global" {
-        global::encode(route, value)
-    } else {
-        jp::encode(route, value)
+    match family {
+        Family::Jp => jp::encode(route, value),
+        Family::Global => global::encode(route, value),
+        Family::Cn => Err(AppError::ProtocolDefinition),
     }
 }
 pub fn decode(
-    family: &str,
+    family: Family,
     route: &str,
     bytes: &[u8],
 ) -> Result<Option<serde_json::Value>, AppError> {
-    if family == "global" {
-        global::decode(route, bytes)
-    } else {
-        jp::decode(route, bytes)
+    match family {
+        Family::Jp => jp::decode(route, bytes),
+        Family::Global => global::decode(route, bytes),
+        Family::Cn => Err(AppError::ProtocolDefinition),
     }
 }
 fn encode_message<T: Message + DeserializeOwned>(

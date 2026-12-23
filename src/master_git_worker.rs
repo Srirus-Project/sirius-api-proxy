@@ -1,10 +1,8 @@
 //! Configured local/remote Master Git publication independent of snapshot installation.
-use crate::{
-    client::GameClient, config::Config as GameConfig, error::AppError, master_git,
-    master_registry::Scope,
-};
+use crate::{client::GameClient, config::Config as GameConfig, error::AppError, master_git};
 use serde::Deserialize;
 use serde_json::json;
+use sirius_core::scope::Scope;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,7 +99,7 @@ pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
     let mut protected = crate::master_notify::protected_tokens(configs);
     for c in configs {
         for t in c.master_notify.iter().flat_map(|n| &n.targets) {
-            protected.push(crate::config::secret(&t.token_env)?);
+            protected.push(sirius_core::secret::secret(&t.token_env)?);
         }
     }
     let mut seen: Vec<(crate::region::Region, Vec<String>)> = Vec::new();
@@ -112,7 +110,7 @@ pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
             .and_then(|g| g.remote.as_ref())
             .and_then(|r| r.authorization_env.as_ref())
         {
-            let parts = credential_parts(&crate::config::secret(name)?)?;
+            let parts = credential_parts(&sirius_core::secret::secret(name)?)?;
             if parts.iter().any(|p| protected.contains(p))
                 || seen.iter().any(|(region, previous)| {
                     *region != c.region && parts.iter().any(|p| previous.contains(p))

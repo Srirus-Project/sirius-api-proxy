@@ -1,9 +1,10 @@
 //! Managed Git publication over verified immutable Master snapshots.
 use crate::{
     git_process,
-    master_registry::{self, PublishedManifest, Scope},
+    master_registry::{self, PublishedManifest},
 };
 use serde::Serialize;
+use sirius_core::scope::Scope;
 use std::{
     ffi::OsString,
     fs,
@@ -329,7 +330,7 @@ impl CommitPolicy {
 }
 /// An owned, locked state directory; the lock is held until this value is dropped.
 struct Owned {
-    _owner: crate::file_lock::Exclusive,
+    _owner: sirius_core::file_lock::Exclusive,
     directory: PathBuf,
     reference: String,
     policy: CommitPolicy,
@@ -404,7 +405,7 @@ fn own(destination: &Path, scope: &Scope, options: &Options) -> Result<Owned, Er
         .write(true)
         .open(lock)
         .map_err(|_| Error::Snapshot)?;
-    let owner = crate::file_lock::Exclusive::acquire(owner).map_err(|_| Error::Locked)?;
+    let owner = sirius_core::file_lock::Exclusive::acquire(owner).map_err(|_| Error::Locked)?;
     let marker = directory.join("sirius-git.json");
     let expected = serde_json::json!({"schema_version":1,"scope":scope});
     if marker.exists() {
@@ -461,7 +462,7 @@ fn prepare(
     let manifest: PublishedManifest =
         serde_json::from_slice(&document.bytes).map_err(|_| Error::Snapshot)?;
     // The hash becomes a commit trailer; lowercase hex cannot inject lines into the message.
-    if !master_registry::hash_valid(&manifest.content_sha256) {
+    if !sirius_core::digest::hash_valid(&manifest.content_sha256) {
         return Err(Error::Snapshot);
     }
     // Fail before any Git command: an indented publication never carries a synthesized value.
@@ -876,7 +877,7 @@ impl Remote {
             {
                 return Err(Error::RemoteConfig);
             }
-            let value = crate::config::secret(name).map_err(|_| Error::RemoteConfig)?;
+            let value = sirius_core::secret::secret(name).map_err(|_| Error::RemoteConfig)?;
             let proxy = url::Url::parse(&value).map_err(|_| Error::RemoteConfig)?;
             if value.len() > 4096
                 || value.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -900,7 +901,7 @@ impl Remote {
             {
                 return Err(Error::RemoteConfig);
             }
-            let value = crate::config::secret(name).map_err(|_| Error::RemoteConfig)?;
+            let value = sirius_core::secret::secret(name).map_err(|_| Error::RemoteConfig)?;
             if value.len() > 8192
                 || !value.bytes().all(|b| (32..=126).contains(&b))
                 || value
@@ -1220,7 +1221,7 @@ async fn recognize(
     let (commit, rest) = decided.ok_or(Error::NotAdoptable)?;
     let (region, version) = rest.split_once(' ').ok_or(Error::NotAdoptable)?;
     if crate::region::Region::from_recorded_name(region) != Some(scope.region)
-        || !crate::master::safe_version(version)
+        || !sirius_core::names::safe_version(version)
     {
         return Err(Error::NotAdoptable);
     }

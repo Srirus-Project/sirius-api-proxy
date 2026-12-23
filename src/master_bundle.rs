@@ -126,7 +126,9 @@ where
         for file in manifest.files {
             let bytes = load(file.clone()).await?;
             archive = tokio::task::spawn_blocking(move || {
-                if bytes.len() as u64 != file.size || registry::digest(&bytes) != file.sha256 {
+                if bytes.len() as u64 != file.size
+                    || sirius_core::digest::digest(&bytes) != file.sha256
+                {
                     return Err(io::Error::other("invalid table"));
                 }
                 crate::master::validate_json(&bytes)

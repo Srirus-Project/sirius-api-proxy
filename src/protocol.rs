@@ -1,18 +1,18 @@
 //! Runtime .proto bundles. Compilation and imports use a bounded in-memory snapshot.
-use crate::{
-    client::{self, *},
-    error::AppError,
-};
+use crate::error::AppError;
 use chrono::{DateTime, Utc};
 use prost::Message;
 use prost_reflect::{Cardinality, DescriptorPool, Kind, MessageDescriptor, MethodDescriptor};
 use serde::Serialize;
+use sirius_core::{
+    family::Family,
+    rpc::{self, *},
+};
 use std::{collections::HashSet, path::Path};
 
-pub use crate::routes::ROUTES;
 #[derive(Clone, Serialize)]
 pub struct ProtocolStatus {
-    pub family: String,
+    pub family: Family,
     pub version: String,
     pub sha256: String,
     pub generation: u64,
@@ -42,7 +42,7 @@ impl ProtocolBundle {
         value: serde_json::Value,
     ) -> Result<Vec<u8>, AppError> {
         if self.status.codec == "native" {
-            if let Some(encoded) = crate::native::encode(&self.status.family, route, &value)? {
+            if let Some(encoded) = crate::native::encode(self.status.family, route, &value)? {
                 return Ok(encoded);
             }
         }
@@ -53,7 +53,7 @@ impl ProtocolBundle {
     }
     pub(crate) fn decode(&self, route: &str, bytes: &[u8]) -> Result<serde_json::Value, AppError> {
         if self.status.codec == "native" {
-            if let Some(decoded) = crate::native::decode(&self.status.family, route, bytes)? {
+            if let Some(decoded) = crate::native::decode(self.status.family, route, bytes)? {
                 return Ok(decoded);
             }
         }
@@ -68,8 +68,9 @@ impl ProtocolBundle {
             crate::proto_source::compile(directory).map_err(|_| AppError::ProtocolDefinition)?;
         let pool = DescriptorPool::decode(compiled.encoded.as_slice())
             .map_err(|_| AppError::ProtocolDefinition)?;
-        validate_contract(&pool, &compiled.family)?;
-        let native_sha256 = crate::native::fingerprint(&compiled.family);
+        validate_contract(&pool, compiled.family)?;
+        let native_sha256 =
+            crate::native::fingerprint(compiled.family).ok_or(AppError::ProtocolDefinition)?;
         let codec = if compiled.sha256 == native_sha256 {
             "native"
         } else {
@@ -132,7 +133,7 @@ fn numbered(
 /// JSON name of `ServerInfo` field 8 (the area ID). The Global client names it `areaID`; the
 /// proxy publishes it as `areaId` regardless (see [`normalize_servers`]).
 pub(crate) fn server_area_json_name(pool: &DescriptorPool) -> Option<String> {
-    let m = method(pool, crate::routes::SERVER_LIST).ok()?;
+    let m = method(pool, rpc::SERVER_LIST).ok()?;
     let Kind::Message(info) = m.output().get_field(1)?.kind() else {
         return None;
     };
@@ -151,16 +152,16 @@ pub(crate) fn normalize_servers(pool: &DescriptorPool, value: &mut serde_json::V
         }
     }
 }
-fn validate_contract(pool: &DescriptorPool, family: &str) -> Result<(), AppError> {
+fn validate_contract(pool: &DescriptorPool, family: Family) -> Result<(), AppError> {
     let skip_auth = pool
         .get_extension_by_name("entity.method_options.skip_authentication")
         .ok_or(AppError::ProtocolDefinition)?;
-    for route in crate::routes::contract_for_family(family) {
+    for route in rpc::contract_for_family(family) {
         let m = method(pool, route)?;
         if m.is_client_streaming() || m.is_server_streaming() {
             return invalid();
         }
-        if m.options().get_extension(&skip_auth).as_bool() != Some(!client::authenticated(route)) {
+        if m.options().get_extension(&skip_auth).as_bool() != Some(!rpc::authenticated(route)) {
             return invalid();
         }
         if m.input()
@@ -184,11 +185,11 @@ fn validate_contract(pool: &DescriptorPool, family: &str) -> Result<(), AppError
             CHALLENGE_RANKING => field(&m.input(), "challengeMusicId", Kind::Int64, false)?,
             VERSION => {
                 field(&m.output(), "version", Kind::String, false)?;
-                if family == "global" {
+                if family.requires_resource_version() {
                     field(&m.output(), "resourceVersion", Kind::String, false)?;
                 }
             }
-            crate::routes::SERVER_LIST => {
+            rpc::SERVER_LIST => {
                 let server = m
                     .output()
                     .get_field(1)
@@ -215,7 +216,7 @@ fn validate_contract(pool: &DescriptorPool, family: &str) -> Result<(), AppError
                 // The area ID is checked by number: the client's JSON name is `areaID`.
                 numbered(&info, 8, None, Kind::String, false)?;
             }
-            crate::routes::PLAYER_LOGIN => {
+            rpc::PLAYER_LOGIN => {
                 let input = m.input();
                 for (number, key) in [
                     (1, "sdkUid"),
@@ -286,14 +287,14 @@ fn validate_contract(pool: &DescriptorPool, family: &str) -> Result<(), AppError
 /// Conservative additive compatibility for every type reachable from exposed RPCs.
 /// Business routes and auth policy remain Rust code, never inferred from a new service.
 pub(crate) fn compatible(old: &DescriptorPool, new: &DescriptorPool) -> Result<(), AppError> {
-    let family = if method(old, crate::routes::SERVER_LIST).is_ok() {
-        "global"
+    let family = if method(old, rpc::SERVER_LIST).is_ok() {
+        Family::Global
     } else {
-        "jp"
+        Family::Jp
     };
     let mut pending = Vec::new();
     let mut visited = HashSet::new();
-    for route in crate::routes::contract_for_family(family) {
+    for route in rpc::contract_for_family(family) {
         let a = method(old, route)?;
         let b = method(new, route)?;
         if a.input().full_name() != b.input().full_name()

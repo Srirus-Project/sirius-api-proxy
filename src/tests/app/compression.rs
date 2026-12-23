@@ -16,7 +16,7 @@ use tower::ServiceExt;
 async fn public_api_compression_routing_and_conditional_revalidation() {
     use crate::{deployment::DeploymentConfig, region::Region};
     let (_root, output, receipt, table) = large_registry_fixture();
-    let sha = crate::master_registry::digest(&table);
+    let sha = sirius_core::digest::digest(&table);
     let mut cfg = regional_config(Region::Jp);
     cfg.master_directory = Some(output);
     cfg.http_compression = compression_on();

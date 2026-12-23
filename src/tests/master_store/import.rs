@@ -144,7 +144,7 @@ fn master_versions_accept_version_hash_without_allowing_arbitrary_paths() {
         "2.3.4.567",
         "2.3.4.567/0123456789abcdef0123456789abcdef",
     ] {
-        assert!(crate::master::safe_version(version));
+        assert!(sirius_core::names::safe_version(version));
         let input = json!({"version":version,"files":[{"name":"MasterFixture.bin","hash":"a".repeat(64),"size":96}]}).to_string();
         assert!(crate::master::Manifest::parse(input.as_bytes()).is_ok());
     }
@@ -162,9 +162,9 @@ fn master_versions_accept_version_hash_without_allowing_arbitrary_paths() {
         "a?x/b",
         "a#b",
     ] {
-        assert!(!crate::master::safe_version(version));
+        assert!(!sirius_core::names::safe_version(version));
     }
-    assert!(!crate::master::safe_component("version/hash"));
+    assert!(!sirius_core::names::safe_component("version/hash"));
 }
 
 fn json_nested_arrays(depth: usize) -> Vec<u8> {
@@ -278,7 +278,7 @@ fn master_decoder_rejects_decrypted_bodies_that_are_not_json() {
     let entry = |data: &[u8]| Entry {
         name: "MasterFixture.bin".into(),
         size: data.len() as u64,
-        hash: crate::master_registry::digest(data),
+        hash: sirius_core::digest::digest(data),
     };
     let valid = encrypted_master_body(b"{\"items\":[]}");
     assert_eq!(

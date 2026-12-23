@@ -109,7 +109,7 @@ async fn regional_routes_isolate_authorization_protocol_reload_and_capabilities(
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(body["family"], region.family());
+        assert_eq!(body["family"], region.family().name());
         assert_eq!(body["generation"], 1);
         assert_eq!(
             request(

@@ -2,7 +2,7 @@
 
 use super::samples;
 use crate::{
-    error::AppError,
+    error::{ApiError, AppError},
     node_routing::{failure_error, target_fault},
     peer::Failure,
 };
@@ -77,7 +77,7 @@ async fn row(error: AppError) -> Value {
     let failure = Failure::from(error.clone());
     let sent = serde_json::to_value(&failure).unwrap();
     let returned = failure_error(failure, maintenance);
-    let response = error.into_response();
+    let response = ApiError(error).into_response();
     let http = response.status().as_u16();
     let bytes = axum::body::to_bytes(response.into_body(), 4096)
         .await

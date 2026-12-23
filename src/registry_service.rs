@@ -1,5 +1,8 @@
 //! Standalone Master reads without game configuration, credentials or runtime proto files.
-use crate::{error::AppError, master_database as db, master_registry as registry};
+use crate::{
+    error::{ApiError, AppError},
+    master_database as db, master_registry as registry,
+};
 use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
@@ -10,6 +13,11 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sirius_core::{
+    digest::{digest, hash_valid},
+    names::safe_component,
+    scope::Scope,
+};
 use std::{
     io::Read,
     net::SocketAddr,
@@ -22,8 +30,8 @@ use std::{
 pub struct Config {
     pub listen: SocketAddr,
     pub token_env: String,
-    #[serde(deserialize_with = "registry::config_scope")]
-    pub scope: registry::Scope,
+    #[serde(deserialize_with = "sirius_core::scope::config_scope")]
+    pub scope: Scope,
     #[serde(default)]
     pub regional_paths: bool,
     pub backend: Backend,
@@ -83,7 +91,7 @@ impl Config {
         {
             return Err(invalid());
         }
-        let token = crate::config::secret(&self.token_env)?;
+        let token = sirius_core::secret::secret(&self.token_env)?;
         if token.is_empty() || token.len() > 4096 || !token.bytes().all(|b| (33..=126).contains(&b))
         {
             return Err(invalid());
@@ -105,7 +113,7 @@ impl Config {
                 Source::Files(directory.clone())
             }
             Backend::Postgres { connection } => {
-                if crate::config::secret(&connection.password_env)? == token {
+                if sirius_core::secret::secret(&connection.password_env)? == token {
                     return Err(invalid());
                 }
                 Source::Postgres(Box::new(
@@ -127,11 +135,11 @@ impl Config {
             {
                 return Err(invalid());
             }
-            let internal = crate::config::secret(&owner.internal_token_env)?;
+            let internal = sirius_core::secret::secret(&owner.internal_token_env)?;
             let upstream = owner
                 .source
                 .as_ref()
-                .map(|source| crate::config::secret(&source.token_env))
+                .map(|source| sirius_core::secret::secret(&source.token_env))
                 .transpose()?;
             if internal.is_empty()
                 || internal.len() > 4096
@@ -151,7 +159,7 @@ impl Config {
                     (directory.clone(), None)
                 }
                 Backend::Postgres { connection } => {
-                    let password = crate::config::secret(&connection.password_env)?;
+                    let password = sirius_core::secret::secret(&connection.password_env)?;
                     if password == internal || upstream.as_ref() == Some(&password) {
                         return Err(invalid());
                     }
@@ -182,14 +190,14 @@ impl Config {
             protected.extend(internal_token.clone());
             if let Some(owner) = &self.owner {
                 if let Some(source) = &owner.source {
-                    protected.push(crate::config::secret(&source.token_env)?);
+                    protected.push(sirius_core::secret::secret(&source.token_env)?);
                 }
             }
             if let Backend::Postgres { connection } = &self.backend {
-                protected.push(crate::config::secret(&connection.password_env)?);
+                protected.push(sirius_core::secret::secret(&connection.password_env)?);
             }
             for target in &policy.targets {
-                if protected.contains(&crate::config::secret(&target.token_env)?) {
+                if protected.contains(&sirius_core::secret::secret(&target.token_env)?) {
                     return Err(invalid());
                 }
             }
@@ -291,7 +299,7 @@ enum Source {
     Postgres(Box<db::Reader>),
 }
 struct Service {
-    scope: registry::Scope,
+    scope: Scope,
     backend: Source,
     owner: Option<Arc<crate::registry_owner::Worker>>,
     notify_status: Option<Arc<tokio::sync::RwLock<Value>>>,
@@ -317,9 +325,7 @@ fn db_error(e: db::Error) -> AppError {
     }
 }
 fn invalid_table(snapshot: &str, name: &str, hash: &str) -> bool {
-    !registry::valid_history_cursor(snapshot)
-        || !crate::master::safe_component(name)
-        || !registry::hash_valid(hash)
+    !registry::valid_history_cursor(snapshot) || !safe_component(name) || !hash_valid(hash)
 }
 impl Service {
     /// `hold` keeps a table admission until the read finishes, even if the caller is cancelled.
@@ -330,12 +336,13 @@ impl Service {
         hold: Option<crate::master_admission::Admission>,
     ) -> Result<registry::Document, AppError> {
         if match &selection {
-            Selection::Hash(h) => !registry::hash_valid(h),
+            Selection::Hash(h) => !hash_valid(h),
             Selection::Snapshot(s) => !registry::valid_history_cursor(s),
             Selection::Current => false,
-        } || table.as_ref().is_some_and(|(name, hash)| {
-            !crate::master::safe_component(name) || !registry::hash_valid(hash)
-        }) {
+        } || table
+            .as_ref()
+            .is_some_and(|(name, hash)| !safe_component(name) || !hash_valid(hash))
+        {
             return Err(AppError::InvalidRequest);
         }
         match &self.backend {
@@ -370,7 +377,7 @@ impl Service {
                     Selection::Hash(hash) => Some(hash),
                     Selection::Snapshot(id) => Some(
                         id.strip_prefix("master-")
-                            .filter(|h| registry::hash_valid(h))
+                            .filter(|h| hash_valid(h))
                             .ok_or(AppError::InvalidRequest)?
                             .to_owned(),
                     ),
@@ -384,7 +391,7 @@ impl Service {
                     .await
                     .map_err(db_error)?;
                 if let Some((_, expected)) = table {
-                    if registry::digest(&doc.bytes) != expected {
+                    if digest(&doc.bytes) != expected {
                         return Err(AppError::NotFound);
                     }
                 } else {
@@ -394,7 +401,7 @@ impl Service {
                     manifest.snapshot = format!("master-{}", manifest.content_sha256);
                     doc.bytes =
                         serde_json::to_vec(&manifest).map_err(|_| AppError::MasterUnavailable)?;
-                    doc.etag = format!("\"{}\"", registry::digest(&doc.bytes));
+                    doc.etag = format!("\"{}\"", digest(&doc.bytes));
                 }
                 Ok(doc)
             }
@@ -406,34 +413,35 @@ async fn respond(
     s: Arc<Service>,
     selection: Selection,
     headers: HeaderMap,
-) -> Result<Response, AppError> {
-    crate::api::registry_document(s.document(selection, None, None).await?, headers, false)
+) -> Result<Response, ApiError> {
+    let document = s.document(selection, None, None).await?;
+    Ok(crate::api::registry_document(document, headers, false)?)
 }
-async fn current(State(s): State<Arc<Service>>, headers: HeaderMap) -> Result<Response, AppError> {
+async fn current(State(s): State<Arc<Service>>, headers: HeaderMap) -> Result<Response, ApiError> {
     respond(s, Selection::Current, headers).await
 }
 async fn by_hash(
     State(s): State<Arc<Service>>,
     Path(hash): Path<String>,
     headers: HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     respond(s, Selection::Hash(hash), headers).await
 }
 async fn snapshot_manifest(
     State(s): State<Arc<Service>>,
     Path(snapshot): Path<String>,
     headers: HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     respond(s, Selection::Snapshot(snapshot), headers).await
 }
 async fn table(
     State(s): State<Arc<Service>>,
     Path((snapshot, table, hash)): Path<(String, String, String)>,
     headers: HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     // Malformed requests never queue for admission.
     if invalid_table(&snapshot, &table, &hash) {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
     let admission = s.tables.admit().await?;
     let doc = s
@@ -458,9 +466,9 @@ fn history_limit() -> usize {
 async fn history(
     State(s): State<Arc<Service>>,
     Query(q): Query<HistoryQuery>,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     if !(1..=100).contains(&q.limit) {
-        return Err(AppError::InvalidRequest);
+        return Err(AppError::InvalidRequest.into());
     }
     let value: Value = match &s.backend {
         Source::Files(root) => {
@@ -468,7 +476,7 @@ async fn history(
                 .as_deref()
                 .is_some_and(|v| !registry::valid_history_cursor(v))
             {
-                return Err(AppError::InvalidRequest);
+                return Err(AppError::InvalidRequest.into());
             }
             let root = root.clone();
             let scope = s.scope.clone();
@@ -498,27 +506,27 @@ async fn history(
         .body(axum::body::Body::from(
             serde_json::to_vec(&value).map_err(|_| AppError::MasterUnavailable)?,
         ))
-        .map_err(|_| AppError::MasterUnavailable)
+        .map_err(|_| AppError::MasterUnavailable.into())
 }
 
 async fn bundle_current(
     State(s): State<Arc<Service>>,
     headers: HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     bundle(s, Selection::Current, headers).await
 }
 async fn bundle_hash(
     State(s): State<Arc<Service>>,
     Path(hash): Path<String>,
     headers: HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     bundle(s, Selection::Hash(hash), headers).await
 }
 async fn bundle(
     s: Arc<Service>,
     selection: Selection,
     headers: HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Response, ApiError> {
     let permit = crate::master_bundle::permit()?;
     let document = s.document(selection, None, None).await?;
     let manifest: registry::PublishedManifest =
@@ -549,20 +557,20 @@ async fn bundle(
         permit,
     )
     .await?;
-    bundle.response(headers, &version, &hash)
+    Ok(bundle.response(headers, &version, &hash)?)
 }
 
-async fn owner_status(State(s): State<Arc<Service>>) -> Result<Json<Value>, AppError> {
+async fn owner_status(State(s): State<Arc<Service>>) -> Result<Json<Value>, ApiError> {
     Ok(Json(
         s.owner.as_ref().ok_or(AppError::NotFound)?.status().await,
     ))
 }
 async fn owner_refresh(
     State(s): State<Arc<Service>>,
-) -> Result<(axum::http::StatusCode, Json<Value>), AppError> {
+) -> Result<(axum::http::StatusCode, Json<Value>), ApiError> {
     let owner = s.owner.as_ref().ok_or(AppError::NotFound)?;
     if !owner.has_source() {
-        return Err(AppError::NotFound);
+        return Err(AppError::NotFound.into());
     }
     owner.refresh();
     Ok((
@@ -573,7 +581,7 @@ async fn owner_refresh(
 async fn owner_hint(
     State(s): State<Arc<Service>>,
     Json(hint): Json<crate::master_sync::UpdateHint>,
-) -> Result<(axum::http::StatusCode, Json<Value>), AppError> {
+) -> Result<(axum::http::StatusCode, Json<Value>), ApiError> {
     s.owner.as_ref().ok_or(AppError::NotFound)?.hint(&hint)?;
     Ok((
         axum::http::StatusCode::ACCEPTED,
@@ -583,7 +591,7 @@ async fn owner_hint(
 
 async fn owner_publish(
     State(s): State<Arc<Service>>,
-) -> Result<(axum::http::StatusCode, Json<Value>), AppError> {
+) -> Result<(axum::http::StatusCode, Json<Value>), ApiError> {
     s.owner.as_ref().ok_or(AppError::NotFound)?.publish_local();
     Ok((
         axum::http::StatusCode::ACCEPTED,
@@ -591,7 +599,7 @@ async fn owner_publish(
     ))
 }
 
-async fn notification_status(State(s): State<Arc<Service>>) -> Result<Json<Value>, AppError> {
+async fn notification_status(State(s): State<Arc<Service>>) -> Result<Json<Value>, ApiError> {
     Ok(Json(
         s.notify_status
             .as_ref()

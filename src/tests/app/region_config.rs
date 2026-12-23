@@ -94,7 +94,7 @@ fn region_config_defaults_and_reserved_cn_fail_closed() {
         "https://cdn.example/prod/en/",
         "https://cdn.example/a\\b",
     ] {
-        assert!(!crate::config::cdn_root(bad), "{bad}");
+        assert!(!sirius_core::names::cdn_root(bad), "{bad}");
     }
 }
 
@@ -129,7 +129,7 @@ fn known_region_endpoints_cannot_be_relabelled() {
             Region::Kr,
         ),
     ] {
-        for candidate in [Region::Jp, Region::Hk, Region::En, Region::Kr, Region::Cn] {
+        for candidate in Region::ALL {
             assert_eq!(
                 candidate.matches_known_service(host, path),
                 candidate == region

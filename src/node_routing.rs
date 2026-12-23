@@ -1,13 +1,13 @@
 //! Ordered, bounded node selection for verified public reads only.
 use crate::{
     client::{GameClient, Observation},
-    config::secret,
     error::AppError,
     peer::{self, Failure, Operation, Outcome},
-    peer_transport, routes,
+    peer_transport,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sirius_core::{rpc, secret::secret, single_flight::SingleFlight};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -258,7 +258,7 @@ pub struct Router {
     config: Config,
     targets: Vec<Target>,
     inflight: tokio::sync::Semaphore,
-    flights: crate::single_flight::SingleFlight<Execution>,
+    flights: SingleFlight<Execution>,
 }
 impl Router {
     pub fn new(config: Config, region: crate::region::Region) -> Result<Self, AppError> {
@@ -301,7 +301,7 @@ impl Router {
             config,
             targets,
             inflight,
-            flights: crate::single_flight::SingleFlight::new(),
+            flights: SingleFlight::new(),
         })
     }
     pub fn status(&self) -> Value {
@@ -344,16 +344,8 @@ impl Router {
                     let mut execution = self
                         .call_inner(client, operation, route, input, identity, deadline)
                         .await;
-                    if matches!(route, routes::MUSIC_RANKING | routes::CHALLENGE_RANKING) {
-                        if let Some(object) = execution
-                            .result
-                            .as_mut()
-                            .ok()
-                            .and_then(Value::as_object_mut)
-                        {
-                            object.remove("myRank");
-                            object.remove("myScore");
-                        }
+                    if let Ok(value) = &mut execution.result {
+                        rpc::strip_account_fields(route, value);
                     }
                     execution
                 },
@@ -459,7 +451,7 @@ impl Router {
             // Authenticated reads fail over only when the attempt provably did not execute: a
             // connection-level not-sent error, a typed pre-dispatch outcome, or a peer HTTP
             // status the executor answers only before dispatch (`PRE_DISPATCH_STATUSES`).
-            let stop = !definitely_not_executed && crate::client::authenticated(route);
+            let stop = !definitely_not_executed && rpc::authenticated(route);
             if target_fault {
                 tracing::debug!(
                     event = "node_target_failed",

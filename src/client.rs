@@ -1,7 +1,6 @@
 use crate::protocol::{self, ProtocolBundle, ProtocolStatus};
-pub use crate::routes::*;
 use crate::{
-    config::{secret, Config},
+    config::Config,
     error::AppError,
     resources::{self, ResourceSnapshot},
 };
@@ -16,6 +15,10 @@ use hyper_util::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
+pub use sirius_core::rpc::*;
+use sirius_core::{
+    digest::digest, names::safe_version, secret::secret, single_flight::SingleFlight,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, RwLock},
@@ -27,37 +30,6 @@ use crate::{
     accounts::{Auth, Charge},
     path_health::{Outcome, PathHealth, Ticket},
 };
-
-/// `PLAYER_NOT_FOUND` on a lookup of another player names the target, not the account's own
-/// player: it must not drop the session or count toward disabling the account. Global: live
-/// (2026-09-27) on profile and event_deck, any gRPC status. JP: static evidence only (iOS 1.0.3
-/// client): FindByProfileID is the read whose wrapper expects PLAYER_NOT_FOUND, and the client
-/// reads application codes only on gRPC 2 or 7.
-pub(crate) fn target_not_found(
-    global: bool,
-    route: &str,
-    response: &Result<Value, AppError>,
-    code: Option<&str>,
-) -> bool {
-    let matched = if global {
-        matches!(route, PROFILE | EVENT_DECK) && matches!(response, Err(AppError::Grpc(_)))
-    } else {
-        route == PROFILE && matches!(response, Err(AppError::Grpc(2 | 7)))
-    };
-    matched && code == Some("PLAYER_NOT_FOUND")
-}
-pub(crate) fn authenticated(route: &str) -> bool {
-    matches!(
-        route,
-        PROFILE
-            | EVENT_RANKING
-            | EVENT_DECK
-            | MUSIC_RANKING
-            | CHALLENGE_RANKING
-            | WHOAMI
-            | PLAYER_DATA
-    )
-}
 
 #[derive(Clone, Default, Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,16 +71,6 @@ struct State {
 }
 /// Wait between Master version refreshes that failed or did not change the version.
 const VERSION_RETRY: Duration = Duration::from_secs(30);
-/// `x-sirius-error-code` of a request whose `x-master-version` is no longer current.
-const MASTER_VERSION_MISMATCH: &str = "MASTER_VERSION_MISMATCH";
-/// `x-sirius-error-code` of a request whose `x-client-version` the game no longer accepts.
-const CLIENT_UPDATE_REQUIRED: &str = "CLIENT_UPDATE_REQUIRED";
-/// Application codes that describe this proxy's version headers, not the game account: both
-/// literals are in the JP 1.0.3 and Global 1.0.1 clients, next to their version check. They are
-/// recognized whatever gRPC status comes with them, which is not statically known.
-pub(crate) fn version_signal(code: Option<&str>) -> bool {
-    matches!(code, Some(MASTER_VERSION_MISMATCH | CLIENT_UPDATE_REQUIRED))
-}
 /// Outcome of the response-cache lookup that runs before admission.
 enum Precheck {
     /// A fresh or in-window stale entry answers the call.
@@ -117,15 +79,6 @@ enum Precheck {
     Miss(String),
     /// The lookup did not apply or did not finish; the admitted call looks itself.
     Skipped,
-}
-/// Account-relative ranking fields never leave shared response storage or shared executions.
-fn strip_account_fields(route: &str, value: &mut Value) {
-    if matches!(route, MUSIC_RANKING | CHALLENGE_RANKING) {
-        if let Some(object) = value.as_object_mut() {
-            object.remove("myRank");
-            object.remove("myScore");
-        }
-    }
 }
 /// What a call needs before its RPC can carry usable version headers.
 #[derive(Clone, Copy, PartialEq)]
@@ -157,7 +110,7 @@ pub struct GameClient {
     /// Anonymous call slots while `session_lock` is true (accounts use their own lock).
     anonymous_calls: tokio::sync::Semaphore,
     /// Shared executions of identical in-flight public reads (see `coalesces`).
-    flights: crate::single_flight::SingleFlight<Result<Arc<Value>, AppError>>,
+    flights: SingleFlight<Result<Arc<Value>, AppError>>,
     protocol_calls: AsyncRwLock<()>,
     bootstrap_lock: Mutex<()>,
     timeout: Duration,
@@ -353,7 +306,7 @@ impl GameClient {
             cdn_secrets,
             state: Mutex::new(state),
             anonymous_calls,
-            flights: crate::single_flight::SingleFlight::new(),
+            flights: SingleFlight::new(),
             protocol_calls: AsyncRwLock::new(()),
             bootstrap_lock: Mutex::new(()),
             timeout,
@@ -481,7 +434,7 @@ impl GameClient {
         self.config.platform()
     }
     pub fn supported_routes(&self) -> &'static [&'static str] {
-        crate::routes::for_family(self.config.region.family())
+        for_family(self.config.region.family())
     }
     pub fn environment(&self) -> &str {
         &self.config.environment
@@ -560,7 +513,7 @@ impl GameClient {
         let (version, resource_version) = state
             .master_pair
             .as_ref()
-            .filter(|(v, _)| crate::master::safe_version(v))
+            .filter(|(v, _)| safe_version(v))
             .ok_or(AppError::MasterUnavailable)?;
         if state.observation.grpc_status != Some(0) || state.observation.maintenance {
             return Err(AppError::MasterUnavailable);
@@ -574,7 +527,7 @@ impl GameClient {
             // Anonymous access applies only to the configured Global root without a
             // credential reference; a server-announced different root is never followed.
             if !self.config.region.master_supported()
-                || self.config.region.family() != "global"
+                || !self.config.region.family().allows_anonymous_cdn()
                 || state.cdn_root != self.config.default_cdn_root
                 || self.config.cdn_credential_env.contains_key(&state.cdn_root)
             {
@@ -602,7 +555,7 @@ impl GameClient {
     pub async fn refresh_resource_snapshot(self: &Arc<Self>) -> Result<ResourceSnapshot, AppError> {
         let started = Utc::now();
         self.call(VERSION, json!({})).await?;
-        if self.config.region.family() == "global" {
+        if self.config.region.family().builds_snapshots_from_catalog() {
             self.ensure_global_snapshot().await?;
         }
         let state = self.state.lock().await;
@@ -624,7 +577,9 @@ impl GameClient {
         Ok(snapshot)
     }
     pub async fn snapshot(&self) -> Result<Value, AppError> {
-        if self.config.region.family() == "global" && self.config.resource_snapshot.is_some() {
+        if self.config.region.family().builds_snapshots_from_catalog()
+            && self.config.resource_snapshot.is_some()
+        {
             // Failures leave the previous snapshot (reported stale) or none; they are logged.
             let _ = self.ensure_global_snapshot().await;
         }
@@ -843,13 +798,13 @@ impl GameClient {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, AppError>> + Send + 'a>>
     {
         Box::pin(async move {
-            if !crate::routes::ROUTES.contains(&route) && route != crate::routes::SERVER_LIST {
+            if !ROUTES.contains(&route) && route != SERVER_LIST {
                 return Err(AppError::InvalidRequest);
             }
-            let global = self.config.region.family() == "global";
             // Global never sends Whoami (disabled in production): the account identity is the
             // PlayerLogin result, served without an upstream identity RPC.
-            let identity_only = global && route == WHOAMI;
+            let identity_only =
+                self.config.region.family().logs_in_through_sdk() && route == WHOAMI;
             if !identity_only && !self.supported_routes().contains(&route) {
                 return Err(AppError::UnsupportedRegionOperation);
             }
@@ -1087,8 +1042,8 @@ impl GameClient {
         checked: Option<String>,
         deadline: tokio::time::Instant,
     ) -> Result<Value, AppError> {
-        let global = self.config.region.family() == "global";
-        let identity_only = global && route == WHOAMI;
+        let family = self.config.region.family();
+        let identity_only = family.logs_in_through_sdk() && route == WHOAMI;
         let result = async {
             let _permit = tokio::time::timeout_at(deadline, self.inflight.acquire())
                 .await
@@ -1224,7 +1179,7 @@ impl GameClient {
                     return Ok(json!({ "playerId": auth.player_id }));
                 }
                 account_attempted = authenticated(route);
-                if route == PLAYER_DATA && !global {
+                if route == PLAYER_DATA && family.answers_whoami() {
                     // The identity check reports its own application code, so a version signal
                     // on it does not count against the account.
                     let (checked, code) = self
@@ -1244,7 +1199,7 @@ impl GameClient {
                     let (response, code) = self
                         .execute_once(&protocol, route, input, auth.as_ref(), deadline)
                         .await;
-                    if target_not_found(global, route, &response, code.as_deref()) {
+                    if target_not_found(family, route, &response, code.as_deref()) {
                         // The session worked; the looked-up player does not exist on this
                         // server (on Global including players of another region).
                         (Err(AppError::NotFound), None)
@@ -1312,7 +1267,7 @@ impl GameClient {
         }
         let state = self.state.lock().await;
         let missing = state.observation.master_version.is_none()
-            || (self.config.region.family() == "global"
+            || (self.config.region.family().requires_resource_version()
                 && state.observation.resource_version.is_none());
         if missing && authenticated(route) {
             return VersionNeed::Required;
@@ -1679,7 +1634,7 @@ impl GameClient {
         name: &str,
         show_player_id: bool,
     ) -> Result<Value, AppError> {
-        if self.config.region.family() != "global" {
+        if !self.config.region.family().logs_in_through_sdk() {
             return Err(AppError::UnsupportedRegionOperation);
         }
         let revalidations = self
@@ -1766,15 +1721,14 @@ impl GameClient {
             .lock()
             .map_err(|_| AppError::AccountUnavailable)?
             .generation;
-        use sha2::{Digest, Sha256};
         // Global scopes never include the rotating game credential (see Account::cache_scope).
-        let account_scope = account.map(|a| format!("{:x}", Sha256::digest(a.cache_scope())));
+        let account_scope = account.map(|a| digest(&a.cache_scope()));
         let scope = json!({"schema":2,"stale_ms":self.response_cache.stale_window(),"region":self.config.region,"environment":self.config.environment,
             "endpoint":self.config.endpoint,"platform":self.config.platform(),"client":self.config.client_version,
             "protocol":protocol.status.sha256,"protocol_generation":protocol.status.generation,
             "account":account_scope,"account_generation":generation,"master":master,"route":route,"input":input,"ttl_ms":ttl});
         let bytes = serde_json::to_vec(&scope).map_err(|_| AppError::Protocol)?;
-        Ok(Some(format!("{:x}", Sha256::digest(bytes))))
+        Ok(Some(digest(&bytes)))
     }
     async fn execute(
         &self,
@@ -1874,7 +1828,7 @@ impl GameClient {
             .header("x-platform", self.config.platform().header())
             .header("x-client-version", &self.config.client_version)
             .header("x-request-id", uuid::Uuid::new_v4().to_string());
-        let global = self.config.region.family() == "global";
+        let family = self.config.region.family();
         let login = route == PLAYER_LOGIN;
         let (master_version, resource_version) = {
             let state = self.state.lock().await;
@@ -1896,13 +1850,13 @@ impl GameClient {
             request = request
                 .header("x-player-id", &auth.player_id)
                 .header("x-player-credential", &auth.credential);
-            if global {
+            if family.requires_resource_version() {
                 if let Some(version) = resource_version {
                     request = request.header("x-resource-version", version);
                 }
             }
         }
-        if global && (login || authenticated(route)) {
+        if family.sends_player_bid() && (login || authenticated(route)) {
             let bid = auth
                 .and_then(|a| a.bid.as_deref())
                 .ok_or(AppError::AccountUnavailable)?;
@@ -2002,7 +1956,7 @@ impl GameClient {
             let body_resource = value
                 .get("resourceVersion")
                 .and_then(Value::as_str)
-                .filter(|v| crate::master::safe_version(v))
+                .filter(|v| safe_version(v))
                 .map(str::to_owned);
             // JP VersionResponse has no resource field; its asset version is carried by the
             // x-asset-version header of the same response (selected like resource snapshots).
@@ -2017,7 +1971,7 @@ impl GameClient {
                         .ok()
                     })
                     .map(|(version, _)| version)
-                    .filter(|v| crate::master::safe_version(v))
+                    .filter(|v| safe_version(v))
             });
             let mut state = self.state.lock().await;
             let now = tokio::time::Instant::now();
@@ -2038,7 +1992,7 @@ impl GameClient {
             state.version_fresh_until =
                 Some(now + Duration::from_secs(self.config.upstream.version_max_age_seconds));
             state.observation.master_version = Some(version.to_string());
-            if self.config.region.family() == "global" {
+            if self.config.region.family().builds_snapshots_from_catalog() {
                 // Global responses carry `x-asset-version: unknown`; only the body counts.
                 state.global_version = body_resource
                     .clone()
@@ -2249,7 +2203,7 @@ impl GameClient {
     async fn promote_snapshot(&self, md: &HeaderMap, protocol_version: &str) {
         // Global snapshots come from the VERSION body and the catalog `.hash`, never from the
         // `x-asset-version` header (always `unknown` on Global).
-        if self.config.region.family() == "global" {
+        if !self.config.region.family().announces_snapshots_in_header() {
             return;
         }
         let Some(raw) = header(md, "x-asset-version") else {

@@ -64,7 +64,7 @@ fn legacy_migration_plan_digest(history: &crate::master_registry::History) -> St
         })
         .collect::<Vec<_>>()
         .join(",");
-    crate::master_registry::digest(
+    sirius_core::digest::digest(
         format!(
             r#"{{"schema_version":{},"scope":{},"head":{},"entries":[{entries}],"has_more":{},"next_before":{},"legacy_boundary":{}}}"#,
             history.schema_version,

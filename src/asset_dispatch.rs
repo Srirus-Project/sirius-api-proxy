@@ -9,7 +9,7 @@ use crate::{
     resources::ResourceSnapshot,
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use sirius_core::digest::digest;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::watch;
 #[derive(Clone, Deserialize)]
@@ -99,7 +99,7 @@ impl Config {
 fn destination(origin: &str) -> Result<String, AppError> {
     let url =
         url::Url::parse(origin).map_err(|_| AppError::Config("invalid asset dispatch origin"))?;
-    Ok(format!("{:x}", Sha256::digest(url.as_str().as_bytes())))
+    Ok(digest(url.as_str().as_bytes()))
 }
 fn identity(target: &Target, s: &ResourceSnapshot) -> Result<Identity, AppError> {
     Ok(Identity {
@@ -187,7 +187,7 @@ impl Worker {
         cfg.validate()?;
         let mut remotes = Vec::new();
         for target in &cfg.targets {
-            let token = crate::config::secret(&target.token_env)?;
+            let token = sirius_core::secret::secret(&target.token_env)?;
             remotes.push(Remote {
                 digest: destination(&target.origin)?,
                 client: asset_jobs::Client::new(
@@ -304,7 +304,7 @@ impl Worker {
             };
             match result {
                 Ok(job) => {
-                    let expected = format!("{:x}", Sha256::digest(key.as_bytes()));
+                    let expected = digest(key.as_bytes());
                     if job.idempotency_sha256.as_deref() != Some(expected.as_str()) {
                         self.fail(&key, &entry, "job_identity_mismatch", None)?;
                         continue;

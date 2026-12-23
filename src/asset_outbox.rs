@@ -1,7 +1,7 @@
 //! Single-owner durable dispatch identities. Network work must follow successful persistence.
 use crate::{asset_jobs::Request, region::Region};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sirius_core::digest::{digest, hash_valid};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -37,7 +37,7 @@ pub struct Identity {
 }
 impl Identity {
     pub fn key(&self) -> Result<String, Error> {
-        if !digest(&self.destination_sha256)
+        if !hash_valid(&self.destination_sha256)
             || self.request.region == Region::Cn
             || self.request.profile.len() > 64
             || !component(&self.request.profile)
@@ -55,7 +55,7 @@ impl Identity {
             return Err(Error::Invalid);
         }
         let bytes = serde_json::to_vec(&(1u8, self)).map_err(|_| Error::Invalid)?;
-        Ok(format!("sirius-{:x}", Sha256::digest(bytes)))
+        Ok(format!("sirius-{}", digest(&bytes)))
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -96,7 +96,7 @@ struct Ledger {
 }
 pub struct Outbox {
     directory: PathBuf,
-    _owner: crate::file_lock::Exclusive,
+    _owner: sirius_core::file_lock::Exclusive,
     ledger: Ledger,
     capacity: usize,
 }
@@ -113,7 +113,7 @@ impl Outbox {
             .write(true)
             .open(directory.join("owner.lock"))
             .map_err(|_| Error::Storage)?;
-        let owner = crate::file_lock::Exclusive::acquire(owner).map_err(|_| Error::Locked)?;
+        let owner = sirius_core::file_lock::Exclusive::acquire(owner).map_err(|_| Error::Locked)?;
         let path = directory.join("outbox.json");
         let ledger: Ledger = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Storage)?,
@@ -223,7 +223,7 @@ impl Outbox {
                 .map_err(|_| Error::Storage)?;
         }
         // Also synchronize an existing archive on retry after interrupted persistence.
-        crate::master::sync_existing_file(&directory.join(format!("{key}.json")))
+        sirius_core::files::sync_existing_file(&directory.join(format!("{key}.json")))
             .map_err(|_| Error::Storage)?;
         #[cfg(unix)]
         {
@@ -355,7 +355,7 @@ impl Outbox {
         catalog_sha256: &str,
         publication_id: Option<String>,
     ) -> Result<(), Error> {
-        if !digest(catalog_sha256) || publication_id.as_ref().is_some_and(|v| !uuid(v)) {
+        if !hash_valid(catalog_sha256) || publication_id.as_ref().is_some_and(|v| !uuid(v)) {
             return Err(Error::Invalid);
         }
         let target = State::Completed {
@@ -413,11 +413,6 @@ impl Outbox {
 fn uuid(v: &str) -> bool {
     uuid::Uuid::parse_str(v).is_ok_and(|id| id.to_string() == v)
 }
-fn digest(v: &str) -> bool {
-    v.len() == 64
-        && v.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
 fn component(v: &str) -> bool {
     !v.is_empty()
         && v.len() <= 256
@@ -435,7 +430,7 @@ fn valid_state(state: &State) -> bool {
             publication_id,
         } => {
             uuid(job_id)
-                && digest(catalog_sha256)
+                && hash_valid(catalog_sha256)
                 && publication_id.as_ref().is_none_or(|v| uuid(v))
         }
         State::Failed { job_id, code } => {
@@ -448,5 +443,5 @@ fn valid_state(state: &State) -> bool {
 }
 
 fn valid_key(key: &str) -> bool {
-    key.len() == 71 && key.starts_with("sirius-") && digest(&key[7..])
+    key.len() == 71 && key.starts_with("sirius-") && hash_valid(&key[7..])
 }

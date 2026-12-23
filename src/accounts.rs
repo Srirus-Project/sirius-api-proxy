@@ -4,16 +4,16 @@
 //! identity file and obtain their game credential lazily with `PlayerLogin`, under the account's
 //! session lock (see [`crate::global_account`]).
 use crate::{
-    config::{secret, Config},
+    config::Config,
     error::AppError,
     global_account::{GlobalAccount, Identity, LoginConfig},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sirius_core::{files::read_private_file, rpc::version_signal, secret::secret};
 use std::{
     collections::HashSet,
-    io::Read,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -171,39 +171,6 @@ pub(crate) struct Pool {
     pub generation: u64,
 }
 
-/// Read a private regular file of at most `limit` bytes. On Unix, group/other permission bits
-/// must be absent. Errors are fixed phrases and never include contents.
-pub(crate) fn read_private_file(
-    path: &Path,
-    limit: u64,
-    unavailable: &'static str,
-    invalid: &'static str,
-    not_private: &'static str,
-) -> Result<Vec<u8>, AppError> {
-    let file = std::fs::File::open(path).map_err(|_| AppError::Config(unavailable))?;
-    let metadata = file.metadata().map_err(|_| AppError::Config(unavailable))?;
-    if !metadata.is_file() || metadata.len() > limit {
-        return Err(AppError::Config(invalid));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(AppError::Config(not_private));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = not_private;
-    let mut bytes = Vec::new();
-    file.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| AppError::Config(unavailable))?;
-    if bytes.len() as u64 > limit {
-        return Err(AppError::Config(invalid));
-    }
-    Ok(bytes)
-}
-
 pub fn validate(config: &Config) -> Result<(), AppError> {
     if config.accounts.len() > 64
         || !(1..=100).contains(&config.account_pool.failure_threshold)
@@ -218,7 +185,7 @@ pub fn validate(config: &Config) -> Result<(), AppError> {
             "accounts and legacy account references are mutually exclusive",
         ));
     }
-    let global = config.region.family() == "global";
+    let global = config.region.family().logs_in_through_sdk();
     if global && (config.player_id_env.is_some() || config.player_credential_env.is_some()) {
         return Err(AppError::Config(
             "HK/EN/KR accounts require global_identity_file; static game credentials are JP only",
@@ -434,7 +401,7 @@ impl Account {
             }
             Some("UNDER_MAINTENANCE") => {}
             // Stale proxy version headers: the session and the account are fine.
-            Some(c) if crate::client::version_signal(Some(c)) => {}
+            Some(c) if version_signal(Some(c)) => {}
             _ => match (error, status) {
                 (_, Some(16)) => {
                     if invalidate(true) >= 2 {
@@ -700,7 +667,7 @@ impl Lease {
                 .global_signal(result, code, policy, login, charge);
             return;
         }
-        if code == Some("UNDER_MAINTENANCE") || crate::client::version_signal(code) {
+        if code == Some("UNDER_MAINTENANCE") || version_signal(code) {
             // Maintenance and stale version headers say nothing about this account, whatever
             // the gRPC status (also covers gRPC 14 + maintenance).
             return;

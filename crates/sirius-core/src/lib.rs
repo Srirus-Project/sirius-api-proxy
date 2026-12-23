@@ -4,3 +4,15 @@
 //!
 //! No network, HTTP server, SQL or logging. Something belongs here only when two crates that must
 //! not know each other need it.
+
+pub mod digest;
+pub mod error;
+pub mod family;
+pub mod file_lock;
+pub mod files;
+pub mod names;
+pub mod region;
+pub mod rpc;
+pub mod scope;
+pub mod secret;
+pub mod single_flight;
