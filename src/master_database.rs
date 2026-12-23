@@ -149,7 +149,9 @@ impl Config {
         // SQLx's defaults read PG* options, including client certificate/key paths. Reject ambient
         // libpq configuration that would survive the explicit settings below instead of
         // accidentally importing another service's identity, trust roots or server options.
-        if ambient_libpq_configuration(|name| std::env::var_os(name).is_some()) {
+        if ambient_libpq_configuration(|name| std::env::var_os(name).is_some())
+            || ambient_address_redirects(&self.host, std::env::var("PGHOSTADDR").ok().as_deref())
+        {
             return Err(Error::Config);
         }
         let password = std::env::var(&self.password_env).map_err(|_| Error::Secret)?;
@@ -179,20 +181,33 @@ impl Config {
         Ok(options)
     }
 }
-/// libpq environment variables that SQLx 0.9 `PgConnectOptions::new_without_pgpass()` reads and
+/// libpq environment variables that SQLx `PgConnectOptions::new_without_pgpass()` reads and
 /// whose values would survive the explicit configuration in `connect_options`: a trust root when
 /// none is configured, a client certificate/key, and server options appended to our own.
 ///
-/// SQLx also reads PGHOST, PGHOSTADDR, PGPORT, PGUSER, PGPASSWORD, PGDATABASE, PGSSLMODE and
-/// PGAPPNAME, but every one of those is unconditionally replaced by an explicit value, and
-/// PGPASSFILE is only consulted by the password-file lookup this transport never uses. Server
-/// installation variables (PGDATA, PGBIN, PGROOT, ...) are not client configuration at all.
-/// Hosts with PostgreSQL tooling (including GitHub Windows runners, which set PGUSER and
-/// PGPASSWORD) therefore keep working. Review this list whenever SQLx is upgraded.
+/// SQLx also reads PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE, PGSSLMODE and PGAPPNAME, but
+/// every one of those is unconditionally replaced by an explicit value, and PGPASSFILE is only
+/// consulted by the password-file lookup this transport never uses. PGHOSTADDR depends on its
+/// value, see [`ambient_address_redirects`]. Server installation variables (PGDATA, PGBIN,
+/// PGROOT, ...) are not client configuration at all. Hosts with PostgreSQL tooling (including
+/// GitHub Windows runners, which set PGUSER and PGPASSWORD) therefore keep working.
+///
+/// Review this list whenever SQLx is upgraded; last done for 0.9.1. The tests below fail when a
+/// known libpq variable starts to survive.
 const INHERITED_LIBPQ_VARIABLES: [&str; 4] =
     ["PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGOPTIONS"];
 pub(crate) fn ambient_libpq_configuration(is_set: impl Fn(&str) -> bool) -> bool {
     INHERITED_LIBPQ_VARIABLES.iter().any(|name| is_set(name))
+}
+/// Since SQLx 0.9.1 the explicit host no longer replaces PGHOSTADDR: SQLx connects to that
+/// address, uses the host only to verify the certificate, and has no way to unset it. Refuse an
+/// address other than the configured one instead of sending the credentials there. SQLx ignores
+/// a value that is not an IP address, so that one is harmless.
+fn ambient_address_redirects(host: &str, address: Option<&str>) -> bool {
+    use std::net::IpAddr;
+    address
+        .and_then(|value| value.parse::<IpAddr>().ok())
+        .is_some_and(|address| host.parse::<IpAddr>() != Ok(address))
 }
 struct Snapshot {
     manifest: PublishedManifest,
@@ -858,6 +873,150 @@ mod tests {
             assert_eq!(publication_time(time), sent);
             let stored: chrono::DateTime<chrono::Utc> = sent.parse().unwrap();
             assert_eq!(stored.timestamp_micros(), time.timestamp_micros());
+        }
+    }
+
+    #[test]
+    fn ambient_host_address_is_refused_only_when_it_redirects() {
+        for (host, address, redirects) in [
+            ("db.example", Some("203.0.113.9"), true),
+            ("127.0.0.1", Some("203.0.113.9"), true),
+            ("127.0.0.1", Some("::1"), true),
+            ("127.0.0.1", Some("127.0.0.1"), false),
+            ("::1", Some("0:0:0:0:0:0:0:1"), false),
+            ("db.example", Some("db.example"), false),
+            ("db.example", Some(""), false),
+            ("db.example", None, false),
+        ] {
+            assert_eq!(
+                ambient_address_redirects(host, address),
+                redirects,
+                "{host} {address:?}"
+            );
+        }
+    }
+
+    /// The client variables documented for libpq 18, with values that SQLx could take over.
+    const LIBPQ_VARIABLES: &[(&str, &str)] = &[
+        ("PGHOST", "ambient.example"),
+        ("PGHOSTADDR", "203.0.113.9"),
+        ("PGPORT", "54329"),
+        ("PGDATABASE", "ambient"),
+        ("PGUSER", "ambient"),
+        ("PGPASSWORD", "ambient"),
+        ("PGPASSFILE", "ambient"),
+        ("PGREQUIREAUTH", "none"),
+        ("PGCHANNELBINDING", "disable"),
+        ("PGSERVICE", "ambient"),
+        ("PGSERVICEFILE", "ambient"),
+        ("PGOPTIONS", "-c search_path=ambient"),
+        ("PGAPPNAME", "ambient"),
+        ("PGSSLMODE", "allow"),
+        ("PGREQUIRESSL", "0"),
+        ("PGSSLNEGOTIATION", "direct"),
+        ("PGSSLCOMPRESSION", "1"),
+        ("PGSSLCERT", "ambient"),
+        ("PGSSLKEY", "ambient"),
+        ("PGSSLCERTMODE", "require"),
+        ("PGSSLROOTCERT", "ambient"),
+        ("PGSSLCRL", "ambient"),
+        ("PGSSLCRLDIR", "ambient"),
+        ("PGSSLSNI", "0"),
+        ("PGREQUIREPEER", "ambient"),
+        ("PGSSLMINPROTOCOLVERSION", "TLSv1"),
+        ("PGSSLMAXPROTOCOLVERSION", "TLSv1.2"),
+        ("PGGSSENCMODE", "require"),
+        ("PGKRBSRVNAME", "ambient"),
+        ("PGGSSLIB", "ambient"),
+        ("PGGSSDELEGATION", "1"),
+        ("PGCONNECT_TIMEOUT", "2"),
+        ("PGCLIENTENCODING", "LATIN1"),
+        ("PGTARGETSESSIONATTRS", "any"),
+        ("PGLOADBALANCEHOSTS", "random"),
+        ("PGMINPROTOCOLVERSION", "3.0"),
+        ("PGMAXPROTOCOLVERSION", "3.2"),
+        ("PGDATESTYLE", "ambient"),
+        ("PGTZ", "ambient"),
+        ("PGGEQO", "off"),
+        ("PGSYSCONFDIR", "ambient"),
+        ("PGLOCALEDIR", "ambient"),
+    ];
+
+    /// Runs itself again as a child process: the variables are process-wide and would disturb
+    /// the other database tests.
+    #[test]
+    fn every_libpq_variable_is_replaced_ignored_or_refused() {
+        const CHILD: &str = "SIRIUS_TEST_LIBPQ_CHILD";
+        const PASSWORD: &str = "SIRIUS_TEST_LIBPQ_PASSWORD";
+        if std::env::var_os(CHILD).is_some() {
+            return check_libpq_variables(PASSWORD);
+        }
+        let module = module_path!().split_once("::").unwrap().1;
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("PG")
+            {
+                child.env_remove(name);
+            }
+        }
+        let output = child
+            .arg("--exact")
+            .arg(format!(
+                "{module}::every_libpq_variable_is_replaced_ignored_or_refused"
+            ))
+            .env(CHILD, "1")
+            .env(PASSWORD, "explicit")
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "{report}"
+        );
+    }
+    fn check_libpq_variables(password_env: &str) {
+        for (host, plaintext_loopback) in [("db.example", false), ("127.0.0.1", true)] {
+            let config = Config {
+                host: host.into(),
+                port: port(),
+                database: "explicit".into(),
+                username: "explicit".into(),
+                password_env: password_env.into(),
+                root_certificate: None,
+                plaintext_loopback,
+                timeout_seconds: timeout(),
+                read_timeout_seconds: None,
+                keep_snapshots: retention(),
+                max_read_connections: read_connections(),
+            };
+            // The Debug form shows every field, including those without a getter.
+            let explicit = format!("{:?}", config.options().unwrap());
+            let mut refused = Vec::new();
+            for &(name, value) in LIBPQ_VARIABLES {
+                std::env::set_var(name, value);
+                let options = config.options();
+                std::env::remove_var(name);
+                match options {
+                    Ok(options) => {
+                        assert!(format!("{options:?}") == explicit, "{name} survives");
+                    }
+                    Err(Error::Config) => refused.push(name),
+                    Err(error) => panic!("{name}: {error}"),
+                }
+            }
+            assert_eq!(
+                refused,
+                [
+                    "PGHOSTADDR",
+                    "PGOPTIONS",
+                    "PGSSLCERT",
+                    "PGSSLKEY",
+                    "PGSSLROOTCERT"
+                ]
+            );
         }
     }
 }

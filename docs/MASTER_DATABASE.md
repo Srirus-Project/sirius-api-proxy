@@ -22,10 +22,12 @@ and non-loopback hosts. Passwords are loaded from the named environment variable
 strings and raw database errors are never printed. Ambient libpq variables that SQLx would
 otherwise carry into the connection (`PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGOPTIONS`) are
 rejected to prevent importing trust roots, client certificates, keys or server options
-unintentionally. `PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`,
-`PGSSLMODE` and `PGAPPNAME` are always replaced by the explicit configuration, `PGPASSFILE` is never
-read, and server installation variables such as `PGDATA`, `PGBIN` or `PGROOT` are ignored, so hosts
-with PostgreSQL installed or `psql` defaults configured keep working.
+unintentionally. `PGHOSTADDR` is rejected when it holds an IP address other than the configured
+`host`, because SQLx would connect there instead. `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`,
+`PGDATABASE`, `PGSSLMODE` and `PGAPPNAME` are always replaced by the explicit configuration,
+`PGPASSFILE` is never read, and server installation variables such as `PGDATA`, `PGBIN` or
+`PGROOT` are ignored, so hosts with PostgreSQL installed or `psql` defaults configured keep
+working.
 
 ## Stored data and consistency
 
