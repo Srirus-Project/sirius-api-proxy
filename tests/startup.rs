@@ -1,0 +1,452 @@
+//! Starts the real program the way an operator does: arguments, environment and files go in,
+//! exit status, output and sockets come out. The order of logging, parsing, binding and
+//! starting workers is visible only here. The release smoke scripts cover `--version`, the
+//! API routes with their token matrix, and the reserved CN region.
+//!
+//! Every wait has a hard limit and every child is killed when its handle is dropped. Only
+//! loopback addresses and temporary directories are used.
+use serde_json::{json, Value};
+use std::{
+    future::Future,
+    net::{Ipv4Addr, SocketAddr, TcpListener},
+    path::Path,
+    process::{ExitStatus, Stdio},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader, Lines},
+    process::{Child, ChildStderr, Command},
+};
+
+/// Generous for a slow CI runner; a healthy step takes well under a second.
+const LIMIT: Duration = Duration::from_secs(60);
+const ANY_PORT: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
+const LISTENING: &str = "listening";
+/// Placeholder values for every variable the configurations below refer to.
+const SECRETS: &[(&str, &str)] = &[
+    ("SIRIUS_HK_API_TOKEN", "hk-public"),
+    ("SIRIUS_HK_INTERNAL_TOKEN", "hk-internal"),
+    ("SIRIUS_HK_PEER_TOKEN", "hk-peer"),
+    ("SIRIUS_EN_API_TOKEN", "en-public"),
+    ("SIRIUS_EN_INTERNAL_TOKEN", "en-internal"),
+    ("SIRIUS_EN_PEER_TOKEN", "en-peer"),
+    ("SIRIUS_REGISTRY_TOKEN", "registry-public"),
+    ("SIRIUS_REGISTRY_INTERNAL_TOKEN", "registry-internal"),
+    ("SIRIUS_MASTER_OWNER_TOKEN", "owner-public"),
+    ("SIRIUS_MASTER_KEY_HEX", ZERO_KEY),
+    ("SIRIUS_MASTER_IV_HEX", ZERO_KEY),
+];
+const ZERO_KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+/// Stands for a credential that must not come back in any output.
+const REUSED: &str = "one-reused-credential";
+
+async fn limited<T>(step: &str, work: impl Future<Output = T>) -> T {
+    match tokio::time::timeout(LIMIT, work).await {
+        Ok(value) => value,
+        Err(_) => panic!("{step}: not finished after {LIMIT:?}"),
+    }
+}
+
+/// One run of the program.
+struct Program {
+    child: Child,
+    errors: Lines<BufReader<ChildStderr>>,
+    stderr: String,
+}
+struct Finished {
+    status: ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+impl Program {
+    fn spawn(directory: &Path, arguments: &[&str], environment: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sirius-api-proxy"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("SIRIUS_") {
+                command.env_remove(name);
+            }
+        }
+        let mut child = command
+            .current_dir(directory)
+            .args(arguments)
+            .envs(SECRETS.iter().chain(environment).copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let errors = BufReader::new(child.stderr.take().unwrap()).lines();
+        Self {
+            child,
+            errors,
+            stderr: String::new(),
+        }
+    }
+    async fn next_line(&mut self) -> Option<String> {
+        let line = self.errors.next_line().await.unwrap()?;
+        // Captured by the test harness and shown only when the test fails.
+        eprintln!("{line}");
+        self.stderr.push_str(&line);
+        self.stderr.push('\n');
+        Some(line)
+    }
+    /// Whether the program reports its listener; false once it closed its error output.
+    async fn listens(&mut self) -> bool {
+        limited("start", async {
+            while let Some(line) = self.next_line().await {
+                if line.contains(LISTENING) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+    }
+    async fn finish(mut self) -> Finished {
+        limited("exit", async {
+            let mut stdout = String::new();
+            let mut output = self.child.stdout.take().unwrap();
+            let (read, ()) = tokio::join!(output.read_to_string(&mut stdout), async {
+                while self.next_line().await.is_some() {}
+            });
+            read.unwrap();
+            Finished {
+                status: self.child.wait().await.unwrap(),
+                stdout,
+                stderr: self.stderr,
+            }
+        })
+        .await
+    }
+    /// The program must stop with status 1 before it listens and name the reason on stderr.
+    async fn refuses(mut self, phrases: &[&str]) {
+        assert!(!self.listens().await, "the service started");
+        let end = self.finish().await;
+        assert_eq!(end.status.code(), Some(1));
+        assert_eq!(end.stdout, "", "errors belong on stderr");
+        for phrase in phrases {
+            assert!(end.stderr.contains(phrase), "{phrase:?} is missing");
+        }
+        assert!(!end.stderr.contains(REUSED), "a credential was printed");
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Service {
+    Api,
+    Registry,
+}
+impl Service {
+    const ALL: [Self; 2] = [Self::Api, Self::Registry];
+    fn arguments(self) -> &'static [&'static str] {
+        match self {
+            Self::Api => &[],
+            Self::Registry => &["registry-serve", "registry.yaml"],
+        }
+    }
+    /// The API finds its default file name in the working directory.
+    fn file(self) -> &'static str {
+        match self {
+            Self::Api => "sirius-api-config.yaml",
+            Self::Registry => "registry.yaml",
+        }
+    }
+    /// A valid configuration with one background worker, which calls `remote` when it starts.
+    fn config(self, remote: SocketAddr) -> Value {
+        match self {
+            Self::Api => {
+                let mut config = region("hk");
+                config["listen"] = json!(SocketAddr::from(ANY_PORT));
+                config["endpoint"] = json!(format!("https://{remote}"));
+                config["master_directory"] = json!("master");
+                config["master_update"] = json!({
+                    "cdn_authorization": "none",
+                    "key_hex_env": "SIRIUS_MASTER_KEY_HEX",
+                    "iv_hex_env": "SIRIUS_MASTER_IV_HEX",
+                    "interval_seconds": 86400,
+                });
+                config
+            }
+            Self::Registry => json!({
+                "listen": SocketAddr::from(ANY_PORT),
+                "token_env": "SIRIUS_REGISTRY_TOKEN",
+                "scope": {"region": "hk", "environment": "release", "platform": "Android"},
+                "backend": {"kind": "files", "directory": "master"},
+                "owner": {
+                    "internal_token_env": "SIRIUS_REGISTRY_INTERNAL_TOKEN",
+                    "source": {
+                        "origin": format!("http://{remote}"),
+                        "allow_http": true,
+                        "token_env": "SIRIUS_MASTER_OWNER_TOKEN",
+                        "interval_seconds": 86400,
+                    },
+                },
+            }),
+        }
+    }
+    /// JSON is valid YAML and needs no special quoting for Windows paths.
+    fn spawn(self, directory: &Path, config: &Value, environment: &[(&str, &str)]) -> Program {
+        std::fs::write(directory.join(self.file()), config.to_string()).unwrap();
+        Program::spawn(directory, self.arguments(), environment)
+    }
+    /// Starts on a free port. Another process can take the port before the program binds it, so
+    /// that one failure is tried again.
+    async fn start(
+        self,
+        directory: &Path,
+        mut config: Value,
+        environment: &[(&str, &str)],
+    ) -> (Program, SocketAddr) {
+        for _ in 0..5 {
+            let address = TcpListener::bind(ANY_PORT).unwrap().local_addr().unwrap();
+            config["listen"] = json!(address);
+            let mut program = self.spawn(directory, &config, environment);
+            if program.listens().await {
+                return (program, address);
+            }
+            let end = program.finish().await;
+            assert!(
+                end.stderr.contains(&address_in_use()),
+                "{self:?} did not start"
+            );
+        }
+        panic!("{self:?} found no free port");
+    }
+}
+
+fn region(name: &str) -> Value {
+    let variable = |kind: &str| format!("SIRIUS_{}_{kind}_TOKEN", name.to_uppercase());
+    json!({
+        "region": name,
+        "environment": "release",
+        "endpoint": "https://game.example.invalid",
+        "client_version": "1.0.3",
+        "protocol_directory": concat!(env!("CARGO_MANIFEST_DIR"), "/protocol/global/1.0.3"),
+        "api_token_env": variable("API"),
+        "internal_token_env": variable("INTERNAL"),
+        "peer_token_env": variable("PEER"),
+        "default_cdn_root": "https://cdn.example.invalid",
+        "cdn_credential_env": {},
+    })
+}
+fn two_regions() -> Value {
+    json!({
+        "listen": SocketAddr::from(ANY_PORT),
+        "regions": {"hk": region("hk"), "en": region("en")},
+    })
+}
+/// The words of this operating system for a taken address, without the error number.
+fn address_in_use() -> String {
+    let taken = TcpListener::bind(ANY_PORT).unwrap();
+    let error = TcpListener::bind(taken.local_addr().unwrap()).unwrap_err();
+    let text = error.to_string();
+    text.split(" (os error").next().unwrap().to_owned()
+}
+async fn get(address: SocketAddr, path: &str) -> (u16, String) {
+    limited(path, async {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client
+            .get(format!("http://{address}{path}"))
+            .send()
+            .await
+            .unwrap();
+        (response.status().as_u16(), response.text().await.unwrap())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn missing_configuration_file_stops_the_start() {
+    for service in Service::ALL {
+        let directory = tempfile::tempdir().unwrap();
+        Program::spawn(directory.path(), service.arguments(), &[])
+            .refuses(&["configuration"])
+            .await;
+    }
+    // A named file that is missing is never replaced by the default one.
+    let directory = tempfile::tempdir().unwrap();
+    Service::Api
+        .spawn(
+            directory.path(),
+            &two_regions(),
+            &[("SIRIUS_CONFIG_PATH", "elsewhere.yaml")],
+        )
+        .refuses(&["configuration"])
+        .await;
+}
+
+#[tokio::test]
+async fn broken_yaml_stops_the_start_without_quoting_the_file() {
+    for service in Service::ALL {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(service.file());
+        let valid = service.config(ANY_PORT.into());
+        std::fs::write(file, format!("{valid}\npasted: [{REUSED}\n")).unwrap();
+        Program::spawn(directory.path(), service.arguments(), &[])
+            .refuses(&["configuration"])
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn taken_port_stops_the_start_before_any_worker_runs() {
+    let reason = address_in_use();
+    for service in Service::ALL {
+        let directory = tempfile::tempdir().unwrap();
+        let taken = TcpListener::bind(ANY_PORT).unwrap();
+        let remote = TcpListener::bind(ANY_PORT).unwrap();
+        remote.set_nonblocking(true).unwrap();
+        let mut config = service.config(remote.local_addr().unwrap());
+        config["listen"] = json!(taken.local_addr().unwrap());
+        service
+            .spawn(directory.path(), &config, &[])
+            .refuses(&[&reason])
+            .await;
+        let request = remote.accept();
+        assert!(
+            matches!(&request, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "{service:?} started its worker without a listener: {request:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn equal_public_and_internal_tokens_stop_the_start() {
+    for (service, variables, phrases) in [
+        (
+            Service::Api,
+            ["SIRIUS_HK_API_TOKEN", "SIRIUS_HK_INTERNAL_TOKEN"],
+            &["tokens", "distinct"][..],
+        ),
+        (
+            Service::Registry,
+            ["SIRIUS_REGISTRY_TOKEN", "SIRIUS_REGISTRY_INTERNAL_TOKEN"],
+            &["configuration"],
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        service
+            .spawn(
+                directory.path(),
+                &service.config(ANY_PORT.into()),
+                &variables.map(|name| (name, REUSED)),
+            )
+            .refuses(phrases)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn equal_tokens_across_regions_stop_the_start() {
+    for variables in [
+        ["SIRIUS_HK_API_TOKEN", "SIRIUS_EN_INTERNAL_TOKEN"],
+        ["SIRIUS_HK_INTERNAL_TOKEN", "SIRIUS_EN_API_TOKEN"],
+        ["SIRIUS_HK_PEER_TOKEN", "SIRIUS_EN_PEER_TOKEN"],
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        Service::Api
+            .spawn(
+                directory.path(),
+                &two_regions(),
+                &variables.map(|name| (name, REUSED)),
+            )
+            .refuses(&["tokens", "distinct"])
+            .await;
+    }
+}
+
+/// The documented exception, and the proof that only the token values refuse the starts above.
+#[tokio::test]
+async fn regions_may_share_a_public_token() {
+    let directory = tempfile::tempdir().unwrap();
+    let shared = ["SIRIUS_HK_API_TOKEN", "SIRIUS_EN_API_TOKEN"].map(|name| (name, REUSED));
+    let (_program, address) = Service::Api
+        .start(directory.path(), two_regions(), &shared)
+        .await;
+    assert_eq!(get(address, "/health").await.0, 200);
+}
+
+#[tokio::test]
+async fn registry_serve_starts_and_answers() {
+    let directory = tempfile::tempdir().unwrap();
+    let remote = TcpListener::bind(ANY_PORT).unwrap();
+    let config = Service::Registry.config(remote.local_addr().unwrap());
+    let (_program, address) = Service::Registry.start(directory.path(), config, &[]).await;
+    let (status, body) = get(address, "/health").await;
+    assert_eq!(status, 200);
+    let health: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["service"], "sirius-master-registry");
+    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(get(address, "/api/v1/master-data/manifest").await.0, 401);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_ends_a_service_with_a_busy_worker_and_status_zero() {
+    for service in Service::ALL {
+        let directory = tempfile::tempdir().unwrap();
+        let remote = tokio::net::TcpListener::bind(ANY_PORT).await.unwrap();
+        let config = service.config(remote.local_addr().unwrap());
+        let (program, address) = service.start(directory.path(), config, &[]).await;
+        // The worker now waits for an answer that never comes.
+        let _request = limited("worker request", remote.accept()).await.unwrap();
+        // The signal handler is installed together with the accept loop.
+        assert_eq!(get(address, "/health").await.0, 200);
+        let signal = format!("kill -s TERM {}", program.child.id().unwrap());
+        let sent = limited(
+            "signal",
+            Command::new("sh")
+                .args(["-c", &signal])
+                .kill_on_drop(true)
+                .status(),
+        );
+        assert!(sent.await.unwrap().success());
+        let end = program.finish().await;
+        assert_eq!(end.status.code(), Some(0), "{service:?}: {}", end.status);
+        assert_eq!(end.stdout, "", "events belong on stderr");
+    }
+}
+
+#[tokio::test]
+async fn every_command_prints_its_usage_without_a_configuration() {
+    let directory = tempfile::tempdir().unwrap();
+    for (arguments, phrase) in [
+        (&["registry-serve"][..], "registry-serve REGISTRY_CONFIG"),
+        (&["master-db-import"], "master-db-import"),
+        (&["master-db-migrate"], "master-db-migrate DATABASE_CONFIG"),
+        (
+            &["master-import", "in"],
+            "master-import ENCRYPTED_DIRECTORY",
+        ),
+        (&["master-update", "extra"], "master-update"),
+        (&["master-sync", "extra"], "master-sync"),
+        (&["master-git-commit"], "master-git-commit GIT_STATE"),
+        (&["master-git-push", "state"], "master-git-push GIT_STATE"),
+        (&["master-git-adopt", "state"], "master-git-adopt GIT_STATE"),
+        (
+            &["asset-dispatch-status"],
+            "asset-dispatch-status STATE_DIRECTORY",
+        ),
+        (
+            &["asset-dispatch-adopt", "state"],
+            "asset-dispatch-adopt STATE_DIRECTORY",
+        ),
+        (
+            &["asset-dispatch-archive", "state"],
+            "asset-dispatch-archive STATE_DIRECTORY",
+        ),
+        (
+            &["asset-dispatch-entry", "state"],
+            "asset-dispatch-entry STATE_DIRECTORY",
+        ),
+        (&["global-account"], "global-account bootstrap"),
+        (&["global-account", "bootstrap"], "--device DEVICE_FILE"),
+        (&["global-account", "verify"], "global-account verify"),
+        (&["no-such-command"], "master-import"),
+    ] {
+        Program::spawn(directory.path(), arguments, &[])
+            .refuses(&["usage: sirius-api-proxy", phrase])
+            .await;
+    }
+}
