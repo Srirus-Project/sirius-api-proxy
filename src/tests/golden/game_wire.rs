@@ -8,7 +8,7 @@
 
 use crate::{
     client::GameClient,
-    global_sdk::{self, SdkClient, CACHE_LOGIN, TOURIST_LOGIN},
+    global_sdk::{self, OriginPolicy, SdkClient, CACHE_LOGIN, TOURIST_LOGIN},
     peer::Operation,
     region::Region,
     routes::{contract_for_family, PLAYER_DATA, PLAYER_LOGIN, PROFILE, VERSION, WHOAMI},
@@ -305,6 +305,7 @@ async fn en(codec: &str) -> Vec<Step> {
         CLIENT_VERSION,
         Duration::from_secs(15),
         None,
+        OriginPolicy::Loopback,
     )
     .unwrap();
     let device = serde_json::from_value(device()).unwrap();

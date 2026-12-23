@@ -2,6 +2,7 @@ use crate::protocol::{self, ProtocolBundle, ProtocolStatus};
 use crate::{
     config::Config,
     error::AppError,
+    global_sdk::OriginPolicy,
     resources::{self, ResourceSnapshot},
 };
 use bytes::Bytes;
@@ -130,6 +131,8 @@ pub struct GameClient {
     table_reads: crate::master_admission::Gate,
     /// Global SDK sessions, shared by every region of the deployment.
     sdk_sessions: Arc<crate::sdk_session::SdkSessions>,
+    /// SDK origins that were accepted at the start; account reloads check against the same.
+    origins: OriginPolicy,
 }
 /// One upstream attempt on a path. Its outcome is recorded when it is dropped, so an attempt
 /// abandoned at the logical deadline still counts as a timeout; one cancelled earlier, or never
@@ -176,7 +179,7 @@ fn header<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
 impl GameClient {
     pub fn new(config: Config) -> Result<Arc<Self>, AppError> {
         config.validate()?;
-        Self::build(config, false, None)
+        Self::build(config, false, OriginPolicy::Official, None)
     }
     /// A region of a deployment whose regions share `sdk_sessions`.
     pub(crate) fn with_sdk_sessions(
@@ -184,11 +187,12 @@ impl GameClient {
         sdk_sessions: Arc<crate::sdk_session::SdkSessions>,
     ) -> Result<Arc<Self>, AppError> {
         config.validate()?;
-        Self::build(config, false, Some(sdk_sessions))
+        Self::build(config, false, OriginPolicy::Official, Some(sdk_sessions))
     }
     fn build(
         config: Config,
         test_http: bool,
+        origins: OriginPolicy,
         sdk_sessions: Option<Arc<crate::sdk_session::SdkSessions>>,
     ) -> Result<Arc<Self>, AppError> {
         let protocol = ProtocolBundle::load(&config.protocol_path())?;
@@ -235,8 +239,8 @@ impl GameClient {
                     .and_then(|l| l.state_directory.as_deref()),
             )?,
         };
-        let accounts = crate::accounts::Pool::load_with(&config, 1, &sdk_sessions)?;
-        let sdk = sdk_client(&config)?;
+        let accounts = crate::accounts::Pool::load_with(&config, 1, &sdk_sessions, origins)?;
+        let sdk = sdk_client(&config, origins)?;
         // Path health outlives account and protocol reloads.
         let path = PathHealth::new(&config.account_pool, true);
         let sdk_path = sdk
@@ -321,6 +325,7 @@ impl GameClient {
             sdk_path,
             table_reads: crate::master_admission::Gate::tables(),
             sdk_sessions,
+            origins,
         }))
     }
     pub(crate) fn table_reads(&self) -> &crate::master_admission::Gate {
@@ -331,14 +336,14 @@ impl GameClient {
     }
     #[cfg(test)]
     pub(crate) fn for_test(config: Config) -> Arc<Self> {
-        Self::build(config, true, None).unwrap()
+        Self::build(config, true, OriginPolicy::Loopback, None).unwrap()
     }
     #[cfg(test)]
     pub(crate) fn for_test_with_sdk_sessions(
         config: Config,
         sdk_sessions: Arc<crate::sdk_session::SdkSessions>,
     ) -> Arc<Self> {
-        Self::build(config, true, Some(sdk_sessions)).unwrap()
+        Self::build(config, true, OriginPolicy::Loopback, Some(sdk_sessions)).unwrap()
     }
     #[cfg(test)]
     pub(crate) fn test_path(&self, sdk: bool) -> &PathHealth {
@@ -711,8 +716,9 @@ impl GameClient {
             .ok_or(AppError::AccountUnavailable)?;
         let config = self.config.clone();
         let sessions = self.sdk_sessions.clone();
+        let origins = self.origins;
         let candidate = tokio::task::spawn_blocking(move || {
-            crate::accounts::Pool::load_with(&config, generation, &sessions)
+            crate::accounts::Pool::load_with(&config, generation, &sessions, origins)
         })
         .await
         .map_err(|_| AppError::AccountUnavailable)??;
@@ -2283,7 +2289,10 @@ fn sdk_refused(
     );
 }
 /// SDK client for Global identity accounts. It uses the upstream proxy of game calls, if any.
-fn sdk_client(config: &Config) -> Result<Option<crate::global_sdk::SdkClient>, AppError> {
+fn sdk_client(
+    config: &Config,
+    origins: OriginPolicy,
+) -> Result<Option<crate::global_sdk::SdkClient>, AppError> {
     if !config
         .accounts
         .iter()
@@ -2316,6 +2325,7 @@ fn sdk_client(config: &Config) -> Result<Option<crate::global_sdk::SdkClient>, A
         &config.client_version,
         Duration::from_millis(login.sdk_timeout_ms),
         proxy,
+        origins,
     )
     .map(Some)
     .map_err(|_| AppError::Config("invalid Global SDK configuration"))

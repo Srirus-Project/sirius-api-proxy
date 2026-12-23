@@ -1,7 +1,7 @@
 //! Request signing, envelopes and transport rules of the SDK client.
 
 use crate::{
-    global_sdk,
+    global_sdk::{self, OriginPolicy},
     tests::support::{
         peer_http_server,
         sdk::{device, ACCESS_KEY, APP_KEY, UID},
@@ -126,7 +126,8 @@ fn sdk_envelopes_stop_on_captcha_refusal_and_identity_change() {
         "https://l12-sdk-login-intl.biligame.net",
         "https://l13-sdk-login-intl.biligame.net",
     ] {
-        assert!(global_sdk::origin_allowed(origin));
+        assert!(OriginPolicy::Official.allows(origin));
+        assert!(OriginPolicy::Loopback.allows(origin));
     }
     for origin in [
         "http://l11-sdk-login-intl.biligame.net",
@@ -134,8 +135,40 @@ fn sdk_envelopes_stop_on_captcha_refusal_and_identity_change() {
         "https://l11-sdk-login-intl.biligame.net/",
         "https://example.com",
     ] {
-        assert!(!global_sdk::origin_allowed(origin));
+        assert!(!OriginPolicy::Official.allows(origin));
+        assert!(!OriginPolicy::Loopback.allows(origin));
     }
+}
+
+/// The same address under both policies: only the parameter of a test constructor opens it.
+#[test]
+fn loopback_origins_need_the_policy_of_test_constructors() {
+    let new = |origin: &str, origins| {
+        global_sdk::SdkClient::new(
+            origin,
+            APP_KEY.into(),
+            "1.0.3",
+            Duration::from_secs(5),
+            None,
+            origins,
+        )
+    };
+    let mock = "http://127.0.0.1:9";
+    assert!(!OriginPolicy::Official.allows(mock));
+    assert_eq!(
+        new(mock, OriginPolicy::Official).err(),
+        Some(global_sdk::SdkError::Config)
+    );
+    assert!(OriginPolicy::Loopback.allows(mock));
+    assert!(new(mock, OriginPolicy::Loopback).is_ok());
+    for other in [
+        "http://127.0.0.2:9",
+        "http://localhost:9",
+        "https://127.0.0.1:9",
+    ] {
+        assert!(!OriginPolicy::Loopback.allows(other), "{other}");
+    }
+    assert!(new(global_sdk::DEFAULT_SDK_ORIGIN, OriginPolicy::Official).is_ok());
 }
 
 #[tokio::test]
@@ -152,9 +185,15 @@ async fn sdk_client_never_follows_redirects_or_reads_unbounded_bodies() {
             axum::routing::post(|| async { "x".repeat(1024 * 1024 + 1) }),
         );
     let (url, task) = peer_http_server(app).await;
-    let client =
-        global_sdk::SdkClient::new(&url, APP_KEY.into(), "1.0.3", Duration::from_secs(5), None)
-            .unwrap();
+    let client = global_sdk::SdkClient::new(
+        &url,
+        APP_KEY.into(),
+        "1.0.3",
+        Duration::from_secs(5),
+        None,
+        OriginPolicy::Loopback,
+    )
+    .unwrap();
     let device: global_sdk::Device = serde_json::from_value(device()).unwrap();
     assert_eq!(
         client.tourist_login(&device).await.err(),
@@ -175,7 +214,8 @@ async fn sdk_client_never_follows_redirects_or_reads_unbounded_bodies() {
         "k".into(),
         "1.0.3",
         Duration::from_secs(5),
-        None
+        None,
+        OriginPolicy::Loopback,
     )
     .is_err());
     // The SDK app_ver is the client version and must be a version.
@@ -184,7 +224,8 @@ async fn sdk_client_never_follows_redirects_or_reads_unbounded_bodies() {
         "k".into(),
         "latest",
         Duration::from_secs(5),
-        None
+        None,
+        OriginPolicy::Loopback,
     )
     .is_err());
     task.abort();

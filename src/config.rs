@@ -1,4 +1,4 @@
-use crate::error::AppError;
+use crate::{error::AppError, global_sdk::OriginPolicy};
 use serde::Deserialize;
 use sirius_core::{
     family::Family,
@@ -343,7 +343,7 @@ impl Config {
                 return Err(AppError::Config("Master retention requires master_directory, master_update or master_sync, and keep_snapshots 2..10000"));
             }
         }
-        crate::accounts::validate(self)?;
+        crate::accounts::validate(self, OriginPolicy::Official)?;
         self.upstream.validate()?;
         self.response_cache.validate()?;
         if self.region == crate::region::Region::Cn {

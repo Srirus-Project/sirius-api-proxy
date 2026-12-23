@@ -3,7 +3,7 @@
 //! Serialize, are never logged and never appear in status, errors or cache keys.
 use crate::{
     error::AppError,
-    global_sdk::{Device, SdkAccount, SdkClient, SdkError},
+    global_sdk::{Device, OriginPolicy, SdkAccount, SdkClient, SdkError},
     region::Region,
 };
 use chrono::{DateTime, Utc};
@@ -77,8 +77,8 @@ impl Default for LoginConfig {
     }
 }
 impl LoginConfig {
-    pub fn validate(&self) -> Result<(), AppError> {
-        if !crate::global_sdk::origin_allowed(&self.sdk_origin) {
+    pub fn validate(&self, origins: OriginPolicy) -> Result<(), AppError> {
+        if !origins.allows(&self.sdk_origin) {
             return Err(AppError::Config(
                 "global_login.sdk_origin must be one of the official SDK HTTPS origins",
             ));
@@ -357,8 +357,12 @@ pub(crate) fn attempt_marker(identity: &Path) -> PathBuf {
 /// and reports the plan. With it, it sends exactly one `tourist.login` and writes a schema-1
 /// identity file (created exclusively, mode 0600, in a directory private to its owner). An
 /// attempt marker is created before the request; an existing marker or identity file refuses,
-/// so an uncertain outcome is never repeated automatically.
-pub async fn bootstrap(options: &BootstrapOptions) -> Result<Value, &'static str> {
+/// so an uncertain outcome is never repeated automatically. The command passes
+/// [`OriginPolicy::Official`].
+pub async fn bootstrap(
+    options: &BootstrapOptions,
+    origins: OriginPolicy,
+) -> Result<Value, &'static str> {
     let device_bytes = read_private_file(
         &options.device_file,
         MAX_IDENTITY_BYTES,
@@ -373,7 +377,7 @@ pub async fn bootstrap(options: &BootstrapOptions) -> Result<Value, &'static str
     if semver::Version::parse(&options.client_version).is_err() {
         return Err("the client version must be a version such as 1.0.3");
     }
-    if !crate::global_sdk::origin_allowed(&options.sdk_origin) {
+    if !origins.allows(&options.sdk_origin) {
         return Err("the SDK origin must be one of the official SDK HTTPS origins");
     }
     let marker = attempt_marker(&options.identity_file);
@@ -415,6 +419,7 @@ pub async fn bootstrap(options: &BootstrapOptions) -> Result<Value, &'static str
         &options.client_version,
         Duration::from_secs(25),
         None,
+        origins,
     )
     .map_err(|_| "invalid SDK client configuration")?;
     write_private(

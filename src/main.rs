@@ -434,7 +434,11 @@ async fn global_account(args: &[String]) -> Result<(), Box<dyn std::error::Error
                     .to_string(),
                 create_sdk_guest: flags.contains("--create-sdk-guest"),
             };
-            let summary = sirius_api_proxy::global_account::bootstrap(&options).await?;
+            let summary = sirius_api_proxy::global_account::bootstrap(
+                &options,
+                sirius_api_proxy::global_sdk::OriginPolicy::Official,
+            )
+            .await?;
             println!("{}", serde_json::to_string(&summary)?);
             Ok(())
         }

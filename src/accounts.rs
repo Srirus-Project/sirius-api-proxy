@@ -7,6 +7,7 @@ use crate::{
     config::Config,
     error::AppError,
     global_account::{GlobalAccount, Identity, LoginConfig},
+    global_sdk::OriginPolicy,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -171,7 +172,9 @@ pub(crate) struct Pool {
     pub generation: u64,
 }
 
-pub fn validate(config: &Config) -> Result<(), AppError> {
+/// `origins` limits `global_login.sdk_origin`; everything but the test constructors passes
+/// [`OriginPolicy::Official`].
+pub fn validate(config: &Config, origins: OriginPolicy) -> Result<(), AppError> {
     if config.accounts.len() > 64
         || !(1..=100).contains(&config.account_pool.failure_threshold)
         || !(1..=3600).contains(&config.account_pool.cooldown_seconds)
@@ -235,7 +238,7 @@ pub fn validate(config: &Config) -> Result<(), AppError> {
         if !global {
             return Err(AppError::Config("global_login is only for HK/EN/KR"));
         }
-        login.validate()?;
+        login.validate(origins)?;
     }
     if global && !config.accounts.is_empty() {
         if config.global_login.is_none() {
@@ -425,6 +428,7 @@ impl Pool {
             config,
             generation,
             &*crate::sdk_session::SdkSessions::open(None)?,
+            OriginPolicy::Loopback,
         )
     }
     /// Loads with the deployment's shared SDK sessions.
@@ -432,8 +436,9 @@ impl Pool {
         config: &Config,
         generation: u64,
         sessions: &crate::sdk_session::SdkSessions,
+        origins: OriginPolicy,
     ) -> Result<Self, AppError> {
-        validate(config)?;
+        validate(config, origins)?;
         let legacy;
         let entries = if config.accounts.is_empty() {
             legacy = match (&config.player_id_env, &config.player_credential_env) {

@@ -40,9 +40,20 @@ const FIXED_PARAMETERS: [(&str, &str); 7] = [
     ("web_code", "6"),
 ];
 
-/// Whether `origin` is an allowed SDK origin. Unit tests may also use a loopback HTTP mock.
-pub fn origin_allowed(origin: &str) -> bool {
-    SDK_ORIGINS.contains(&origin) || (cfg!(test) && origin.starts_with("http://127.0.0.1:"))
+/// Which SDK origins are accepted. This is a parameter and not a setting: configuration checks,
+/// the commands and the clients of a service always pass `Official`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OriginPolicy {
+    /// Only [`SDK_ORIGINS`], over HTTPS.
+    Official,
+    /// Also a plain HTTP mock on 127.0.0.1, for the constructors of tests.
+    Loopback,
+}
+impl OriginPolicy {
+    pub fn allows(self, origin: &str) -> bool {
+        SDK_ORIGINS.contains(&origin)
+            || (self == Self::Loopback && origin.starts_with("http://127.0.0.1:"))
+    }
 }
 
 /// Device context of one SDK identity, collected from one real Android device or emulator and
@@ -337,7 +348,7 @@ pub fn interpret(body: &Value, previous: Option<&SdkAccount>) -> Result<SdkAccou
     Ok(account)
 }
 
-/// HTTPS client for one allowed SDK origin.
+/// HTTPS client for one allowed SDK origin (plain HTTP only with [`OriginPolicy::Loopback`]).
 pub struct SdkClient {
     http: reqwest::Client,
     origin: String,
@@ -352,8 +363,9 @@ impl SdkClient {
         app_ver: &str,
         timeout: Duration,
         proxy: Option<reqwest::Proxy>,
+        origins: OriginPolicy,
     ) -> Result<Self, SdkError> {
-        if !origin_allowed(origin)
+        if !origins.allows(origin)
             || app_key.trim().is_empty()
             || semver::Version::parse(app_ver).is_err()
         {
@@ -361,7 +373,7 @@ impl SdkClient {
         }
         let mut builder = reqwest::Client::builder()
             .no_proxy()
-            .https_only(!cfg!(test))
+            .https_only(origins == OriginPolicy::Official)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(USER_AGENT)
             .connect_timeout(timeout.min(Duration::from_secs(10)))

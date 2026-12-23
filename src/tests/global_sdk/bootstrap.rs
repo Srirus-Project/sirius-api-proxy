@@ -1,7 +1,7 @@
 //! Creation of a guest identity file.
 
 use crate::{
-    global_sdk,
+    global_sdk::{self, OriginPolicy},
     tests::support::{
         sdk::{app_key_env, device, sdk_mock, ACCESS_KEY, ID_TOKEN, UDID, UID},
         write_private,
@@ -29,18 +29,25 @@ async fn bootstrap_plans_offline_and_creates_exactly_one_guest_with_the_flag() {
         client_version: "1.0.3".into(),
         create_sdk_guest: false,
     };
-    let plan = bootstrap(&options).await.unwrap();
+    let plan = bootstrap(&options, OriginPolicy::Loopback).await.unwrap();
     assert_eq!(plan["network_requests"], 0);
     assert!(sdk.requests.lock().unwrap().is_empty());
     assert!(!identity.exists());
     options.create_sdk_guest = true;
+    // The command accepts official origins only: a mock is refused before anything is sent.
+    let refused = bootstrap(&options, OriginPolicy::Official)
+        .await
+        .unwrap_err();
+    assert!(refused.contains("official"), "{refused}");
+    assert!(sdk.requests.lock().unwrap().is_empty());
+    assert!(!crate::global_account::attempt_marker(&identity).exists());
     // An invalid client version fails before anything is sent or marked.
     options.client_version = "latest".into();
-    assert!(bootstrap(&options).await.is_err());
+    assert!(bootstrap(&options, OriginPolicy::Loopback).await.is_err());
     assert!(sdk.requests.lock().unwrap().is_empty());
     assert!(!crate::global_account::attempt_marker(&identity).exists());
     options.client_version = "1.0.3".into();
-    let created = bootstrap(&options).await.unwrap();
+    let created = bootstrap(&options, OriginPolicy::Loopback).await.unwrap();
     assert_eq!(created["sdk_guest_created"], true);
     assert!(!created.to_string().contains(ACCESS_KEY));
     assert_eq!(sdk.count(global_sdk::TOURIST_LOGIN), 1);
@@ -73,9 +80,9 @@ async fn bootstrap_plans_offline_and_creates_exactly_one_guest_with_the_flag() {
     );
     assert_eq!(loaded.sdk.id_token, ID_TOKEN);
     // Never repeated: the identity and attempt marker block a second run before any request.
-    assert!(bootstrap(&options).await.is_err());
+    assert!(bootstrap(&options, OriginPolicy::Loopback).await.is_err());
     std::fs::remove_file(&identity).unwrap();
-    assert!(bootstrap(&options).await.is_err());
+    assert!(bootstrap(&options, OriginPolicy::Loopback).await.is_err());
     assert_eq!(sdk.requests.lock().unwrap().len(), 1);
     // A CAPTCHA stops without an identity file; the marker keeps the attempt visible.
     let other = dir.path().join("second.json");
@@ -84,7 +91,9 @@ async fn bootstrap_plans_offline_and_creates_exactly_one_guest_with_the_flag() {
         .lock()
         .unwrap()
         .push_back(global_sdk::CAPTCHA_CODE);
-    let error = bootstrap(&options).await.unwrap_err();
+    let error = bootstrap(&options, OriginPolicy::Loopback)
+        .await
+        .unwrap_err();
     assert!(error.contains("CAPTCHA"));
     assert!(!other.exists());
     assert!(dir.path().join("second.json.attempt.json").exists());
@@ -92,6 +101,6 @@ async fn bootstrap_plans_offline_and_creates_exactly_one_guest_with_the_flag() {
     // Official origins only.
     options.identity_file = dir.path().join("third.json");
     options.sdk_origin = "https://example.com".into();
-    assert!(bootstrap(&options).await.is_err());
+    assert!(bootstrap(&options, OriginPolicy::Loopback).await.is_err());
     assert_eq!(sdk.requests.lock().unwrap().len(), 2);
 }

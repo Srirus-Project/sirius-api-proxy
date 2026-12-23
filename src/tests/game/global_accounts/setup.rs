@@ -8,7 +8,7 @@ use crate::{
     region::Region,
     tests::support::{
         config, regional_config,
-        sdk::{device, identity_file, ACCESS_KEY, UID},
+        sdk::{app_key_env, device, identity_file, ACCESS_KEY, UID},
         write_private,
     },
 };
@@ -162,4 +162,37 @@ fn configuration_rejects_unsafe_global_account_setups() {
     cfg.global_login.as_mut().unwrap().sdk_app_key_env =
         format!("SIRIUS_UNSET_{}", uuid::Uuid::new_v4().simple());
     assert!(GameClient::new(cfg).is_err());
+}
+
+/// The configuration that the test constructors run with is not one a service accepts.
+#[test]
+fn services_and_their_configuration_check_refuse_a_loopback_sdk_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = regional_config(Region::En);
+    cfg.cdn_credential_env = BTreeMap::new();
+    cfg.accounts.push(AccountConfig {
+        name: "en-guest".into(),
+        player_id_env: None,
+        credential_env: None,
+        credentials_file: None,
+        global_identity_file: Some(identity_file(dir.path(), json!({}))),
+    });
+    cfg.global_login = Some(LoginConfig {
+        sdk_app_key_env: app_key_env(),
+        ..LoginConfig::default()
+    });
+    cfg.validate().unwrap();
+    GameClient::new(cfg.clone()).unwrap();
+    cfg.global_login.as_mut().unwrap().sdk_origin = "http://127.0.0.1:9".into();
+    assert!(matches!(cfg.validate(), Err(AppError::Config(_))));
+    assert!(matches!(
+        GameClient::new(cfg.clone()),
+        Err(AppError::Config(_))
+    ));
+    let sessions = crate::sdk_session::SdkSessions::open(None).unwrap();
+    assert!(matches!(
+        GameClient::with_sdk_sessions(cfg.clone(), sessions),
+        Err(AppError::Config(_))
+    ));
+    GameClient::for_test(cfg);
 }
