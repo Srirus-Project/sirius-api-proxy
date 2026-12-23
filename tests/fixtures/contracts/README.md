@@ -48,7 +48,8 @@ in peer replies, status documents and entity tags.
 ## Vectors
 
 `vectors.py` needs Python 3 and nothing else. It restates every identity from its definition;
-`proto_descriptors.py` compiles the protocol definitions for the bundle fingerprints.
+`proto_descriptors.py` compiles the protocol definitions for the bundle fingerprints. The step
+`tooling` of `scripts/test-gate.sh`, which CI runs, makes the comparison.
 
 ```sh
 python3 -B tests/fixtures/contracts/vectors.py          # compares with vectors.json

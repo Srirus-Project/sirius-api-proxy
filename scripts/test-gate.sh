@@ -4,7 +4,7 @@
 #     fmt check clippy test    format, build, lints and the tests that need nothing else
 #     msrv                     build with the rust-version of Cargo.toml, which rustup installs
 #     services                 the ignored tests that need PostgreSQL, Redis and GnuPG
-#     tooling                  the tests of the scripts in this directory
+#     tooling                  the tests of the scripts in this directory, and the contract vectors
 # Step "services" expects an empty PostgreSQL 17 on 127.0.0.1 with the user "postgres" and the
 # database "sirius_test". The tests create and change tables there, so never forward that port to a
 # real server. They start their own Redis and GnuPG. Missing services are errors, not skips.
@@ -63,7 +63,10 @@ run_step() {
     test) cargo test --locked --workspace ;;
     msrv) run_msrv ;;
     services) run_services ;;
-    tooling) python3 -m unittest discover --start-directory scripts/tests ;;
+    tooling)
+      python3 -m unittest discover --start-directory scripts/tests
+      python3 -B tests/fixtures/contracts/vectors.py
+      ;;
   esac
 }
 

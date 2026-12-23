@@ -12,6 +12,10 @@ RUSTUP = """#!/bin/sh
 echo "rustup $@" >> "$CARGO_LOG"
 exit "$STATUS"
 """
+PYTHON = """#!/bin/sh
+echo "python3 $@" >> "$CARGO_LOG"
+exit "$STATUS"
+"""
 CARGO = """#!/bin/sh
 echo "$@" >> "$CARGO_LOG"
 echo "test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s"
@@ -25,7 +29,7 @@ class TestGate(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        for name, text in {"cargo": CARGO, "rustup": RUSTUP}.items():
+        for name, text in {"cargo": CARGO, "rustup": RUSTUP, "python3": PYTHON}.items():
             (self.dir / name).write_text(text)
             (self.dir / name).chmod(0o755)
         self.listener = socket.create_server(("127.0.0.1", 0))
@@ -67,6 +71,12 @@ class TestGate(unittest.TestCase):
         self.assertEqual(self.calls(), [f"rustup toolchain install {version} --profile minimal --no-self-update",
                                         f"+{version} check --locked --workspace"])
         self.assertNotEqual(self.gate("msrv", status=1).returncode, 0)
+
+    def test_tooling_tests_the_scripts_and_compares_the_contract_vectors(self):
+        self.assertEqual(self.gate("tooling").returncode, 0)
+        self.assertEqual(self.calls(), ["python3 -m unittest discover --start-directory scripts/tests",
+                                        "python3 -B tests/fixtures/contracts/vectors.py"])
+        self.assertNotEqual(self.gate("tooling", status=1).returncode, 0)
 
     def test_services_run_the_ignored_tests_one_after_another(self):
         result = self.gate("services", **self.services)

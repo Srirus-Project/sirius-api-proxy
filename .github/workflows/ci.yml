@@ -180,7 +180,7 @@ jobs:
       - name: Check the compose file of the test gate
         run: docker compose --file scripts/test-gate.compose.yaml config --quiet
 
-      - name: Test release and gate scripts
+      - name: Test release and gate scripts, compare the contract vectors
         run: scripts/test-gate.sh tooling
 
   # The only check that has to be required. It needs every job of this file, and a skipped or
