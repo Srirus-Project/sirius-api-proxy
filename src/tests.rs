@@ -1,21 +1,50 @@
+mod app;
+mod game;
+mod global_sdk;
+mod support;
+
+#[cfg(unix)]
+use crate::tests::support::wait_git_status;
 use crate::{
     api,
     client::{GameClient, ANNOUNCEMENT, VERSION},
     config::Config,
     error::AppError,
+    region::Region,
     resources,
+    routes::{PLAYER_DATA, PLAYER_LOGIN, PROFILE, WHOAMI},
+    tests::support::{
+        access_log_config, account_config, announcements_reply, application_error_reply,
+        archive_dispatch_identity, blackhole_relay, body, cdn_fixture, cdn_reply, client,
+        client_auth_config, client_token, compression_on, conditional_get, config,
+        copy_protocol_bundle, copy_tree, count, decoded, edit_version_proto, empty_profile_reply,
+        encrypted_master_body, fixture, framed, get_json, git_output,
+        global::{env, status},
+        global_master_config, global_scope, global_snapshot_config, global_version_reply,
+        grpc_reply, history_snapshots, install_plain_master, large_registry_fixture, lf,
+        listener_tls_config, maintenance_reply, master_database_config, master_fixture,
+        master_git_message, master_snapshot_directories, master_sync_config, master_version_reply,
+        message, negotiated, notification_policy, outgoing_peer_request, peer_executor_app,
+        peer_http_server, peer_request, peer_send, pool, pool_config, populated_proto,
+        profile_call, protocol_failure_reply, ranking_reply, regional_config, registry_fixture,
+        registry_owner_config, registry_scope, remote_master_config, remote_master_config_at,
+        remote_master_manifest, retention_chain, retention_imports, retention_prune, routing_mock,
+        routing_target,
+        sdk::{identity_file, UID},
+        sent, sent_versions, served_hash, signal_reply, single_account_config,
+        standalone_registry_config, strict_single_account_config, table_admission_get,
+        try_served_hash, tunnel_proxy, unavailable_reply, unpack_master_bundle,
+        untrusted_tls_fixture, varies_on_encoding, wait_for_requests, whoami_reply, BlackholeRelay,
+        Fixture, Reply, BUNDLE_TEST_LOCK, CLIENT_KEY, POSTGRES_TEST_LOCK,
+    },
 };
 use bytes::Bytes;
 use futures::stream;
-use http_body_util::{BodyExt, StreamBody};
-use hyper::{
-    body::{Frame, Incoming},
-    header::HeaderMap,
-    Request, Response,
-};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use http_body_util::BodyExt;
+use hyper::{header::HeaderMap, Request};
+use hyper_util::rt::TokioIo;
 use prost::Message;
-use prost_reflect::{DescriptorPool, DynamicMessage};
+use prost_reflect::DynamicMessage;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -24,169 +53,6 @@ use std::{
     time::Duration,
 };
 use tower::ServiceExt;
-
-fn config() -> Config {
-    let key = format!("SIRIUS_TEST_CDN_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&key, "fixture-cdn-secret");
-    Config {
-        master_database: None,
-        master_git: None,
-        master_notify: None,
-        master_sync: None,
-        node_routing: None,
-        peer_token_env: None,
-        client_auth: None,
-        asset_dispatch: None,
-        logging: None,
-        region: crate::region::Region::Jp,
-        platform: None,
-        protocol_directory: crate::config::default_protocol_directory(),
-        listen: Some("127.0.0.1:0".parse().unwrap()),
-        tls: None,
-        access_log: None,
-        http_compression: None,
-        environment: "release".into(),
-        endpoint: "https://api.bang-dream-on.jp".into(),
-        client_version: "1.0.3".into(),
-        session_lock: true,
-        upstream: Default::default(),
-        response_cache: Default::default(),
-        api_token_env: "unused".into(),
-        internal_token_env: "unused".into(),
-        accounts: Vec::new(),
-        account_pool: Default::default(),
-        global_login: None,
-        player_id_env: None,
-        player_credential_env: None,
-        master_directory: None,
-        master_retention: None,
-        master_update: None,
-        resource_snapshot: None,
-        default_cdn_root: "https://static.bang-dream-on.jp".into(),
-        cdn_credential_env: BTreeMap::from([("https://static.bang-dream-on.jp".into(), key)]),
-    }
-}
-fn pool() -> DescriptorPool {
-    DescriptorPool::decode(include_bytes!("../tests/fixtures/proxy-descriptors.pb").as_slice())
-        .unwrap()
-}
-fn message(name: &str, value: Value) -> Vec<u8> {
-    DynamicMessage::deserialize(pool().get_message_by_name(name).unwrap(), value)
-        .unwrap()
-        .encode_to_vec()
-}
-fn framed(bytes: Vec<u8>) -> Vec<u8> {
-    let mut b = vec![0];
-    b.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-    b.extend(bytes);
-    b
-}
-#[derive(Clone)]
-struct Reply {
-    bytes: Vec<u8>,
-    headers: HeaderMap,
-    trailers: HeaderMap,
-    http_status: u16,
-    delay: Duration,
-    gate: Option<Arc<tokio::sync::Semaphore>>,
-}
-impl Reply {
-    fn version() -> Self {
-        Self {
-            bytes: framed(message(
-                "app.masterdata.VersionResponse",
-                json!({"version":"master-fixture"}),
-            )),
-            headers: HeaderMap::new(),
-            trailers: HeaderMap::from_iter([(
-                "grpc-status".parse().unwrap(),
-                "0".parse().unwrap(),
-            )]),
-            http_status: 200,
-            delay: Duration::ZERO,
-            gate: None,
-        }
-    }
-    fn header(mut self, key: &'static str, value: &str) -> Self {
-        self.headers.insert(key, value.parse().unwrap());
-        self
-    }
-}
-type ReceivedRequests = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
-struct Fixture {
-    url: String,
-    received: ReceivedRequests,
-    task: tokio::task::JoinHandle<()>,
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-async fn fixture(replies: Vec<Reply>) -> Fixture {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let seen = received.clone();
-    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(replies)));
-    let task = tokio::spawn(async move {
-        loop {
-            let (socket, _) = listener.accept().await.unwrap();
-            let seen = seen.clone();
-            let replies = replies.clone();
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |request: Request<Incoming>| {
-                    let seen = seen.clone();
-                    let reply = replies.lock().unwrap().pop_front().expect("unexpected RPC");
-                    async move {
-                        let (parts, body) = request.into_parts();
-                        let body = body.collect().await.unwrap().to_bytes();
-                        seen.lock().unwrap().push((
-                            parts.uri.path().into(),
-                            parts.headers,
-                            body.to_vec(),
-                        ));
-                        if let Some(gate) = &reply.gate {
-                            gate.acquire().await.unwrap().forget();
-                        }
-                        tokio::time::sleep(reply.delay).await;
-                        // Split the unary message across HTTP DATA frames; gRPC framing is independent.
-                        let split = reply.bytes.len().min(3);
-                        let frames = vec![
-                            Ok::<_, Infallible>(Frame::data(Bytes::copy_from_slice(
-                                &reply.bytes[..split],
-                            ))),
-                            Ok(Frame::data(Bytes::copy_from_slice(&reply.bytes[split..]))),
-                            Ok(Frame::trailers(reply.trailers)),
-                        ];
-                        let mut response = Response::builder()
-                            .status(reply.http_status)
-                            .header("content-type", "application/grpc+proto")
-                            .body(StreamBody::new(stream::iter(frames)))
-                            .unwrap();
-                        response.headers_mut().extend(reply.headers);
-                        Ok::<_, Infallible>(response)
-                    }
-                });
-                let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(socket), service)
-                    .await;
-            });
-        }
-    });
-    Fixture {
-        url,
-        received,
-        task,
-    }
-}
-fn client(f: &Fixture, mut cfg: Config) -> Arc<GameClient> {
-    cfg.endpoint = f.url.clone();
-    GameClient::for_test(cfg)
-}
-async fn body(response: axum::response::Response) -> Value {
-    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
-}
 
 #[test]
 fn proxy_descriptor_and_int64_json_are_lossless() {
@@ -203,6 +69,7 @@ fn proxy_descriptor_and_int64_json_are_lossless() {
         "9223372036854775807"
     );
 }
+
 #[test]
 fn version_selection_is_numeric_and_rejects_unsafe_or_inapplicable_paths() {
     let raw = r#"{"live":[{"minClientVersion":"1.0.10","version":"future","iOS":"h10"},{"minClientVersion":"1.0.2","version":"v2","iOS":"h2"},{"minClientVersion":"1.0.3","version":"v3","iOS":"h3"}]}"#;
@@ -218,6 +85,7 @@ fn version_selection_is_numeric_and_rejects_unsafe_or_inapplicable_paths() {
         ("v1".into(), "abc".into())
     );
 }
+
 #[test]
 fn config_rejects_insecure_urls_credentials_paths_and_partial_accounts() {
     let c = config();
@@ -236,6 +104,7 @@ fn config_rejects_insecure_urls_credentials_paths_and_partial_accounts() {
     c.player_id_env = Some("id".into());
     assert!(c.validate().is_err());
 }
+
 #[tokio::test]
 async fn h2_unary_reads_trailers_and_sends_only_anonymous_headers() {
     let f = fixture(vec![Reply::version()]).await;
@@ -251,6 +120,7 @@ async fn h2_unary_reads_trailers_and_sends_only_anonymous_headers() {
     assert!(!seen[0].1.contains_key("x-player-credential"));
     assert_eq!(seen[0].2, [0, 0, 0, 0, 0]);
 }
+
 #[tokio::test]
 async fn trailer_only_maintenance_is_observed_without_secret_or_message_leak() {
     let mut reply = Reply::version().header("x-sirius-cred", "must-not-leak");
@@ -280,6 +150,7 @@ async fn trailer_only_maintenance_is_observed_without_secret_or_message_leak() {
     assert_eq!(value["observation"]["maintenance"], true);
     assert!(!value.to_string().contains("must-not-leak"));
 }
+
 #[tokio::test]
 async fn malformed_or_missing_grpc_status_is_not_success() {
     let mut missing = Reply::version();
@@ -299,6 +170,7 @@ async fn malformed_or_missing_grpc_status_is_not_success() {
         ));
     }
 }
+
 #[tokio::test]
 async fn profile_uses_public_id_and_only_profile_receives_account_headers() {
     let id = format!("SIRIUS_TEST_ID_{}", uuid::Uuid::new_v4().simple());
@@ -345,6 +217,7 @@ async fn profile_uses_public_id_and_only_profile_receives_account_headers() {
         "9007199254740993"
     );
 }
+
 #[tokio::test]
 async fn snapshot_is_version_pinned_and_invalid_rotation_marks_previous_stale() {
     let first = Reply::version()
@@ -366,6 +239,7 @@ async fn snapshot_is_version_pinned_and_invalid_rotation_marks_previous_stale() 
     assert_eq!(v["stale"], true);
     assert_eq!(v["snapshot"]["resource_version"], "r1");
 }
+
 #[tokio::test]
 async fn unknown_cdn_never_produces_a_ready_snapshot() {
     let f = fixture(vec![Reply::version()
@@ -376,6 +250,7 @@ async fn unknown_cdn_never_produces_a_ready_snapshot() {
     c.call(VERSION, json!({})).await.unwrap();
     assert!(c.snapshot().await.is_err());
 }
+
 #[tokio::test]
 async fn http_auth_scope_validation_and_rpc_allowlist_block_before_upstream() {
     let f = fixture(vec![]).await;
@@ -440,6 +315,7 @@ async fn http_auth_scope_validation_and_rpc_allowlist_block_before_upstream() {
     ));
     assert!(f.received.lock().unwrap().is_empty());
 }
+
 #[tokio::test]
 async fn announcement_serializes_nested_int64_and_enums() {
     let mut reply = Reply::version();
@@ -483,16 +359,6 @@ async fn oversized_response_is_rejected_before_protobuf_decode() {
     ));
 }
 
-fn account_config() -> Config {
-    let mut c = config();
-    let id = format!("SIRIUS_RANK_ID_{}", uuid::Uuid::new_v4().simple());
-    let credential = format!("{id}_SECRET");
-    std::env::set_var(&id, "ranking-account");
-    std::env::set_var(&credential, "ranking-secret");
-    c.player_id_env = Some(id);
-    c.player_credential_env = Some(credential);
-    c
-}
 #[tokio::test]
 async fn ranking_http_routes_encode_ids_and_strip_service_account_results() {
     for (path, response_name, response_json, request_name, request_json) in [
@@ -557,6 +423,7 @@ async fn ranking_http_routes_encode_ids_and_strip_service_account_results() {
         assert_eq!(serde_json::to_value(decoded).unwrap(), request_json);
     }
 }
+
 #[tokio::test]
 async fn invalid_ranking_requests_never_reach_game() {
     let f = fixture(vec![]).await;
@@ -587,12 +454,6 @@ async fn invalid_ranking_requests_never_reach_game() {
         assert_eq!(r.status(), 400, "{query}");
     }
     assert!(f.received.lock().unwrap().is_empty());
-}
-
-fn whoami_reply(id: &str) -> Reply {
-    let mut reply = Reply::version();
-    reply.bytes = framed(message("app.player.WhoamiResponse", json!({"playerId":id})));
-    reply
 }
 
 #[tokio::test]
@@ -693,32 +554,6 @@ async fn identity_mismatch_or_failed_auth_never_fetches_private_data() {
         Err(AppError::AccountUnavailable)
     ));
     assert!(f.received.lock().unwrap().is_empty());
-}
-
-fn master_fixture() -> (
-    crate::master::Manifest,
-    crate::master::MasterDecoder,
-    &'static [u8],
-) {
-    use crate::master::{Entry, Manifest, MasterDecoder};
-    let manifest = Manifest {
-        version: "fixture-v1".into(),
-        release_version: None,
-        files: vec![Entry {
-            name: "MasterFixture.bin".into(),
-            size: 160,
-            hash: "2ab094c0a35d383567fc5582498aae73593d341b0ccb304826d07850c0498def".into(),
-        }],
-    };
-    let decoder = MasterDecoder::new(
-        &std::array::from_fn(|i| i as u8),
-        std::array::from_fn(|i| (i + 32) as u8),
-    );
-    (
-        manifest,
-        decoder,
-        include_bytes!("../tests/fixtures/master-synthetic.bin"),
-    )
 }
 
 #[test]
@@ -917,90 +752,6 @@ async fn master_http_serves_imported_raw_json_with_version_without_game_calls() 
         .unwrap();
     assert_eq!(response.status(), 503);
     assert!(f.received.lock().unwrap().is_empty());
-}
-
-async fn cdn_fixture(replies: Vec<Reply>) -> Fixture {
-    use axum::{extract::State, routing::any, Router};
-    type CdnState = (
-        Arc<Mutex<std::collections::VecDeque<Reply>>>,
-        ReceivedRequests,
-    );
-    async fn serve(
-        State((replies, seen)): State<CdnState>,
-        request: axum::extract::Request,
-    ) -> axum::response::Response {
-        let (parts, body) = request.into_parts();
-        let body = body.collect().await.unwrap().to_bytes().to_vec();
-        seen.lock()
-            .unwrap()
-            .push((parts.uri.path().into(), parts.headers, body));
-        let reply = replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("unexpected CDN request");
-        tokio::time::sleep(reply.delay).await;
-        let mut response = axum::response::Response::builder()
-            .status(reply.http_status)
-            .body(axum::body::Body::from(reply.bytes))
-            .unwrap();
-        response.headers_mut().extend(reply.headers);
-        response
-    }
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let app = Router::new()
-        .fallback(any(serve))
-        .with_state((Arc::new(Mutex::new(replies.into())), received.clone()));
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    Fixture {
-        url,
-        received,
-        task,
-    }
-}
-fn cdn_reply(bytes: Vec<u8>) -> Reply {
-    let mut reply = Reply::version();
-    reply.bytes = bytes;
-    reply
-}
-fn remote_master_config(cdn: &Fixture, directory: &std::path::Path) -> Config {
-    remote_master_config_at(&cdn.url, directory)
-}
-fn remote_master_config_at(root: &str, directory: &std::path::Path) -> Config {
-    let mut cfg = config();
-    let reference = cfg.cdn_credential_env.values().next().unwrap().clone();
-    cfg.default_cdn_root = root.into();
-    cfg.cdn_credential_env = BTreeMap::from([(root.into(), reference)]);
-    cfg.master_directory = Some(directory.into());
-    let name = format!("SIRIUS_UPDATE_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(format!("{name}_USER"), "fixture-user");
-    std::env::set_var(
-        format!("{name}_KEY"),
-        (0..32).map(|i| format!("{i:02x}")).collect::<String>(),
-    );
-    std::env::set_var(
-        format!("{name}_IV"),
-        (32..64).map(|i| format!("{i:02x}")).collect::<String>(),
-    );
-    cfg.master_update = Some(crate::config::MasterUpdateConfig {
-        network: Default::default(),
-        cdn_authorization: Default::default(),
-        username_env: Some(format!("{name}_USER")),
-        key_hex_env: format!("{name}_KEY"),
-        iv_hex_env: format!("{name}_IV"),
-        interval_seconds: 60,
-    });
-    cfg
-}
-fn remote_master_manifest() -> Vec<u8> {
-    let (mut manifest, _, _) = master_fixture();
-    manifest.version = "master-fixture".into();
-    manifest.release_version = Some("1.3.0.300".into());
-    serde_json::to_vec(&manifest).unwrap()
 }
 
 #[tokio::test]
@@ -1301,37 +1052,6 @@ async fn remote_master_repairs_missing_table_in_matching_version() {
     );
 }
 
-fn copy_tree(source: &std::path::Path, target: &std::path::Path) {
-    std::fs::create_dir_all(target).unwrap();
-    for entry in std::fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target.join(entry.file_name()));
-        } else {
-            std::fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
-        }
-    }
-}
-fn copy_protocol_bundle() -> tempfile::TempDir {
-    let temp = tempfile::tempdir().unwrap();
-    copy_tree(
-        &crate::config::default_protocol_directory().join("proto"),
-        &temp.path().join("proto"),
-    );
-    std::fs::copy(
-        crate::config::default_protocol_directory().join("bundle.json"),
-        temp.path().join("bundle.json"),
-    )
-    .unwrap();
-    temp
-}
-fn edit_version_proto(bundle: &std::path::Path, old: &str, new: &str) {
-    let file = bundle.join("proto/app/masterdata/masterdata_service.proto");
-    let source = std::fs::read_to_string(&file).unwrap();
-    assert!(source.contains(old));
-    std::fs::write(file, source.replace(old, new)).unwrap();
-}
-
 #[test]
 fn proto_sources_compile_against_independent_proxy_descriptor_baseline() {
     let loaded =
@@ -1539,48 +1259,6 @@ async fn proto_bundle_symlink_deployment_reloads_but_nested_symlinks_are_rejecte
     assert!(f.received.lock().unwrap().is_empty());
 }
 
-// Exercise every exposed response tree, including optional presence, enum names /
-// unknown enum numbers, repeated messages and 64-bit values beyond JS precision.
-fn populated_proto(desc: prost_reflect::MessageDescriptor, depth: usize, unknown: bool) -> Value {
-    use prost_reflect::Kind;
-    let mut object = serde_json::Map::new();
-    if depth == 0 {
-        return Value::Object(object);
-    }
-    for field in desc.fields() {
-        assert!(
-            !field.is_map(),
-            "add map fixture when the exposed schema gains maps"
-        );
-        let value = match field.kind() {
-            Kind::Message(child) => populated_proto(child, depth - 1, unknown),
-            Kind::Enum(e) => {
-                if unknown {
-                    json!(123456)
-                } else {
-                    json!(e.values().last().unwrap().name())
-                }
-            }
-            Kind::Bool => json!(true),
-            Kind::String => json!("fixture 中文"),
-            Kind::Bytes => json!("AAH+/w=="),
-            Kind::Double | Kind::Float => json!(1.5),
-            Kind::Int64 | Kind::Sint64 | Kind::Sfixed64 => json!("-9007199254740993"),
-            Kind::Uint64 | Kind::Fixed64 => json!("18446744073709551615"),
-            _ => json!(123),
-        };
-        object.insert(
-            field.json_name().into(),
-            if field.is_list() {
-                json!([value])
-            } else {
-                value
-            },
-        );
-    }
-    Value::Object(object)
-}
-
 #[test]
 fn native_codecs_match_independent_wire_and_dynamic_json_for_all_exposed_routes() {
     let loaded =
@@ -1665,6 +1343,7 @@ fn jp_1_0_4_fields_decode_natively_and_dynamically() {
         assert_eq!(native, dynamic, "{route}");
     }
 }
+
 #[test]
 fn native_selection_uses_content_not_path_and_dynamic_startup_supports_new_fields() {
     let directory = copy_protocol_bundle();
@@ -1821,16 +1500,6 @@ fn session_lock_defaults_on_and_accepts_explicit_opt_out() {
     );
 }
 
-async fn wait_for_requests(f: &Fixture, count: usize) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while f.received.lock().unwrap().len() < count {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-}
-
 #[tokio::test]
 async fn session_lock_controls_overlap_of_different_authenticated_apis() {
     use crate::client::{PROFILE, WHOAMI};
@@ -1930,6 +1599,7 @@ fn region_config_defaults_and_reserved_cn_fail_closed() {
         assert!(!crate::config::cdn_root(bad), "{bad}");
     }
 }
+
 #[test]
 fn global_1_0_3_fields_decode_natively_and_dynamically() {
     let loaded =
@@ -1981,6 +1651,7 @@ fn global_1_0_3_fields_decode_natively_and_dynamically() {
         assert_eq!(old.pointer(pointer), None, "{route}");
     }
 }
+
 #[test]
 fn global_native_codec_and_protocol_family_are_independent() {
     let bundle =
@@ -2028,6 +1699,7 @@ fn global_native_codec_and_protocol_family_are_independent() {
         Err(AppError::ProtocolDefinition)
     ));
 }
+
 #[tokio::test]
 async fn global_sends_android_headers_and_needs_an_account_for_player_routes() {
     let mut reply = Reply::version();
@@ -2053,6 +1725,7 @@ async fn global_sends_android_headers_and_needs_an_account_for_player_routes() {
     assert_eq!(seen[0].1["x-client-version"], "1.0.1");
     assert!(!seen[0].1.contains_key("x-player-credential"));
 }
+
 #[test]
 fn resource_selector_uses_requested_platform_and_never_substitutes_ios() {
     use crate::region::Platform;
@@ -2112,6 +1785,7 @@ fn known_region_endpoints_cannot_be_relabelled() {
     cfg.region = Region::Hk;
     assert!(matches!(cfg.validate(), Err(AppError::Config(_))));
 }
+
 #[tokio::test]
 async fn global_hot_reload_preserves_family_and_returns_to_native_on_restore() {
     let temp = tempfile::tempdir().unwrap();
@@ -2151,25 +1825,6 @@ async fn global_hot_reload_preserves_family_and_returns_to_native_on_restore() {
     let restored = crate::protocol::ProtocolBundle::load(temp.path()).unwrap();
     assert_eq!(restored.status.codec, "native");
     assert_eq!(restored.status.sha256, original.sha256);
-}
-
-fn regional_config(region: crate::region::Region) -> Config {
-    let mut c = config();
-    c.listen = None;
-    c.region = region;
-    if region != crate::region::Region::Jp {
-        c.endpoint = "https://api.example".into();
-        c.default_cdn_root = "https://cdn.example".into();
-        c.cdn_credential_env =
-            BTreeMap::from([("https://cdn.example".into(), "UNSET_FIXTURE_CDN".into())]);
-        c.client_version = "1.0.1".into();
-    }
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    c.api_token_env = format!("SIRIUS_TEST_API_{id}");
-    c.internal_token_env = format!("SIRIUS_TEST_INTERNAL_{id}");
-    std::env::set_var(&c.api_token_env, format!("public-{}", region.name()));
-    std::env::set_var(&c.internal_token_env, format!("internal-{}", region.name()));
-    c
 }
 
 #[test]
@@ -2413,29 +2068,6 @@ async fn regional_routes_isolate_authorization_protocol_reload_and_capabilities(
     .await;
     assert_eq!(status, 404);
     drop(prepared);
-}
-
-fn pool_config() -> Config {
-    let mut c = config();
-    for name in ["one", "two"] {
-        let id = format!("SIRIUS_POOL_{}", uuid::Uuid::new_v4().simple());
-        let key = format!("{id}_KEY");
-        std::env::set_var(&id, format!("player-{name}"));
-        std::env::set_var(&key, format!("secret-{name}"));
-        c.accounts.push(crate::accounts::AccountConfig {
-            name: name.into(),
-            player_id_env: Some(id),
-            credential_env: Some(key),
-            credentials_file: None,
-            global_identity_file: None,
-        });
-    }
-    c
-}
-fn empty_profile_reply() -> Reply {
-    let mut reply = Reply::version();
-    reply.bytes = framed(message("app.friend.FindByProfileIDResponse", json!({})));
-    reply
 }
 
 #[tokio::test]
@@ -2705,20 +2337,6 @@ async fn pool_bootstrap_failure_and_caller_cancellation_do_not_poison_health() {
     gate.add_permits(1);
 }
 
-fn maintenance_reply(grpc_status: &str) -> Reply {
-    let mut reply = Reply::version();
-    reply.bytes.clear();
-    reply
-        .trailers
-        .insert("grpc-status", grpc_status.parse().unwrap());
-    reply
-        .trailers
-        .insert("grpc-message", "secret%20must-not-leak".parse().unwrap());
-    reply
-        .trailers
-        .insert("x-sirius-error-code", "UNDER_MAINTENANCE".parse().unwrap());
-    reply
-}
 #[tokio::test]
 async fn maintenance_answers_503_with_a_code_and_never_penalizes_accounts() {
     let f = fixture(vec![maintenance_reply("2")]).await;
@@ -2780,30 +2398,7 @@ async fn maintenance_answers_503_with_a_code_and_never_penalizes_accounts() {
         Err(AppError::AccountUnavailable)
     ));
 }
-/// A trailers-only JP error with an application code and a grpc-message that must not leak.
-fn application_error_reply(grpc_status: &str, code: &str) -> Reply {
-    let mut reply = Reply::version();
-    reply.bytes.clear();
-    reply
-        .trailers
-        .insert("grpc-status", grpc_status.parse().unwrap());
-    reply
-        .trailers
-        .insert("grpc-message", "secret%20must-not-leak".parse().unwrap());
-    if !code.is_empty() {
-        reply
-            .trailers
-            .insert("x-sirius-error-code", code.parse().unwrap());
-    }
-    reply
-}
-fn strict_single_account_config() -> Config {
-    let mut cfg = pool_config();
-    cfg.accounts.truncate(1);
-    cfg.account_pool.failure_threshold = 1;
-    cfg.account_pool.cooldown_seconds = 60;
-    cfg
-}
+
 #[tokio::test]
 async fn jp_looked_up_player_not_found_answers_404_and_keeps_the_account() {
     // Static evidence (iOS 1.0.3): FindByProfileID expects PLAYER_NOT_FOUND about the target,
@@ -2882,6 +2477,7 @@ async fn jp_looked_up_player_not_found_answers_404_and_keeps_the_account() {
     );
     assert!(!reply.to_string().contains("must-not-leak"));
 }
+
 #[tokio::test]
 async fn jp_player_not_found_outside_the_proven_case_is_unchanged() {
     let f = fixture(vec![
@@ -2918,6 +2514,7 @@ async fn jp_player_not_found_outside_the_proven_case_is_unchanged() {
         1
     );
 }
+
 #[test]
 fn target_not_found_is_region_route_status_and_code_specific() {
     use crate::client::{target_not_found, EVENT_DECK, PLAYER_DATA, PROFILE, WHOAMI};
@@ -2952,6 +2549,7 @@ fn target_not_found_is_region_route_status_and_code_specific() {
         }
     }
 }
+
 #[test]
 fn every_error_has_a_stable_code_and_json_body() {
     use axum::response::IntoResponse;
@@ -2981,6 +2579,7 @@ fn every_error_has_a_stable_code_and_json_body() {
         );
     }
 }
+
 #[test]
 fn peer_maintenance_round_trips_through_the_observation() {
     let failure: crate::peer::Failure = AppError::Maintenance(2).into();
@@ -2997,6 +2596,7 @@ fn peer_maintenance_round_trips_through_the_observation() {
         AppError::Grpc(2)
     ));
 }
+
 #[test]
 fn node_health_reports_each_transition_once() {
     let config = crate::node_routing::Config {
@@ -3015,6 +2615,7 @@ fn node_health_reports_each_transition_once() {
         ]
     );
 }
+
 #[test]
 fn path_health_attributes_streaks_and_admits_one_probe_at_a_time() {
     use crate::{
@@ -3088,6 +2689,7 @@ fn path_health_attributes_streaks_and_admits_one_probe_at_a_time() {
     assert_eq!(sdk.record(Some("a"), fault).attributed, Some(1));
     assert_eq!(sdk.record(Some("a"), fault).transition, Transition::Opened);
 }
+
 #[test]
 fn account_path_charges_are_withdrawn_only_for_their_streak() {
     use crate::accounts::{Charge, PoolPolicy};
@@ -3137,6 +2739,7 @@ fn account_path_charges_are_withdrawn_only_for_their_streak() {
     pool.revoke_path_failures(3, &policy);
     assert_eq!(one(&pool), (1, true, true));
 }
+
 /// An application log file subscriber made the thread default for the returned guard.
 fn capture_application_log(
     path: &std::path::Path,
@@ -3160,6 +2763,7 @@ fn capture_application_log(
     let second = tracing::Dispatch::new(tracing_subscriber::registry());
     (tracing::subscriber::set_default(subscriber), guard, second)
 }
+
 #[tokio::test]
 async fn path_faults_from_two_accounts_open_the_path_and_leave_accounts_healthy() {
     let directory = tempfile::tempdir().unwrap();
@@ -3256,18 +2860,7 @@ async fn path_faults_from_two_accounts_open_the_path_and_leave_accounts_healthy(
     assert!(!text.contains("\"one\"") && !text.contains("\"two\""));
     assert!(!text.contains("player-") && !text.contains("secret-"));
 }
-fn grpc_reply(status: &str) -> Reply {
-    let mut reply = empty_profile_reply();
-    reply
-        .trailers
-        .insert("grpc-status", status.parse().unwrap());
-    reply
-}
-fn protocol_failure_reply() -> Reply {
-    let mut reply = Reply::version();
-    reply.http_status = 502;
-    reply
-}
+
 #[tokio::test]
 async fn single_account_path_faults_cool_only_that_account() {
     let mut cfg = pool_config();
@@ -3304,6 +2897,7 @@ async fn single_account_path_faults_cool_only_that_account() {
     assert_eq!(status["path"]["state"], "closed");
     assert_eq!(status["path"]["failures"], 1);
 }
+
 #[tokio::test]
 async fn grpc_8_and_13_stay_account_faults_and_never_open_the_path() {
     let mut cfg = pool_config();
@@ -3325,6 +2919,7 @@ async fn grpc_8_and_13_stay_account_faults_and_never_open_the_path() {
     assert_eq!(status["path"]["state"], "closed");
     assert_eq!(status["path"]["failures"], 0);
 }
+
 #[tokio::test]
 async fn anonymous_path_faults_open_the_path_without_touching_accounts() {
     let f = fixture(vec![protocol_failure_reply(), protocol_failure_reply()]).await;
@@ -3350,6 +2945,7 @@ async fn anonymous_path_faults_open_the_path_without_touching_accounts() {
         assert_eq!(account["active_calls"], 0);
     }
 }
+
 #[tokio::test]
 async fn application_codes_on_grpc_14_are_answers_not_path_faults() {
     let f = fixture(vec![
@@ -3377,6 +2973,7 @@ async fn application_codes_on_grpc_14_are_answers_not_path_faults() {
     assert_eq!(path()["failures"], 0);
     assert_eq!(path()["state"], "closed");
 }
+
 #[tokio::test]
 async fn cancelled_calls_and_queue_timeouts_record_no_path_fault() {
     // A probe cancelled before its deadline records nothing and releases the probe slot.
@@ -3441,6 +3038,7 @@ async fn cancelled_calls_and_queue_timeouts_record_no_path_fault() {
     first.await.unwrap().unwrap();
     assert_eq!(f.received.lock().unwrap().len(), 2);
 }
+
 #[tokio::test]
 async fn cache_hits_are_served_while_the_path_is_open() {
     let f = fixture(vec![
@@ -3473,6 +3071,7 @@ async fn cache_hits_are_served_while_the_path_is_open() {
     ));
     assert_eq!(f.received.lock().unwrap().len(), 3);
 }
+
 #[tokio::test]
 async fn open_path_answers_peers_unavailable_before_dispatch_and_routing_fails_over() {
     assert!(matches!(
@@ -3529,6 +3128,7 @@ async fn open_path_answers_peers_unavailable_before_dispatch_and_routing_fails_o
     );
     server.abort();
 }
+
 #[tokio::test]
 async fn framework_client_errors_are_json_without_echoing_input() {
     let f = fixture(vec![]).await;
@@ -3586,16 +3186,7 @@ async fn framework_client_errors_are_json_without_echoing_input() {
     assert_eq!(r.status(), 401);
     assert_eq!(body(r).await["code"], "unauthorized");
 }
-fn announcements_reply() -> Reply {
-    let mut reply = Reply::version();
-    reply.bytes = framed(message("app.announcement.GetListResponse", json!({})));
-    reply
-}
-fn unavailable_reply() -> Reply {
-    let mut reply = Reply::version();
-    reply.trailers.insert("grpc-status", "14".parse().unwrap());
-    reply
-}
+
 #[tokio::test]
 async fn anonymous_retry_policy_is_bounded_and_preserves_one_deadline() {
     let f = fixture(vec![
@@ -4153,14 +3744,7 @@ fn memory_cache(ttl_ms: u64) -> crate::response_cache::Config {
         max_entry_bytes: 4096,
     }
 }
-fn ranking_reply(score: i32) -> Reply {
-    let mut reply = Reply::version();
-    reply.bytes = framed(message(
-        "app.livemusic.GetRankingResponse",
-        json!({"myRank":123,"players":[{"score":score}]}),
-    ));
-    reply
-}
+
 #[tokio::test]
 async fn response_cache_hits_are_public_and_account_protocol_reload_invalidate() {
     let bundle = copy_protocol_bundle();
@@ -4670,6 +4254,7 @@ fn stale_cache(ttl_ms: u64, stale_ms: u64) -> crate::response_cache::Config {
     }
     cache
 }
+
 #[tokio::test]
 async fn quarantined_accounts_serve_retained_entries_only_within_stale_window() {
     let f = fixture(vec![
@@ -4928,133 +4513,6 @@ fn cache_route_policy_rejects_unknown_or_private_routes_and_excessive_ttls() {
     disabled.validate().unwrap();
 }
 
-struct TunnelProxy {
-    url: String,
-    seen: Arc<Mutex<Vec<String>>>,
-    task: tokio::task::JoinHandle<()>,
-}
-impl Drop for TunnelProxy {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-async fn tunnel_proxy(response: Vec<u8>, forward: bool, delay: Duration) -> TunnelProxy {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let requests = seen.clone();
-    let task = tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let response = response.clone();
-            let requests = requests.clone();
-            tokio::spawn(async move {
-                let mut bytes = vec![];
-                while bytes.len() < 16384 && !bytes.ends_with(b"\r\n\r\n") {
-                    let Ok(byte) = stream.read_u8().await else {
-                        return;
-                    };
-                    bytes.push(byte);
-                }
-                let header = String::from_utf8(bytes).unwrap();
-                requests.lock().unwrap().push(header.clone());
-                tokio::time::sleep(delay).await;
-                if stream.write_all(&response).await.is_err() {
-                    return;
-                }
-                if forward {
-                    let address: std::net::SocketAddr =
-                        header.split_whitespace().nth(1).unwrap().parse().unwrap();
-                    assert!(address.ip().is_loopback());
-                    let mut upstream = tokio::net::TcpStream::connect(address).await.unwrap();
-                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
-                }
-            });
-        }
-    });
-    TunnelProxy { url, seen, task }
-}
-/// A plain TCP relay whose open connections can be blackholed: `freeze` makes every connection
-/// open at that moment drop bytes both ways without closing; later connections forward normally.
-struct BlackholeRelay {
-    url: String,
-    accepts: Arc<std::sync::atomic::AtomicUsize>,
-    /// Client-to-server bytes read, forwarded or not.
-    sent: Arc<std::sync::atomic::AtomicUsize>,
-    open: Arc<Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>>,
-    task: tokio::task::JoinHandle<()>,
-}
-impl Drop for BlackholeRelay {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-impl BlackholeRelay {
-    fn freeze(&self) {
-        for frozen in self.open.lock().unwrap().iter() {
-            frozen.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    fn accepts(&self) -> usize {
-        self.accepts.load(std::sync::atomic::Ordering::SeqCst)
-    }
-    fn sent(&self) -> usize {
-        self.sent.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-async fn blackhole_relay(target: &str) -> BlackholeRelay {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-    async fn pump(
-        mut from: impl AsyncRead + Unpin,
-        mut to: impl AsyncWrite + Unpin,
-        frozen: Arc<AtomicBool>,
-        count: Option<Arc<AtomicUsize>>,
-    ) {
-        let mut buffer = vec![0; 16384];
-        while let Ok(n @ 1..) = from.read(&mut buffer).await {
-            if let Some(count) = &count {
-                count.fetch_add(n, Ordering::SeqCst);
-            }
-            if !frozen.load(Ordering::SeqCst) && to.write_all(&buffer[..n]).await.is_err() {
-                return;
-            }
-        }
-    }
-    let target: std::net::SocketAddr = target.strip_prefix("http://").unwrap().parse().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let accepts = Arc::new(AtomicUsize::new(0));
-    let sent = Arc::new(AtomicUsize::new(0));
-    let open = Arc::new(Mutex::new(Vec::new()));
-    let (accepted, counted, registered) = (accepts.clone(), sent.clone(), open.clone());
-    let task = tokio::spawn(async move {
-        loop {
-            let (client, _) = listener.accept().await.unwrap();
-            accepted.fetch_add(1, Ordering::SeqCst);
-            let frozen = Arc::new(AtomicBool::new(false));
-            registered.lock().unwrap().push(frozen.clone());
-            let upstream = tokio::net::TcpStream::connect(target).await.unwrap();
-            let (client_read, client_write) = client.into_split();
-            let (upstream_read, upstream_write) = upstream.into_split();
-            tokio::spawn(pump(
-                client_read,
-                upstream_write,
-                frozen.clone(),
-                Some(counted.clone()),
-            ));
-            tokio::spawn(pump(upstream_read, client_write, frozen, None));
-        }
-    });
-    BlackholeRelay {
-        url,
-        accepts,
-        sent,
-        open,
-        task,
-    }
-}
 fn keepalive_config(target: &BlackholeRelay, interval_ms: u64, timeout_ms: u64) -> Config {
     let mut cfg = config();
     cfg.endpoint = target.url.clone();
@@ -5066,6 +4524,7 @@ fn keepalive_config(target: &BlackholeRelay, interval_ms: u64, timeout_ms: u64) 
     cfg.upstream.validate().unwrap();
     cfg
 }
+
 #[tokio::test]
 async fn upstream_http2_keepalive_detects_blackholed_connection_before_deadline() {
     let f = fixture(vec![Reply::version(), Reply::version(), Reply::version()]).await;
@@ -5087,6 +4546,7 @@ async fn upstream_http2_keepalive_detects_blackholed_connection_before_deadline(
     assert_eq!(relay.accepts(), 2);
     assert_eq!(f.received.lock().unwrap().len(), 2);
 }
+
 #[tokio::test]
 async fn keepalive_failure_retries_only_verified_anonymous_reads() {
     let f = fixture(vec![Reply::version(), Reply::version()]).await;
@@ -5120,6 +4580,7 @@ async fn keepalive_failure_retries_only_verified_anonymous_reads() {
     assert_eq!(status["accounts"][0]["consecutive_failures"], 1);
     assert_eq!(status["accounts"][0]["disabled"], false);
 }
+
 #[tokio::test]
 async fn keepalive_does_not_ping_idle_connections_or_kill_slow_live_replies() {
     let mut slow = Reply::version();
@@ -5138,6 +4599,7 @@ async fn keepalive_does_not_ping_idle_connections_or_kill_slow_live_replies() {
     assert_eq!(relay.accepts(), 1);
     assert!(relay.sent() > sent);
 }
+
 #[tokio::test]
 async fn keepalive_disabled_keeps_previous_behaviour() {
     let f = fixture(vec![Reply::version()]).await;
@@ -5154,6 +4616,7 @@ async fn keepalive_disabled_keeps_previous_behaviour() {
     ));
     assert!(started.elapsed() >= Duration::from_millis(1_400));
 }
+
 #[tokio::test]
 async fn default_keepalive_client_completes_calls() {
     // Guards the mandatory hyper timer: keepalive without one panics on the first connection.
@@ -5169,6 +4632,7 @@ async fn default_keepalive_client_completes_calls() {
         "master-fixture"
     );
 }
+
 fn proxy_policy(url: &str) -> crate::config::UpstreamConfig {
     let name = format!("TEST_PROXY_{}", uuid::Uuid::new_v4().simple());
     std::env::set_var(&name, url);
@@ -5177,6 +4641,7 @@ fn proxy_policy(url: &str) -> crate::config::UpstreamConfig {
         ..Default::default()
     }
 }
+
 #[tokio::test]
 async fn connect_proxy_preserves_http2_trailers_and_separates_proxy_and_account_headers() {
     let proxy = tunnel_proxy(
@@ -5225,6 +4690,7 @@ async fn connect_proxy_preserves_http2_trailers_and_separates_proxy_and_account_
         .iter()
         .all(|r| !r.1.contains_key("proxy-authorization")));
 }
+
 #[tokio::test]
 async fn failed_proxy_never_falls_back_to_origin_and_handshake_is_bounded() {
     for response in [
@@ -5272,6 +4738,7 @@ async fn failed_proxy_never_falls_back_to_origin_and_handshake_is_bounded() {
         Err(AppError::Timeout)
     ));
 }
+
 #[tokio::test]
 async fn independent_clients_use_only_their_configured_proxy() {
     let first = tunnel_proxy(b"HTTP/1.1 200 OK\r\n\r\n".to_vec(), true, Duration::ZERO).await;
@@ -5288,6 +4755,7 @@ async fn independent_clients_use_only_their_configured_proxy() {
     assert_eq!(second.seen.lock().unwrap().len(), 1);
     assert_eq!(f.received.lock().unwrap().len(), 3);
 }
+
 #[test]
 fn proxy_configuration_rejects_unsupported_urls_and_header_injection_without_echoing_secrets() {
     for value in [
@@ -5324,32 +4792,6 @@ fn proxy_configuration_rejects_unsupported_urls_and_header_injection_without_ech
     assert!(crate::transport::Connector::new(&policy).is_err());
 }
 
-async fn untrusted_tls_fixture() -> (String, tokio::task::JoinHandle<bool>) {
-    let cert = rustls::pki_types::CertificateDer::from(
-        include_bytes!("../tests/fixtures/untrusted-localhost.der").to_vec(),
-    );
-    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(
-        include_bytes!("../tests/fixtures/untrusted-localhost-key.der").to_vec(),
-    );
-    let server = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(vec![cert], key.into())
-    .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("https://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        tokio_rustls::TlsAcceptor::from(Arc::new(server))
-            .accept(stream)
-            .await
-            .is_err()
-    });
-    (url, task)
-}
 #[tokio::test]
 async fn proxy_and_origin_tls_both_reject_untrusted_certificates() {
     // A proxy's TLS certificate must be checked before any CONNECT credentials.
@@ -5424,6 +4866,7 @@ async fn connect_authority_keeps_dns_remote_ipv6_ports_and_tunnel_bytes() {
         server.await.unwrap();
     }
 }
+
 #[tokio::test]
 async fn origin_tls_handshake_obeys_connection_timeout() {
     use tokio::io::AsyncReadExt;
@@ -5445,22 +4888,6 @@ async fn origin_tls_handshake_obeys_connection_timeout() {
     let _ = server.await;
 }
 
-fn listener_tls_config(root: &std::path::Path) -> crate::server::TlsConfig {
-    let cert = root.join("cert.pem");
-    let key = root.join("key.pem");
-    std::fs::write(&cert, include_bytes!("../tests/fixtures/listener-cert.pem")).unwrap();
-    std::fs::write(&key, include_bytes!("../tests/fixtures/listener-key.pem")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    crate::server::TlsConfig {
-        certificate_file: cert,
-        private_key_file: key,
-        handshake_timeout_ms: 100,
-    }
-}
 #[test]
 fn listener_tls_rejects_invalid_mismatched_oversized_and_unsafe_key_files() {
     let root = tempfile::tempdir().unwrap();
@@ -5507,6 +4934,7 @@ fn listener_tls_rejects_invalid_mismatched_oversized_and_unsafe_key_files() {
     std::fs::remove_file(&cfg.private_key_file).unwrap();
     assert!(cfg.load().is_err());
 }
+
 #[tokio::test]
 async fn https_listener_preserves_auth_http2_peer_address_and_graceful_shutdown() {
     use tokio::io::AsyncReadExt;
@@ -5652,6 +5080,7 @@ async fn https_listener_preserves_auth_http2_peer_address_and_graceful_shutdown(
         .any(|r| r.client_ip.as_deref() == Some("198.51.100.44")));
     assert!(!raw.contains("listener-test"));
 }
+
 #[tokio::test]
 async fn plain_listener_remains_available_without_tls_configuration() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -5712,22 +5141,6 @@ fn deployment_tls_is_top_level_and_invalid_material_fails_preparation() {
         .is_err());
 }
 
-fn access_log_config(path: std::path::PathBuf) -> crate::access_log::Config {
-    crate::access_log::Config {
-        output: crate::access_log::Output::File {
-            path,
-            rotation: crate::access_log::Rotation::Never,
-            max_files: 7,
-        },
-        trusted_proxies: vec![
-            "127.0.0.0/8".into(),
-            "10.0.0.0/8".into(),
-            "::1/128".into(),
-            "fd00::/8".into(),
-        ],
-        ..Default::default()
-    }
-}
 #[derive(serde::Deserialize)]
 struct AccessRecord {
     request_id: String,
@@ -5738,6 +5151,7 @@ struct AccessRecord {
     status: Option<u16>,
     outcome: String,
 }
+
 #[tokio::test]
 async fn access_log_redacts_identifiers_and_resolves_only_trusted_forwarding_chains() {
     use tower::ServiceExt;
@@ -5848,6 +5262,7 @@ async fn access_log_redacts_identifiers_and_resolves_only_trusted_forwarding_cha
     assert_eq!(rows[7].route, "<unmatched>");
     assert!(rows[7].client_ip.is_none());
 }
+
 #[tokio::test]
 async fn cancelled_access_request_is_recorded_and_text_files_append() {
     use tower::ServiceExt;
@@ -5892,6 +5307,7 @@ async fn cancelled_access_request_is_recorded_and_text_files_append() {
     assert!(lines.contains("status=-"));
     assert!(!lines.contains("ignored-secret"));
 }
+
 #[test]
 fn access_log_configuration_rejects_bad_trust_headers_and_unbounded_queues() {
     for text in [
@@ -6746,6 +6162,7 @@ async fn dispatch_submissions(statuses: Vec<u16>, rounds: usize) -> (Value, usiz
     let keys: std::collections::HashSet<_> = script.1.iter().collect();
     (state, script.1.len(), keys.len())
 }
+
 #[tokio::test]
 async fn asset_dispatch_resubmits_busy_refusals_and_fails_definite_rejections() {
     // Busy answers are resubmitted with the same Idempotency-Key until accepted.
@@ -6776,6 +6193,7 @@ async fn asset_dispatch_resubmits_busy_refusals_and_fails_definite_rejections() 
     assert_eq!(state["code"], "submission_ambiguous");
     assert_eq!(posts, 1);
 }
+
 /// A dispatch updater stub plus the configured values the status route must never echo.
 struct DispatchStatusHarness {
     cfg: Config,
@@ -6783,11 +6201,13 @@ struct DispatchStatusHarness {
     secrets: Vec<String>,
     server: tokio::task::JoinHandle<()>,
 }
+
 impl Drop for DispatchStatusHarness {
     fn drop(&mut self) {
         self.server.abort();
     }
 }
+
 async fn dispatch_status_harness(updater: axum::Router, capacity: usize) -> DispatchStatusHarness {
     use crate::asset_dispatch::{Config as DispatchConfig, Target};
     use sha2::{Digest, Sha256};
@@ -6836,6 +6256,7 @@ async fn dispatch_status_harness(updater: axum::Router, capacity: usize) -> Disp
         server,
     }
 }
+
 fn dispatch_status_admin(worker: &crate::asset_dispatch::Worker) -> axum::Router {
     crate::asset_dispatch_admin::router(
         worker.control(),
@@ -6843,6 +6264,7 @@ fn dispatch_status_admin(worker: &crate::asset_dispatch::Worker) -> axum::Router
         "admin".into(),
     )
 }
+
 fn dispatch_status_snapshot(resource_version: &str) -> crate::resources::ResourceSnapshot {
     crate::resources::ResourceSnapshot {
         schema_version: 2,
@@ -6864,6 +6286,7 @@ fn dispatch_status_snapshot(resource_version: &str) -> crate::resources::Resourc
         cdn_authorization: None,
     }
 }
+
 /// Reads the status with the internal bearer: always 200 and never echoing `secrets`.
 async fn dispatch_status(app: &axum::Router, secrets: &[String]) -> Value {
     let response = app
@@ -6884,6 +6307,7 @@ async fn dispatch_status(app: &axum::Router, secrets: &[String]) -> Value {
     }
     serde_json::from_str(text).unwrap()
 }
+
 async fn dispatch_status_until(
     app: &axum::Router,
     secrets: &[String],
@@ -6901,6 +6325,7 @@ async fn dispatch_status_until(
     .await
     .expect("asset dispatch status did not settle")
 }
+
 fn dispatch_status_counts(status: &Value, expected: Value) {
     let mut counts = json!({"total":0,"capacity":0,"pending":0,"sending":0,"submitted":0,
         "completed":0,"failed":0,"busy_retrying":0});
@@ -6909,6 +6334,7 @@ fn dispatch_status_counts(status: &Value, expected: Value) {
     }
     assert_eq!(status["entries"], counts);
 }
+
 #[tokio::test]
 async fn asset_dispatch_status_reports_pending_idle_and_stop_reasons() {
     use crate::asset_dispatch::Worker;
@@ -6983,6 +6409,7 @@ async fn asset_dispatch_status_reports_pending_idle_and_stop_reasons() {
     assert_eq!(status["status"], "stopped");
     assert_eq!(status["stop_reason"], "exited");
 }
+
 #[tokio::test]
 async fn asset_dispatch_status_answers_while_reconciling() {
     use crate::asset_dispatch::Worker;
@@ -7031,6 +6458,7 @@ async fn asset_dispatch_status_answers_while_reconciling() {
     stop.send(true).unwrap();
     task.await.unwrap();
 }
+
 #[tokio::test]
 async fn asset_dispatch_status_readable_after_storage_stop() {
     use crate::asset_dispatch::Worker;
@@ -7064,6 +6492,7 @@ async fn asset_dispatch_status_readable_after_storage_stop() {
         .unwrap();
     assert_eq!(response.status(), 503);
 }
+
 #[tokio::test]
 async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
     use crate::asset_dispatch::Worker;
@@ -7110,6 +6539,7 @@ async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
     stop.send(true).unwrap();
     task.await.unwrap();
 }
+
 #[tokio::test]
 async fn asset_dispatch_status_counts_busy_retries_and_transport_errors() {
     use crate::asset_dispatch::Worker;
@@ -7171,6 +6601,7 @@ async fn asset_dispatch_status_counts_busy_retries_and_transport_errors() {
         }
     }
 }
+
 #[test]
 fn asset_dispatch_failure_codes_cover_worker() {
     let checkout = include_str!("asset_dispatch.rs");
@@ -7196,6 +6627,7 @@ fn asset_dispatch_failure_codes_cover_worker() {
         assert_eq!(used, known.iter().copied().collect());
     }
 }
+
 #[test]
 fn outbox_refusal_returns_only_sending_entries_to_pending() {
     use crate::asset_outbox::{Outbox, State};
@@ -7225,6 +6657,7 @@ fn outbox_refusal_returns_only_sending_entries_to_pending() {
     store.fail(&key, "submission_refused").unwrap();
     assert!(store.refused(&key).is_err());
 }
+
 #[tokio::test]
 async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     type RemoteState = Arc<std::sync::Mutex<(Option<Value>, usize, bool)>>;
@@ -7690,24 +7123,6 @@ async fn stale_cache_has_a_hard_expiry_and_failure_does_not_extend_it() {
     assert_eq!(f.received.lock().unwrap().len(), 4);
 }
 
-fn peer_request(identity: crate::peer::Identity, operation: Value) -> Value {
-    json!({"request_id":uuid::Uuid::new_v4().to_string(),"identity":identity,"operation":operation})
-}
-async fn peer_send(app: axum::Router, token: &str, payload: Value) -> axum::response::Response {
-    app.oneshot(
-        Request::builder()
-            .method("POST")
-            .uri("/internal/v1/peer/query")
-            .header("authorization", format!("Bearer {token}"))
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                serde_json::to_vec(&payload).unwrap(),
-            ))
-            .unwrap(),
-    )
-    .await
-    .unwrap()
-}
 #[tokio::test]
 async fn peer_queries_execute_local_rpc_and_return_typed_game_failure() {
     let mut failure = Reply::version();
@@ -7740,6 +7155,7 @@ async fn peer_queries_execute_local_rpc_and_return_typed_game_failure() {
         assert!(headers.get("authorization").is_none());
     }
 }
+
 #[tokio::test]
 async fn peer_auth_identity_allowlist_and_limits_reject_before_game_calls() {
     let f = fixture(vec![]).await;
@@ -7811,6 +7227,7 @@ async fn peer_auth_identity_allowlist_and_limits_reject_before_game_calls() {
     assert_eq!(peer_send(app, "peer", oversized).await.status(), 413);
     assert!(f.received.lock().unwrap().is_empty());
 }
+
 #[tokio::test]
 async fn peer_rejects_stale_protocol_after_reload_before_dispatch() {
     let directory = copy_protocol_bundle();
@@ -7833,6 +7250,7 @@ async fn peer_rejects_stale_protocol_after_reload_before_dispatch() {
     ));
     assert!(f.received.lock().unwrap().is_empty());
 }
+
 #[tokio::test]
 async fn peer_deployment_is_opt_in_and_has_independent_region_credentials() {
     use crate::{deployment::DeploymentConfig, region::Region};
@@ -7924,17 +7342,7 @@ fn peer_transport_pre_dispatch_statuses_are_exactly_the_executor_rejections() {
         assert!(!error.rejected_before_dispatch());
     }
 }
-/// The peer executor as `server::serve` exposes it: access log inside, `json_client_errors`
-/// outside.
-fn peer_executor_app(c: Arc<GameClient>, directory: &std::path::Path) -> axum::Router {
-    let log =
-        crate::access_log::AccessLog::new(access_log_config(directory.join("access.log"))).unwrap();
-    crate::error::json_client_errors(log.wrap(crate::peer::router(
-        c,
-        "/internal/v1/peer",
-        "peer".into(),
-    )))
-}
+
 /// Sends every request shape a single-region executor rejects before dispatch and returns the
 /// statuses it answered.
 async fn peer_rejection_statuses(
@@ -8075,6 +7483,7 @@ async fn peer_rejection_statuses(
     }
     statuses
 }
+
 #[tokio::test]
 async fn peer_executor_non_200_statuses_occur_only_before_dispatch() {
     use crate::{
@@ -8119,6 +7528,7 @@ async fn peer_executor_non_200_statuses_occur_only_before_dispatch() {
         expected
     );
 }
+
 #[tokio::test]
 async fn peer_executor_answers_200_for_every_dispatched_outcome() {
     let directory = tempfile::tempdir().unwrap();
@@ -8202,19 +7612,6 @@ async fn peer_executor_answers_200_for_every_dispatched_outcome() {
     );
 }
 
-async fn peer_http_server(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, task)
-}
-fn outgoing_peer_request() -> crate::peer::Request {
-    serde_json::from_value(peer_request(
-        GameClient::new(config()).unwrap().peer_identity().unwrap(),
-        json!({"type":"version"}),
-    ))
-    .unwrap()
-}
 #[tokio::test]
 async fn peer_transport_reaches_real_local_executor_with_exact_scope() {
     use crate::{
@@ -8283,6 +7680,7 @@ async fn peer_transport_reaches_real_local_executor_with_exact_scope() {
     ));
     server.abort();
 }
+
 #[tokio::test]
 async fn peer_transport_rejects_unbound_malformed_and_oversized_replies_without_retry() {
     use crate::{
@@ -8345,6 +7743,7 @@ async fn peer_transport_rejects_unbound_malformed_and_oversized_replies_without_
         server.abort();
     }
 }
+
 #[tokio::test]
 async fn peer_transport_redirect_deadline_and_connection_failures_are_distinct() {
     use crate::{
@@ -8481,6 +7880,7 @@ async fn peer_transport_redirect_deadline_and_connection_failures_are_distinct()
     assert!(matches!(error, Error::Connect));
     assert!(error.definitely_not_sent());
 }
+
 #[test]
 fn peer_transport_configuration_rejects_unscoped_credentials_and_bounds() {
     use crate::{
@@ -8597,18 +7997,6 @@ async fn peer_transport_tls_rejection_and_mid_body_disconnect_preserve_delivery_
     server.await.unwrap();
 }
 
-fn routing_target(name: &str, origin: String, priority: i32) -> crate::node_routing::TargetConfig {
-    let token_env = format!("SIRIUS_ROUTING_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&token_env, "node-secret");
-    crate::node_routing::TargetConfig {
-        name: name.into(),
-        origin,
-        priority,
-        token_env,
-        regional_paths: false,
-        allow_http: true,
-    }
-}
 #[tokio::test]
 async fn node_routing_public_system_uses_remote_observation_without_contaminating_local_state() {
     let upstream = fixture(vec![Reply::version()]).await;
@@ -8647,6 +8035,7 @@ async fn node_routing_public_system_uses_remote_observation_without_contaminatin
     assert_eq!(upstream.received.lock().unwrap().len(), 1);
     server.abort();
 }
+
 #[tokio::test]
 async fn node_routing_local_account_rejection_fails_over_before_game_dispatch() {
     let upstream = fixture(vec![Reply::version(), empty_profile_reply()]).await;
@@ -8672,27 +8061,7 @@ async fn node_routing_local_account_rejection_fails_over_before_game_dispatch() 
     assert_eq!(upstream.received.lock().unwrap().len(), 2);
     server.abort();
 }
-async fn routing_mock(
-    name: &'static str,
-    mode: Arc<std::sync::atomic::AtomicUsize>,
-    seen: Arc<std::sync::atomic::AtomicUsize>,
-) -> (String, tokio::task::JoinHandle<()>) {
-    use std::sync::atomic::Ordering;
-    peer_http_server(axum::Router::new().route("/internal/v1/peer/query",axum::routing::post(move |axum::Json(request):axum::Json<Value>| {
-        let mode=mode.clone();let seen=seen.clone();async move {
-            seen.fetch_add(1,Ordering::Relaxed);let mode=mode.load(Ordering::Relaxed);
-            if mode==4 {tokio::time::sleep(Duration::from_millis(150)).await;}
-            let outcome=match mode {
-                1=>json!({"status":"failure","kind":{"type":"transport"}}),
-                2=>json!({"status":"failure","kind":{"type":"game","grpc_status":14}}),
-                3=>json!({"status":"failure","kind":{"type":"identity_mismatch"}}),
-                5=>json!({"status":"failure","kind":{"type":"not_found"}}),
-                _=>json!({"status":"success","data":{"node":name,"myRank":99,"myScore":88}}),
-            };
-            axum::Json(json!({"request_id":request["request_id"],"identity":request["identity"],"observation":crate::client::Observation::default(),"outcome":outcome}))
-        }
-    }))).await
-}
+
 #[tokio::test]
 async fn node_routing_not_found_is_terminal_without_failover_or_cooldown() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8727,6 +8096,7 @@ async fn node_routing_not_found_is_terminal_without_failover_or_cooldown() {
     a.abort();
     b.abort();
 }
+
 #[tokio::test]
 async fn node_routing_priorities_cooldown_single_probe_and_terminal_game_errors() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8796,6 +8166,7 @@ async fn node_routing_priorities_cooldown_single_probe_and_terminal_game_errors(
     a.abort();
     b.abort();
 }
+
 #[tokio::test]
 async fn node_routing_does_not_replay_ambiguous_authenticated_query_but_can_skip_incompatible_peer()
 {
@@ -8834,6 +8205,7 @@ async fn node_routing_does_not_replay_ambiguous_authenticated_query_but_can_skip
     a.abort();
     b.abort();
 }
+
 /// A peer that answers `status` with a body that must never be read or forwarded.
 async fn status_mock(
     status: u16,
@@ -8854,6 +8226,7 @@ async fn status_mock(
     ))
     .await
 }
+
 #[tokio::test]
 async fn node_routing_authenticated_read_fails_over_after_pre_dispatch_peer_status() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8900,6 +8273,7 @@ async fn node_routing_authenticated_read_fails_over_after_pre_dispatch_peer_stat
         b.abort();
     }
 }
+
 #[tokio::test]
 async fn node_routing_ambiguous_peer_statuses_stay_terminal_for_authenticated_reads() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8940,6 +8314,7 @@ async fn node_routing_ambiguous_peer_statuses_stay_terminal_for_authenticated_re
         b.abort();
     }
 }
+
 #[tokio::test]
 async fn node_routing_real_executor_token_or_path_mismatch_fails_over_to_local() {
     // 401: another credential; 404: the executor serves regional paths only.
@@ -8969,6 +8344,7 @@ async fn node_routing_real_executor_token_or_path_mismatch_fails_over_to_local()
         server.abort();
     }
 }
+
 #[tokio::test]
 async fn node_routing_total_deadline_stops_before_next_target_and_recovers_admission() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9234,33 +8610,6 @@ async fn node_routing_public_ranking_strips_remote_account_fields() {
     server.abort();
 }
 
-fn registry_fixture() -> (
-    tempfile::TempDir,
-    std::path::PathBuf,
-    std::path::PathBuf,
-    crate::master::ImportReceipt,
-) {
-    let root = tempfile::tempdir().unwrap();
-    let input = root.path().join("input");
-    let output = root.path().join("output");
-    std::fs::create_dir(&input).unwrap();
-    let (manifest, decoder, data) = master_fixture();
-    std::fs::write(
-        input.join("MasterManifest.json"),
-        serde_json::to_vec(&manifest).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(input.join("MasterFixture.bin"), data).unwrap();
-    let receipt = crate::master::import_directory(&input, &output, &decoder).unwrap();
-    (root, input, output, receipt)
-}
-fn registry_scope() -> crate::master_registry::Scope {
-    crate::master_registry::Scope {
-        region: crate::region::Region::Jp,
-        environment: "release".into(),
-        platform: crate::region::Platform::Ios,
-    }
-}
 #[test]
 fn master_registry_indexes_raw_json_and_pins_old_snapshots_across_current_changes() {
     use crate::{master, master_registry as registry};
@@ -9318,6 +8667,7 @@ fn master_registry_indexes_raw_json_and_pins_old_snapshots_across_current_change
     source.files[0].name = "MasterManifest.bin".into();
     assert!(master::Manifest::parse(&serde_json::to_vec(&source).unwrap()).is_err());
 }
+
 #[test]
 fn master_registry_corruption_and_legacy_snapshots_have_explicit_integrity_behavior() {
     use crate::{master, master_registry as registry};
@@ -9377,6 +8727,7 @@ fn master_registry_corruption_and_legacy_snapshots_have_explicit_integrity_behav
         Err(master::MasterError::Format)
     ));
 }
+
 #[cfg(unix)]
 #[test]
 fn master_registry_rejects_symbolic_links_and_unlisted_files() {
@@ -9416,6 +8767,7 @@ fn master_registry_rejects_symbolic_links_and_unlisted_files() {
     std::os::unix::fs::symlink(&outside, snapshot.join("tables.json")).unwrap();
     assert!(registry::manifest(&output, None, registry_scope()).is_err());
 }
+
 #[tokio::test]
 async fn master_registry_http_auth_conditional_reads_and_pinned_bytes_work_without_game_calls() {
     let (_root, _input, output, receipt) = registry_fixture();
@@ -9490,27 +8842,6 @@ async fn master_registry_http_auth_conditional_reads_and_pinned_bytes_work_witho
     assert!(f.received.lock().unwrap().is_empty());
 }
 
-/// GET with an optional If-None-Match; answers (status, headers, body bytes).
-async fn conditional_get(
-    app: &axum::Router,
-    path: &str,
-    token: &str,
-    if_none_match: Option<&str>,
-) -> (u16, axum::http::HeaderMap, Vec<u8>) {
-    let mut request = Request::get(path).header("authorization", format!("Bearer {token}"));
-    if let Some(value) = if_none_match {
-        request = request.header("if-none-match", value);
-    }
-    let response = app
-        .clone()
-        .oneshot(request.body(axum::body::Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status().as_u16();
-    let headers = response.headers().clone();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (status, headers, bytes.to_vec())
-}
 #[tokio::test]
 async fn master_current_reads_revalidate_with_content_etag() {
     let (_root, _input, output, _) = registry_fixture();
@@ -9573,6 +8904,7 @@ async fn master_current_reads_revalidate_with_content_etag() {
     );
     assert!(f.received.lock().unwrap().is_empty());
 }
+
 #[tokio::test]
 async fn master_current_conditional_read_never_hides_corruption() {
     use crate::master;
@@ -9612,6 +8944,7 @@ async fn master_current_conditional_read_never_hides_corruption() {
     );
     assert_eq!(conditional_get(&app, status_path, "api", None).await.0, 200);
 }
+
 #[tokio::test]
 async fn master_current_etag_on_legacy_snapshot() {
     let (_root, _input, output, receipt) = registry_fixture();
@@ -9645,6 +8978,7 @@ async fn master_current_etag_on_legacy_snapshot() {
     assert_ne!(headers["etag"], etag.as_str());
     assert!(!snapshot.join("tables.json").exists());
 }
+
 #[tokio::test]
 async fn master_current_etag_follows_current_switch() {
     let (_root, input, output, first) = registry_fixture();
@@ -9705,6 +9039,7 @@ async fn master_current_etag_follows_current_switch() {
         );
     }
 }
+
 #[test]
 fn master_current_digest_matches_bytes_and_index_verification() {
     use crate::{master, master_registry as registry};
@@ -9735,14 +9070,17 @@ fn master_current_digest_matches_bytes_and_index_verification() {
     std::fs::remove_file(directory.join("tables.json")).unwrap();
     assert!(verify(size + 1, &"0".repeat(64)).is_ok());
 }
+
 fn json_nested_arrays(depth: usize) -> Vec<u8> {
     ["[".repeat(depth), "]".repeat(depth)].concat().into_bytes()
 }
+
 fn json_nested_objects(depth: usize) -> Vec<u8> {
     ["{\"a\":".repeat(depth), "1".into(), "}".repeat(depth)]
         .concat()
         .into_bytes()
 }
+
 #[test]
 fn master_json_validator_matches_value_parser() {
     use crate::master::validate_json;
@@ -9836,6 +9174,7 @@ fn master_json_validator_matches_value_parser() {
         }
     }
 }
+
 /// Rewrites MasterFixture.json with `bytes` and makes tables.json list their length and digest.
 fn rewrite_indexed_fixture(snapshot: &std::path::Path, bytes: &[u8]) {
     use crate::master_registry as registry;
@@ -9849,6 +9188,7 @@ fn rewrite_indexed_fixture(snapshot: &std::path::Path, bytes: &[u8]) {
     )
     .unwrap();
 }
+
 #[test]
 fn master_registry_table_intact_trusts_index_only_for_unchanged_polls() {
     use crate::{master::MasterError, master_registry as registry, region::Region};
@@ -9893,6 +9233,7 @@ fn master_registry_table_intact_trusts_index_only_for_unchanged_polls() {
     assert!(!intact(&invalid_hash));
     assert!(matches!(read(&invalid_hash), Err(MasterError::Format)));
 }
+
 #[test]
 fn master_current_table_intact_mirrors_registry() {
     use crate::{
@@ -9930,27 +9271,7 @@ fn master_current_table_intact_mirrors_registry() {
     .unwrap();
     assert!(intact("MasterFixture", Region::Jp, &receipt.version));
 }
-/// Builds an encrypted Master file whose decrypted, gunzipped body is `body`. The first
-/// plaintext block is the skipped header, so CBC can be built backwards from decryption.
-fn encrypted_master_body(body: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gzip.write_all(body).unwrap();
-    let mut plaintext = vec![0u8; 32];
-    plaintext.extend(gzip.finish().unwrap());
-    let padding = 32 - plaintext.len() % 32;
-    plaintext.extend(std::iter::repeat_n(padding as u8, padding));
-    let cipher = crate::rijndael::Rijndael256::new(&std::array::from_fn(|i| i as u8));
-    let blocks = plaintext.as_chunks::<32>().0;
-    let mut ciphertext = vec![[0x5a_u8; 32]; blocks.len()];
-    for i in (1..blocks.len()).rev() {
-        let decrypted = cipher.decrypt_block(&ciphertext[i]);
-        ciphertext[i - 1] = std::array::from_fn(|j| decrypted[j] ^ blocks[i][j]);
-    }
-    let mut data = vec![0u8; 32];
-    data.extend(ciphertext.concat());
-    data
-}
+
 #[test]
 fn master_decoder_rejects_decrypted_bodies_that_are_not_json() {
     use crate::master::{Entry, MasterError};
@@ -9977,6 +9298,7 @@ fn master_decoder_rejects_decrypted_bodies_that_are_not_json() {
         ));
     }
 }
+
 #[tokio::test]
 async fn master_bundle_rejects_verified_bytes_that_are_not_json() {
     use crate::{error::AppError, master_registry as registry};
@@ -10020,6 +9342,7 @@ async fn master_bundle_rejects_verified_bytes_that_are_not_json() {
         Err(AppError::MasterUnavailable)
     ));
 }
+
 #[tokio::test]
 async fn master_current_conditional_read_works_on_regional_routes() {
     use crate::{
@@ -10053,22 +9376,6 @@ async fn master_current_conditional_read_works_on_regional_routes() {
     assert_eq!(headers["cache-control"], "private, no-cache");
 }
 
-fn master_sync_config(origin: String, output: std::path::PathBuf) -> Config {
-    let mut cfg = config();
-    cfg.master_directory = Some(output);
-    let token_env = format!("SIRIUS_MASTER_SYNC_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&token_env, "owner-read");
-    cfg.master_sync = Some(crate::master_sync::Config {
-        origin,
-        token_env,
-        regional_paths: false,
-        allow_http: true,
-        interval_seconds: 60,
-        timeout_seconds: 5,
-        request_timeout_ms: 2000,
-    });
-    cfg
-}
 #[tokio::test]
 async fn master_sync_installs_reuses_verifies_and_repairs_without_game_credentials() {
     let (_owner_root, input, output, _) = registry_fixture();
@@ -10144,6 +9451,7 @@ async fn master_sync_installs_reuses_verifies_and_repairs_without_game_credentia
     assert_eq!(local.content_sha256, update["content_sha256"]);
     server.abort();
 }
+
 #[tokio::test]
 async fn master_sync_rejects_wrong_scope_and_late_owner_change_preserving_installed_snapshot() {
     for wrong_scope in [true, false] {
@@ -10211,6 +9519,7 @@ async fn master_sync_rejects_wrong_scope_and_late_owner_change_preserving_instal
         server.abort();
     }
 }
+
 #[tokio::test]
 async fn master_sync_shutdown_and_corrupted_download_never_publish_and_writer_recovers() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11028,22 +10337,6 @@ async fn master_notification_rejects_redirects_unbounded_and_stalled_replies() {
     mode.store(4, Ordering::SeqCst);
     assert!(target.deliver(&hash).await.unwrap());
     server.abort();
-}
-
-fn notification_policy(origin: String) -> crate::master_notify::Config {
-    let token_env = format!("SIRIUS_NOTIFY_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&token_env, "consumer-admin");
-    crate::master_notify::Config {
-        targets: vec![crate::master_notify::TargetConfig {
-            name: "consumer".into(),
-            origin,
-            token_env,
-            regional_paths: false,
-            allow_http: true,
-        }],
-        interval_seconds: 3600,
-        request_timeout_ms: 1000,
-    }
 }
 
 #[tokio::test]
@@ -12296,27 +11589,6 @@ async fn master_git_http_auth_is_explicit_and_redirects_are_not_followed() {
 }
 
 #[cfg(unix)]
-async fn wait_git_status(game: &GameClient, status: &str, different: Option<&str>) -> Value {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let value = game.master_git_status().await;
-            if value["status"] == status
-                && different.is_none_or(|old| {
-                    value["last_success"]["commit"]
-                        .as_str()
-                        .is_some_and(|c| c != old)
-                })
-            {
-                return value;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap()
-}
-
-#[cfg(unix)]
 #[tokio::test]
 async fn master_git_worker_publishes_on_start_and_update_with_independent_notification() {
     let (root, input, source, _) = registry_fixture();
@@ -13317,24 +12589,6 @@ async fn master_git_socks_proxy_resolves_origin_at_proxy() {
     std::env::remove_var(env);
 }
 
-fn archive_dispatch_identity(version: &str) -> crate::asset_outbox::Identity {
-    crate::asset_outbox::Identity {
-        destination_sha256: "a".repeat(64),
-        request: crate::asset_jobs::Request {
-            region: crate::region::Region::Jp,
-            profile: "full".into(),
-            operation: crate::asset_jobs::Operation::Update,
-        },
-        profile_revision: "1".into(),
-        environment: "release".into(),
-        platform: "iOS".into(),
-        resource_version: version.into(),
-        platform_hash: "hash".into(),
-        require_full_catalog: true,
-        require_full_export: true,
-        require_publication: false,
-    }
-}
 #[test]
 fn dispatch_archive_preserves_deduplication_capacity_and_recovers_interrupted_commit() {
     use crate::asset_outbox::{Error, Outbox};
@@ -13393,6 +12647,7 @@ fn dispatch_archive_preserves_deduplication_capacity_and_recovers_interrupted_co
     store.fail(&second, "submission_ambiguous").unwrap();
     assert!(store.archive_completed(&second, &job).is_err());
 }
+
 #[tokio::test]
 async fn dispatch_archive_admin_requires_auth_completion_and_survives_owner_restart() {
     use crate::asset_outbox::Outbox;
@@ -13462,23 +12717,6 @@ async fn dispatch_archive_admin_requires_auth_completion_and_survives_owner_rest
     assert_eq!(store.entries().len(), 1);
 }
 
-static POSTGRES_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn master_database_config() -> crate::master_database::Config {
-    crate::master_database::Config {
-        host: "127.0.0.1".into(),
-        port: 5432,
-        database: "sirius_test".into(),
-        username: "postgres".into(),
-        password_env: "SIRIUS_TEST_POSTGRES_PASSWORD".into(),
-        root_certificate: None,
-        plaintext_loopback: true,
-        timeout_seconds: 10,
-        read_timeout_seconds: None,
-        keep_snapshots: 2,
-        max_read_connections: 4,
-    }
-}
 #[tokio::test]
 async fn master_database_policy_rejects_unsafe_transport_and_source_before_connecting() {
     use crate::master_database::{self as db, Error};
@@ -14116,6 +13354,7 @@ async fn wait_database_status(game: &GameClient, status: &str, old_hash: Option<
     .await
     .unwrap()
 }
+
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
@@ -14330,6 +13569,7 @@ async fn database_read_routes_require_public_auth_and_never_fallback_when_disabl
         );
     }
 }
+
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn master_database_read_http_integrity_retention_history_and_scope() {
@@ -15010,23 +14250,6 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
     );
 }
 
-fn standalone_registry_config(directory: std::path::PathBuf) -> crate::registry_service::Config {
-    let token_env = format!("SIRIUS_REGISTRY_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&token_env, "owner-read");
-    crate::registry_service::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        token_env,
-        scope: registry_scope(),
-        regional_paths: false,
-        backend: crate::registry_service::Backend::Files { directory },
-        owner: None,
-        notify: None,
-        tls: None,
-        logging: None,
-        access_log: None,
-        http_compression: None,
-    }
-}
 #[tokio::test]
 async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
     use crate::{master_registry as registry, registry_service as service};
@@ -15351,23 +14574,6 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
     );
 }
 
-static BUNDLE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-fn unpack_master_bundle(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
-    use std::io::Read;
-    let mut archive = tar::Archive::new(bytes);
-    let mut files = std::collections::BTreeMap::new();
-    for entry in archive.entries().unwrap() {
-        let mut entry = entry.unwrap();
-        assert!(entry.header().entry_type().is_file());
-        assert_eq!(entry.header().mode().unwrap(), 0o644);
-        assert_eq!(entry.header().mtime().unwrap(), 0);
-        let path = entry.path().unwrap().to_str().unwrap().to_owned();
-        let mut body = Vec::new();
-        entry.read_to_end(&mut body).unwrap();
-        assert!(files.insert(path, body).is_none());
-    }
-    files
-}
 #[tokio::test]
 async fn master_bundle_pins_verifies_limits_admission_and_cleans_cancellation() {
     let _guard = BUNDLE_TEST_LOCK.lock().await;
@@ -15571,14 +14777,9 @@ async fn table_admission_proxy(
     );
     (root, output.join(receipt.snapshot), pinned, app, f)
 }
-fn table_admission_get(path: &str, token: &str, etag: Option<&str>) -> Request<axum::body::Body> {
-    let mut request = Request::get(path).header("authorization", format!("Bearer {token}"));
-    if let Some(etag) = etag {
-        request = request.header("if-none-match", etag);
-    }
-    request.body(axum::body::Body::empty()).unwrap()
-}
+
 const TABLE_ADMISSION_CURRENT: &str = "/api/v1/master-data/tables/MasterFixture";
+
 #[tokio::test]
 async fn master_table_admission_saturation_rejects_tables_but_serves_manifests() {
     let gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
@@ -15627,6 +14828,7 @@ async fn master_table_admission_saturation_rejects_tables_but_serves_manifests()
     }
     assert!(f.received.lock().unwrap().is_empty());
 }
+
 #[tokio::test]
 async fn master_table_admission_releases_on_304_error_and_disconnect() {
     let gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
@@ -15675,6 +14877,7 @@ async fn master_table_admission_releases_on_304_error_and_disconnect() {
         assert_eq!(gate.available(), 1, "{path}");
     }
 }
+
 #[tokio::test]
 async fn master_table_admission_keeps_content_length() {
     use axum::body::HttpBody;
@@ -15698,6 +14901,7 @@ async fn master_table_admission_keeps_content_length() {
         assert_eq!(gate.available(), 1);
     }
 }
+
 #[tokio::test]
 async fn master_table_admission_waits_fifo_before_rejecting() {
     let gate = crate::master_admission::Gate::new(1, Duration::from_secs(2));
@@ -15726,6 +14930,7 @@ async fn master_table_admission_waits_fifo_before_rejecting() {
     drop(response);
     assert_eq!(gate.available(), 1);
 }
+
 #[tokio::test]
 async fn master_table_admission_cancelled_request_releases_permit() {
     let gate = crate::master_admission::Gate::new(1, Duration::from_secs(2));
@@ -15771,6 +14976,7 @@ async fn master_table_admission_cancelled_request_releases_permit() {
     );
     assert_eq!(gate.available(), 1);
 }
+
 /// Through hyper, a 200 keeps its permit while a client that does not read leaves the body
 /// unsent. `oneshot` never polls the body, so it cannot see hyper drop a body at its end.
 #[tokio::test]
@@ -15830,6 +15036,7 @@ async fn master_table_admission_holds_permit_until_the_connection_takes_the_body
     .unwrap();
     server.abort();
 }
+
 /// The database table route admits before it contacts PostgreSQL: a listener that drops every
 /// connection stands in for the database, and records the free permits at each attempt.
 #[tokio::test]
@@ -15893,6 +15100,7 @@ async fn master_database_table_admission_precedes_the_read() {
     assert!(!seen.is_empty() && seen.iter().all(|a| *a == 0), "{seen:?}");
     acceptor.abort();
 }
+
 #[tokio::test]
 async fn registry_service_table_admission() {
     let _guard = BUNDLE_TEST_LOCK.lock().await;
@@ -16064,23 +15272,6 @@ async fn master_bundle_postgres_http_integrity_and_retention() {
     assert_eq!(packed.version, "after-bundle");
 }
 
-fn registry_owner_config(
-    origin: String,
-    directory: std::path::PathBuf,
-) -> crate::registry_service::Config {
-    let mut cfg = standalone_registry_config(directory.clone());
-    std::env::set_var(&cfg.token_env, "registry-read");
-    let internal = format!("SIRIUS_REGISTRY_ADMIN_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&internal, "registry-admin");
-    cfg.owner = Some(crate::registry_owner::Config {
-        source: master_sync_config(origin, directory).master_sync,
-        local_interval_seconds: None,
-        internal_token_env: internal,
-        staging_directory: None,
-        retention: None,
-    });
-    cfg
-}
 async fn registry_owner_wait(owner: &crate::registry_owner::Worker, status: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -16094,6 +15285,7 @@ async fn registry_owner_wait(owner: &crate::registry_owner::Worker, status: &str
     .await
     .unwrap()
 }
+
 #[tokio::test]
 async fn standalone_registry_owner_start_hint_recovery_auth_and_shutdown() {
     use axum::{body::Body, response::IntoResponse};
@@ -16635,14 +15827,7 @@ fn registry_hint_recorder(
     });
     (app, hints)
 }
-fn try_served_hash(directory: &std::path::Path) -> Option<String> {
-    let document = crate::master_registry::manifest(directory, None, registry_scope()).ok()?;
-    let value: Value = serde_json::from_slice(&document.bytes).ok()?;
-    value["content_sha256"].as_str().map(str::to_owned)
-}
-fn served_hash(directory: &std::path::Path) -> String {
-    try_served_hash(directory).unwrap()
-}
+
 async fn wait_served_hash(directory: &std::path::Path, hash: &str) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while try_served_hash(directory).as_deref() != Some(hash) {
@@ -16986,11 +16171,6 @@ async fn registry_notifications_never_announce_unpublished_database_content() {
     consumer_server.abort();
 }
 
-/// Remove the leading `# ` from every commented block that starts with `header`.
-/// Checked-in examples are CRLF on Windows checkouts; compare them with LF expectations.
-fn lf(source: &str) -> String {
-    source.replace("\r\n", "\n")
-}
 fn uncomment_block(source: &str, header: &str) -> String {
     uncomment_blocks(source, header, None)
 }
@@ -17012,6 +16192,7 @@ fn uncomment_blocks(source: &str, header: &str, occurrence: Option<usize>) -> St
     }
     out.join("\n")
 }
+
 #[test]
 fn every_shipped_example_parses_including_documented_optional_blocks() {
     use crate::deployment::DeploymentConfig;
@@ -17157,44 +16338,6 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
     assert_ne!(certificate, *database);
     let parsed: crate::master_database::Import = yaml_serde::from_str(&certificate).unwrap();
     assert!(parsed.database.root_certificate.is_some());
-}
-
-fn client_token(key: &[u8], header: Value, claims: Value) -> String {
-    use base64::Engine;
-    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let signed = format!(
-        "{}.{}",
-        b64.encode(serde_json::to_vec(&header).unwrap()),
-        b64.encode(serde_json::to_vec(&claims).unwrap())
-    );
-    let signature = crate::client_auth::hmac_sha256(key, signed.as_bytes());
-    format!("{signed}.{}", b64.encode(signature))
-}
-const CLIENT_KEY: &str = "client-signing-key-0123456789abcdef";
-fn client_auth_config(port: u16) -> crate::client_auth::Config {
-    let key = format!("SIRIUS_CLIENT_KEY_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&key, CLIENT_KEY);
-    let password = format!("SIRIUS_CLIENT_DB_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(
-        &password,
-        std::env::var("SIRIUS_TEST_POSTGRES_PASSWORD").unwrap_or_else(|_| "unused-db-pass".into()),
-    );
-    crate::client_auth::Config {
-        signing_key_env: key,
-        cache_seconds: 60,
-        cache_entries: 16,
-        database: crate::client_auth::Database {
-            host: "127.0.0.1".into(),
-            port,
-            database: "sirius_test".into(),
-            username: "postgres".into(),
-            password_env: password,
-            root_certificate: None,
-            plaintext_loopback: true,
-            timeout_seconds: 2,
-            max_connections: 2,
-        },
-    }
 }
 
 #[test]
@@ -17526,6 +16669,7 @@ const INDENT_FIXTURE: &str = concat!(
     "\"n\":{\"x\":[[],[{}],[1,[2,[3]]]],\"y\":null,\"z\":true},",
     "\"u\":\"日本\", \"p\":\" a, b: {c} [d] \\t\" ,\r\n \"w\": { \"k\" : false }}"
 );
+
 const INDENT_EXPECTED: &str = r#"{
   "b": 1,
   "a": [
@@ -17713,91 +16857,6 @@ fn master_git_reindent_property_preserves_every_token_of_generated_documents() {
             pretty
         );
     }
-}
-
-/// Install a verified snapshot from plaintext tables (the owner/consumer install path).
-fn install_plain_master(
-    output: &std::path::Path,
-    version: &str,
-    resource_version: Option<&str>,
-    tables: &[(&str, &[u8])],
-) -> crate::master::ImportReceipt {
-    use crate::master_registry as registry;
-    let mut tables = tables.to_vec();
-    tables.sort_by_key(|(name, _)| *name);
-    let source = crate::master::Manifest {
-        version: version.into(),
-        release_version: None,
-        files: tables
-            .iter()
-            .map(|(name, _)| crate::master::Entry {
-                name: format!("{name}.bin"),
-                hash: registry::digest(name.as_bytes()),
-                size: 96,
-            })
-            .collect(),
-    };
-    let files: Vec<_> = tables
-        .iter()
-        .map(|(name, bytes)| registry::file(format!("{name}.json"), bytes))
-        .collect();
-    let inventory = registry::Inventory {
-        schema_version: 1,
-        version: version.into(),
-        files: files.clone(),
-    };
-    let manifest = registry::PublishedManifest {
-        schema_version: 1,
-        scope: registry_scope(),
-        snapshot: "master-owner".into(),
-        version: version.into(),
-        resource_version: resource_version.map(Into::into),
-        content_sha256: registry::content_hash(&registry_scope(), &source, &inventory).unwrap(),
-        files,
-        source_manifest: source,
-    };
-    std::fs::create_dir_all(output).unwrap();
-    let _writer = crate::master::WriterLock::acquire(output).unwrap();
-    let staging = tempfile::Builder::new()
-        .prefix(".master-sync-")
-        .tempdir_in(output)
-        .unwrap();
-    for (name, bytes) in &tables {
-        std::fs::write(staging.path().join(format!("{name}.json")), bytes).unwrap();
-    }
-    crate::master::prepare_registry(staging, &manifest)
-        .unwrap()
-        .publish(output)
-        .unwrap()
-}
-
-fn git_output(repository: &std::path::Path, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .arg("--git-dir")
-        .arg(repository)
-        .args(args)
-        .output()
-        .unwrap();
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8(output.stdout).unwrap())
-}
-/// The raw message of `commit` (after its headers) and its parsed content trailer values.
-fn master_git_message(repository: &std::path::Path, commit: &str) -> (String, String) {
-    let raw = git_output(repository, &["cat-file", "commit", commit]).unwrap();
-    let message = raw.split_once("\n\n").unwrap().1.to_owned();
-    let trailer = git_output(
-        repository,
-        &[
-            "log",
-            "-1",
-            "--format=%(trailers:key=Sirius-Content-SHA256,valueonly)",
-            commit,
-        ],
-    )
-    .unwrap();
-    (message, trailer.trim().to_owned())
 }
 
 #[cfg(any(unix, windows))]
@@ -18119,6 +17178,7 @@ fn adopt_remote(path: &std::path::Path) -> crate::master_git::Remote {
         allow_file: true,
     }
 }
+
 #[cfg(unix)]
 fn adopt_git(repository: &std::path::Path, args: &[&str], input: &[u8]) -> String {
     use std::io::Write;
@@ -18141,6 +17201,7 @@ fn adopt_git(repository: &std::path::Path, args: &[&str], input: &[u8]) -> Strin
     assert!(output.status.success(), "{args:?}");
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
+
 /// Commit `entries` (`mode type oid\tname` lines) on `parent` and point `branch` at it.
 #[cfg(unix)]
 fn adopt_fixture_commit(
@@ -18163,6 +17224,7 @@ fn adopt_fixture_commit(
     );
     commit
 }
+
 #[cfg(unix)]
 fn adopt_tree_entries(repository: &std::path::Path, commit: &str) -> Vec<String> {
     adopt_git(repository, &["ls-tree", commit], b"")
@@ -18170,10 +17232,12 @@ fn adopt_tree_entries(repository: &std::path::Path, commit: &str) -> Vec<String>
         .map(str::to_owned)
         .collect()
 }
+
 #[cfg(unix)]
 fn adopt_blob(repository: &std::path::Path, bytes: &[u8]) -> String {
     adopt_git(repository, &["hash-object", "-w", "--stdin"], bytes)
 }
+
 #[cfg(unix)]
 fn adopt_local_ref(state: &std::path::Path, branch: &str) -> Option<String> {
     git_output(
@@ -19112,76 +18176,6 @@ const GLOBAL_SERVICES: [(crate::region::Region, &str, &str); 3] = [
         "https://l14-prod-sg-patch-sirius.bilibiligame.net/prod/kr_461b4e9a7c2385f0e2d966a1b73c8f52",
     ),
 ];
-/// Global VersionResponse: #1 master version, #2 resource (asset) version in the body.
-fn global_version_reply(version: &str, resource: &str) -> Reply {
-    let mut body = Vec::new();
-    for (tag, value) in [(0x0a, version), (0x12, resource)] {
-        body.push(tag);
-        body.push(value.len() as u8);
-        body.extend_from_slice(value.as_bytes());
-    }
-    let mut reply = Reply::version();
-    reply.bytes = framed(body);
-    reply
-}
-fn master_key_env() -> (String, String) {
-    let name = format!("SIRIUS_GLOBAL_MASTER_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(
-        format!("{name}_KEY"),
-        (0..32).map(|i| format!("{i:02x}")).collect::<String>(),
-    );
-    std::env::set_var(
-        format!("{name}_IV"),
-        (32..64).map(|i| format!("{i:02x}")).collect::<String>(),
-    );
-    (format!("{name}_KEY"), format!("{name}_IV"))
-}
-/// Anonymous Global Master updater against a local mock CDN root.
-fn global_master_config(
-    region: crate::region::Region,
-    cdn_root: &str,
-    directory: &std::path::Path,
-) -> Config {
-    let mut cfg = regional_config(region);
-    cfg.default_cdn_root = cdn_root.into();
-    cfg.cdn_credential_env = BTreeMap::new();
-    cfg.master_directory = Some(directory.into());
-    let (key_hex_env, iv_hex_env) = master_key_env();
-    cfg.master_update = Some(crate::config::MasterUpdateConfig {
-        network: Default::default(),
-        cdn_authorization: crate::config::CdnAuthorization::None,
-        username_env: None,
-        key_hex_env,
-        iv_hex_env,
-        interval_seconds: 60,
-    });
-    cfg
-}
-fn global_scope(region: crate::region::Region) -> crate::master_registry::Scope {
-    crate::master_registry::Scope {
-        region,
-        environment: "release".into(),
-        platform: crate::region::Platform::Android,
-    }
-}
-async fn get_json(app: &axum::Router, path: &str, token: &str) -> (u16, Value) {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::get(path)
-                .header("authorization", format!("Bearer {token}"))
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status().as_u16();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
 
 #[tokio::test]
 async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region() {
@@ -20012,6 +19006,7 @@ async fn legacy_hk_receipts_and_git_state_are_read_as_hk_and_never_written_back(
             .is_err()
     );
 }
+
 fn owner_marker_region(marker: &std::path::Path, region: &str) {
     let mut owner: Value = serde_json::from_slice(&std::fs::read(marker).unwrap()).unwrap();
     owner["scope"]["region"] = json!(region);
@@ -20071,19 +19066,6 @@ async fn hk_routes_serve_hk_and_alias_paths_are_not_found() {
     );
 }
 
-/// Anonymous Global resource snapshots against a local mock CDN root.
-fn global_snapshot_config(region: crate::region::Region, cdn_root: &str) -> Config {
-    let mut cfg = regional_config(region);
-    cfg.default_cdn_root = cdn_root.into();
-    cfg.cdn_credential_env = BTreeMap::new();
-    cfg.resource_snapshot = Some(crate::config::ResourceSnapshotConfig {
-        cdn_authorization: crate::config::CdnAuthorization::None,
-        username_env: None,
-        catalog_hash_ttl_seconds: 60,
-        network: Default::default(),
-    });
-    cfg
-}
 const SYNTHETIC_CATALOG_HASH: &str = "0123456789abcdef0123456789abcdef";
 
 #[tokio::test]
@@ -20305,2231 +19287,129 @@ async fn jp_snapshot_stays_schema_2_without_layout_fields() {
     }
 }
 
-/// Global (HK/EN/KR) accounts: SDK identity files, lazy PlayerLogin, signals and redaction.
-/// Only local mocks are used: an HTTP SDK mock and an h2c game mock per region.
-mod global_accounts {
-    use super::*;
-    use crate::{
-        accounts::AccountConfig,
-        global_account::LoginConfig,
-        global_sdk,
-        region::Region,
-        routes::{
-            EVENT_RANKING, PLAYER_DATA, PLAYER_LOGIN, PROFILE, SERVER_LIST, VERSION as V, WHOAMI,
-        },
-    };
-    use std::{
-        collections::VecDeque,
-        path::{Path, PathBuf},
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-
-    const UID: &str = "7318842196";
-    const ACCESS_KEY: &str = "SECRETACCESSKEY-a1";
-    const ID_TOKEN: &str = "SECRETIDTOKEN-b2";
-    const REFRESHED_ID_TOKEN: &str = "SECRETIDTOKEN-refreshed";
-    const UDID: &str = "SECRETUDID-c3";
-    const UNITY_ID: &str = "5ec2e7a11d0000000000000000000abc";
-    const APP_KEY: &str = "fixture-app-key";
-
-    fn global_pool() -> &'static DescriptorPool {
-        static POOL: std::sync::OnceLock<DescriptorPool> = std::sync::OnceLock::new();
-        POOL.get_or_init(|| {
-            crate::protocol::ProtocolBundle::load(
-                &crate::config::default_global_protocol_directory(),
+#[tokio::test]
+async fn account_identity_comes_from_player_login_and_whoami_is_never_sent() {
+    let mut e = env(Region::Kr).await;
+    let dir = tempfile::tempdir().unwrap();
+    let pinned = identity_file(
+        dir.path(),
+        json!({"kr": {"expected_player_id": "PLAYERID-kr"}}),
+    );
+    e.cfg.accounts[0].global_identity_file = Some(pinned);
+    let c = GameClient::for_test(e.cfg.clone());
+    let app = api::router(c.clone(), "api".into(), "internal".into());
+    for path in [
+        "/internal/v1/accounts/kr-guest/identity",
+        "/internal/v1/account",
+        "/internal/v1/accounts/kr-guest/player-data",
+        "/internal/v1/account/player-data",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header("authorization", "Bearer internal")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
             )
-            .unwrap()
-            .pool
-        })
-    }
-    fn gmsg(name: &str, value: Value) -> Vec<u8> {
-        DynamicMessage::deserialize(global_pool().get_message_by_name(name).unwrap(), value)
-            .unwrap()
-            .encode_to_vec()
-    }
-    fn ok(bytes: Vec<u8>) -> Reply {
-        let mut reply = Reply::version();
-        reply.bytes = framed(bytes);
-        reply
-    }
-    fn fail(status: u16, code: &str) -> Reply {
-        let mut reply = Reply::version();
-        reply.bytes.clear();
-        reply
-            .trailers
-            .insert("grpc-status", status.to_string().parse().unwrap());
-        reply
-            .trailers
-            .insert("grpc-message", "SECRET-upstream-message".parse().unwrap());
-        if !code.is_empty() {
-            reply
-                .trailers
-                .insert("x-sirius-error-code", code.parse().unwrap());
-        }
-        reply
-    }
-
-    /// A scripted Global game server for one region.
-    struct Upstream {
-        region: &'static str,
-        logins: AtomicUsize,
-        login_errors: Mutex<VecDeque<(u16, &'static str)>>,
-        call_errors: Mutex<VecDeque<(u16, &'static str)>>,
-    }
-    impl Upstream {
-        fn new(region: &'static str) -> Arc<Self> {
-            Arc::new(Self {
-                region,
-                logins: AtomicUsize::new(0),
-                login_errors: Mutex::new(VecDeque::new()),
-                call_errors: Mutex::new(VecDeque::new()),
-            })
-        }
-        fn player(&self) -> String {
-            format!("PLAYERID-{}", self.region)
-        }
-        fn credential(&self, n: usize) -> String {
-            format!("SECRETCRED-{}-{n}", self.region)
-        }
-        fn reply(&self, path: &str) -> Reply {
-            match path {
-                V => ok(gmsg(
-                    "app.masterdata.VersionResponse",
-                    json!({"version": format!("master-{}", self.region), "resourceVersion": "1.0.0.104"}),
-                )),
-                PLAYER_LOGIN => {
-                    if let Some((status, code)) = self.login_errors.lock().unwrap().pop_front() {
-                        return fail(status, code);
-                    }
-                    let n = self.logins.fetch_add(1, Ordering::SeqCst) + 1;
-                    ok(gmsg(
-                        "app.playerlogin.PlayerLoginResponse",
-                        json!({"credential": {"id": self.player(), "credential": self.credential(n)},
-                               "cpServerId": "16841", "cpServerName": "global server", "isNewUser": 1}),
-                    ))
-                }
-                // Global production rejects Whoami; the proxy must never send it.
-                WHOAMI => fail(7, ""),
-                _ => {
-                    if let Some((status, code)) = self.call_errors.lock().unwrap().pop_front() {
-                        return fail(status, code);
-                    }
-                    match path {
-                        PLAYER_DATA => ok(gmsg(
-                            "app.player.GetPlayerDataResponse",
-                            json!({"chatReportUsedToday": 3}),
-                        )),
-                        EVENT_RANKING => ok(gmsg(
-                            "app.event.GetRankingListResponse",
-                            json!({"ranking": [{"rank": 1, "point": 10}]}),
-                        )),
-                        PROFILE => ok(gmsg(
-                            "app.friend.FindByProfileIDResponse",
-                            json!({"playerProfile": {"id": "someone", "profileId": "9007199254740993"}}),
-                        )),
-                        SERVER_LIST => ok(gmsg(
-                            "app.playerlogin.GetServerListResponse",
-                            json!({"servers": [{"name": "EN Region", "areaID": "3"}]}),
-                        )),
-                        _ => fail(12, ""),
-                    }
-                }
-            }
-        }
-    }
-    async fn upstream(script: Arc<Upstream>) -> Fixture {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let received: ReceivedRequests = Arc::new(Mutex::new(Vec::new()));
-        let seen = received.clone();
-        let task = tokio::spawn(async move {
-            loop {
-                let (socket, _) = listener.accept().await.unwrap();
-                let seen = seen.clone();
-                let script = script.clone();
-                tokio::spawn(async move {
-                    let service = hyper::service::service_fn(move |request: Request<Incoming>| {
-                        let seen = seen.clone();
-                        let script = script.clone();
-                        async move {
-                            let (parts, body) = request.into_parts();
-                            let body = body.collect().await.unwrap().to_bytes();
-                            let path = parts.uri.path().to_owned();
-                            seen.lock()
-                                .unwrap()
-                                .push((path.clone(), parts.headers, body.to_vec()));
-                            let reply = script.reply(&path);
-                            let frames = vec![
-                                Ok::<_, Infallible>(Frame::data(Bytes::from(reply.bytes))),
-                                Ok(Frame::trailers(reply.trailers)),
-                            ];
-                            let response = Response::builder()
-                                .status(200)
-                                .header("content-type", "application/grpc+proto")
-                                .body(StreamBody::new(stream::iter(frames)))
-                                .unwrap();
-                            Ok::<_, Infallible>(response)
-                        }
-                    });
-                    let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-                        .serve_connection(TokioIo::new(socket), service)
-                        .await;
-                });
-            }
-        });
-        Fixture {
-            url,
-            received,
-            task,
-        }
-    }
-    fn paths(f: &Fixture) -> Vec<String> {
-        f.received
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.0.clone())
-            .collect()
-    }
-    fn count(f: &Fixture, path: &str) -> usize {
-        paths(f).iter().filter(|p| *p == path).count()
-    }
-
-    /// Scripted SDK "code" answered with HTTP 502 instead of an envelope (SDK_PROTOCOL).
-    const SDK_HTTP_ERROR: i64 = i64::MIN;
-    /// Local OneSDK mock: verifies every signature and answers tourist/cache login.
-    type SdkRequests = Arc<Mutex<Vec<(String, HeaderMap, BTreeMap<String, String>)>>>;
-    struct SdkMock {
-        url: String,
-        requests: SdkRequests,
-        codes: Arc<Mutex<VecDeque<i64>>>,
-        /// Scripted `id_token`s of successful `cache.login` answers (default REFRESHED_ID_TOKEN).
-        tokens: Arc<Mutex<VecDeque<String>>>,
-        task: tokio::task::JoinHandle<()>,
-    }
-    impl Drop for SdkMock {
-        fn drop(&mut self) {
-            self.task.abort();
-        }
-    }
-    impl SdkMock {
-        fn count(&self, path: &str) -> usize {
-            self.requests
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|r| r.0 == path)
-                .count()
-        }
-    }
-    async fn sdk_mock() -> SdkMock {
-        let requests: SdkRequests = Arc::new(Mutex::new(Vec::new()));
-        let codes = Arc::new(Mutex::new(VecDeque::new()));
-        let tokens = Arc::new(Mutex::new(VecDeque::<String>::new()));
-        let (seen, scripted, scripted_tokens) = (requests.clone(), codes.clone(), tokens.clone());
-        let app = axum::Router::new().fallback(
-            move |uri: axum::http::Uri, headers: HeaderMap, body: Bytes| {
-                let seen = seen.clone();
-                let scripted = scripted.clone();
-                let scripted_tokens = scripted_tokens.clone();
-                async move {
-                    let form = url::form_urlencoded::parse(&body)
-                        .into_owned()
-                        .collect::<Vec<(String, String)>>();
-                    let map = form.iter().cloned().collect::<BTreeMap<_, _>>();
-                    seen.lock()
-                        .unwrap()
-                        .push((uri.path().to_owned(), headers, map.clone()));
-                    let unsigned = form
-                        .iter()
-                        .filter(|(k, _)| k != "sign")
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    let signed = map.get("sign") == Some(&global_sdk::sign(&unsigned, APP_KEY));
-                    let code = scripted.lock().unwrap().pop_front().unwrap_or(0);
-                    if code == SDK_HTTP_ERROR {
-                        use axum::response::IntoResponse;
-                        return axum::http::StatusCode::BAD_GATEWAY.into_response();
-                    }
-                    let body = if !signed {
-                        json!({"code": -999, "message": "bad sign"})
-                    } else if code != 0 {
-                        json!({"code": code, "message": "scripted"})
-                    } else if uri.path() == global_sdk::TOURIST_LOGIN {
-                        json!({"code": 0, "data": {"uid": UID.parse::<u64>().unwrap(), "access_key": ACCESS_KEY,
-                               "id_token": ID_TOKEN, "is_tourist": 1}})
-                    } else {
-                        let id_token = scripted_tokens
-                            .lock()
-                            .unwrap()
-                            .pop_front()
-                            .unwrap_or_else(|| REFRESHED_ID_TOKEN.into());
-                        json!({"code": 0, "data": {"uid": map.get("uid").cloned().unwrap_or_default(),
-                               "id_token": id_token}})
-                    };
-                    axum::response::IntoResponse::into_response(axum::Json(body))
-                }
-            },
-        );
-        let (url, task) = super::peer_http_server(app).await;
-        SdkMock {
-            url,
-            requests,
-            codes,
-            tokens,
-            task,
-        }
-    }
-
-    fn device() -> Value {
-        json!({"udid": UDID, "model": "SM-FIXTURE", "pf_ver": "12", "dp": "1080*1920", "net": "4",
-               "operators": "5", "adid": "", "lang": "en", "time_zone": "UTC", "isRoot": "0",
-               "unity_device_model": "Fixture SM-FIXTURE",
-               "unity_operating_system": "Android OS 12 / API-32 (FIXTURE)",
-               "unity_device_id": UNITY_ID})
-    }
-    fn write_private(path: &Path, value: &Value) {
-        std::fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-    }
-    fn identity_file(dir: &Path, players: Value) -> PathBuf {
-        let path = dir.join(format!("identity-{}.json", uuid::Uuid::new_v4().simple()));
-        write_private(
-            &path,
-            &json!({"schema": 1, "sdk": {"uid": UID, "access_key": ACCESS_KEY, "id_token": ID_TOKEN},
-                    "device": device(), "players": players}),
-        );
-        path
-    }
-    fn app_key_env() -> String {
-        let name = format!("SIRIUS_TEST_SDK_KEY_{}", uuid::Uuid::new_v4().simple());
-        std::env::set_var(&name, APP_KEY);
-        name
-    }
-    fn login_config(sdk: &SdkMock) -> LoginConfig {
-        LoginConfig {
-            sdk_origin: sdk.url.clone(),
-            sdk_app_key_env: app_key_env(),
-            login_min_interval_seconds: 0,
-            ..LoginConfig::default()
-        }
-    }
-    fn global_config(region: Region, f: &Fixture, sdk: &SdkMock, identity: &Path) -> Config {
-        let mut cfg = super::regional_config(region);
-        cfg.endpoint = f.url.clone();
-        cfg.cdn_credential_env = BTreeMap::new();
-        cfg.accounts.push(AccountConfig {
-            name: format!("{}-guest", region.name()),
-            player_id_env: None,
-            credential_env: None,
-            credentials_file: None,
-            global_identity_file: Some(identity.to_path_buf()),
-        });
-        cfg.global_login = Some(login_config(sdk));
-        cfg
-    }
-    struct Env {
-        _dir: tempfile::TempDir,
-        sdk: SdkMock,
-        script: Arc<Upstream>,
-        f: Fixture,
-        cfg: Config,
-    }
-    async fn env(region: Region) -> Env {
-        let dir = tempfile::tempdir().unwrap();
-        let sdk = sdk_mock().await;
-        let script = Upstream::new(region.name());
-        let f = upstream(script.clone()).await;
-        let identity = identity_file(dir.path(), json!({}));
-        let cfg = global_config(region, &f, &sdk, &identity);
-        Env {
-            _dir: dir,
-            sdk,
-            script,
-            f,
-            cfg,
-        }
-    }
-    fn x_headers(headers: &HeaderMap) -> std::collections::BTreeSet<String> {
-        headers
-            .keys()
-            .map(|k| k.as_str().to_owned())
-            .filter(|k| k.starts_with("x-"))
-            .collect()
-    }
-    fn status(c: &GameClient) -> Value {
-        c.account_status().unwrap()["accounts"][0].clone()
-    }
-
-    #[test]
-    fn sdk_signing_and_form_encoding_match_python_vectors() {
-        // Generated by global_guest.py `sign`/`prepare` with synthetic inputs and key.
-        type Vector<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
-        let vectors: [Vector; 3] = [
-            (
-                &[("z", "中文 +%"), ("a", "A"), ("item_name", "ignore")],
-                "test",
-                "6297f541372af375e5bd121d5379ea2f",
-            ),
-            (
-                &[
-                    ("b", "2"),
-                    ("B", "1"),
-                    ("_", "u"),
-                    ("ä", "x"),
-                    ("Item_Desc", "skip"),
-                    ("timestamp", "123"),
-                ],
-                "synthetic-secret",
-                "17a23f23ac7b2b8f0768f3a79a13436f",
-            ),
-            (
-                &[("\u{1F600}", "emoji"), ("\u{FF01}", "fw"), ("z", "")],
-                "k",
-                "6fb84d06e7355fd7ec2a9c2a3a3159f0",
-            ),
-        ];
-        for (parameters, key, expected) in vectors {
-            let parameters = parameters
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect::<Vec<_>>();
-            assert_eq!(global_sdk::sign(&parameters, key), expected);
-        }
-        let device: global_sdk::Device = serde_json::from_value(json!({
-            "udid": "fixture-udid-0001", "model": "Model + 1%", "pf_ver": "12", "dp": "3840*2160",
-            "net": "4", "operators": "5", "adid": "", "lang": "en", "time_zone": "Asia/Hong_Kong",
-            "isRoot": "0", "unity_device_model": "m", "unity_operating_system": "o",
-            "unity_device_id": "i"}))
-        .unwrap();
-        let common = "game_id=17703&server_id=16841&merchant_id=1045&app_ver=1.0.1&sdk_ver=4.2.12&channel_id=100&platform=google&platform_type=3&sdk_log_type=1&ad_ext=&web_code=6&udid=fixture-udid-0001&model=Model+%2B+1%25&pf_ver=12&dp=3840%2A2160&net=4&operators=5&adid=&lang=en&time_zone=Asia%2FHong_Kong&isRoot=0&timestamp=1700000000123";
-        assert_eq!(
-            global_sdk::form_encode(&global_sdk::prepare(
-                &device,
-                "1.0.1",
-                "synthetic-secret",
-                1_700_000_000_123,
-                None
-            )),
-            format!("{common}&sign=e9c703bd07fdfdd0bc3c7f025a028f25")
-        );
-        let cached = global_sdk::SdkAccount {
-            uid: "4242".into(),
-            access_key: "ak~x y*z".into(),
-            id_token: String::new(),
-            mid: None,
-        };
-        assert_eq!(
-            global_sdk::form_encode(&global_sdk::prepare(
-                &device,
-                "1.0.1",
-                "synthetic-secret",
-                1_700_000_000_123,
-                Some(&cached)
-            )),
-            format!(
-                "{common}&access_key=ak~x+y%2Az&uid=4242&sign=515fcbfb0f68cb9be8b5a6cda3e0c176"
-            )
-        );
-    }
-
-    #[test]
-    fn player_login_wire_format_matches_verified_probe_bytes() {
-        let bundle = crate::protocol::ProtocolBundle::load(
-            &crate::config::default_global_protocol_directory(),
-        )
-        .unwrap();
-        assert_eq!(bundle.status.codec, "native");
-        let sdk = global_sdk::SdkAccount {
-            uid: "4242".into(),
-            access_key: "ak~x y*z".into(),
-            id_token: "idt".into(),
-            mid: None,
-        };
-        let device: global_sdk::Device = serde_json::from_value(json!({
-            "udid": "u", "model": "m", "pf_ver": "12", "dp": "1*1", "net": "4", "lang": "en",
-            "time_zone": "UTC", "isRoot": "0", "unity_device_model": "Samsung SM-S9180",
-            "unity_operating_system": "Android OS 12 / API-32 (W528JS/224)",
-            "unity_device_id": "0123456789abcdef0123456789abcdef"}))
-        .unwrap();
-        let request = crate::global_account::login_request(&sdk, &device, "1.0.1");
-        // global_login_probe.py encode_message(LOGIN_REQ_SCHEMA, ...) for the same values:
-        // platform 0 and uuid.adId "" are omitted, area 6, channel 2001, brand 5.
-        let expected = "0a04343234321208616b7e7820792a7a221053616d73756e6720534d2d53393138302a23416e64726f6964204f53203132202f204150492d33322028573532384a532f323234293205312e302e313a22122030313233343536373839616263646566303132333435363738396162636465664213636f6d2e62696c6962696c692e73697269757350d10f580560066a03696474";
-        let encoded = bundle.encode(PLAYER_LOGIN, request).unwrap();
-        let hex = encoded
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        assert_eq!(hex, expected);
-        let hex =
-            "0a0f0a057069642d311206637265642d31120531363834311a0d676c6f62616c207365727665722001";
-        let response = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-            .collect::<Vec<_>>();
-        let session =
-            crate::global_account::parse_login(&bundle.decode(PLAYER_LOGIN, &response).unwrap())
-                .unwrap();
-        assert_eq!(
-            (session.player_id.as_str(), session.credential.as_str()),
-            ("pid-1", "cred-1")
-        );
-        assert!(session.is_new_user);
-        assert_eq!(session.cp_server_name, "global server");
-        // The Global bundle has no Whoami RPC at all.
-        assert!(crate::protocol::method(&bundle.pool, WHOAMI).is_err());
-    }
-
-    #[test]
-    fn sdk_envelopes_stop_on_captcha_refusal_and_identity_change() {
-        use global_sdk::{interpret, SdkError};
-        let tourist = interpret(
-            &json!({"code":0,"data":{"uid":42,"access_key":"k","id_token":"t","mid":7}}),
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            (tourist.uid.as_str(), tourist.mid.as_deref()),
-            ("42", Some("7"))
-        );
-        let cached = interpret(&json!({"code":0,"data":{"uid":"42"}}), Some(&tourist)).unwrap();
-        assert_eq!(
-            (cached.access_key.as_str(), cached.id_token.as_str()),
-            ("k", "t")
-        );
-        let refreshed = interpret(
-            &json!({"code":0,"data":{"uid":"42","access_key":"other","id_token":"t2"}}),
-            Some(&tourist),
-        )
-        .unwrap();
-        // CacheLoginActivity restores the original access key.
-        assert_eq!(
-            (refreshed.access_key.as_str(), refreshed.id_token.as_str()),
-            ("k", "t2")
-        );
-        for (body, error) in [
-            (json!({"code":200007,"data":{}}), SdkError::Captcha),
-            (json!({"code":500002}), SdkError::Refused(500002)),
-            (json!({"code":"0","data":{"uid":"42"}}), SdkError::Protocol),
-            (json!({"code":0.0,"data":{"uid":"42"}}), SdkError::Protocol),
-            (json!({"code":0,"data":{"uid":"43"}}), SdkError::Identity),
-            (json!({"code":0,"data":{}}), SdkError::Identity),
-        ] {
-            assert_eq!(interpret(&body, Some(&tourist)).err(), Some(error));
-        }
-        assert_eq!(
-            interpret(&json!({"code":0,"data":{"uid":"1"}}), None).err(),
-            Some(SdkError::Identity)
-        );
-        for origin in [
-            "https://l11-sdk-login-intl.biligame.net",
-            "https://l12-sdk-login-intl.biligame.net",
-            "https://l13-sdk-login-intl.biligame.net",
-        ] {
-            assert!(global_sdk::origin_allowed(origin));
-        }
-        for origin in [
-            "http://l11-sdk-login-intl.biligame.net",
-            "https://l14-sdk-login-intl.biligame.net",
-            "https://l11-sdk-login-intl.biligame.net/",
-            "https://example.com",
-        ] {
-            assert!(!global_sdk::origin_allowed(origin));
-        }
-    }
-
-    #[tokio::test]
-    async fn sdk_client_never_follows_redirects_or_reads_unbounded_bodies() {
-        let app = axum::Router::new()
-            .route(
-                global_sdk::TOURIST_LOGIN,
-                axum::routing::post(|| async {
-                    axum::response::Redirect::temporary("https://example.com/")
-                }),
-            )
-            .route(
-                global_sdk::CACHE_LOGIN,
-                axum::routing::post(|| async { "x".repeat(1024 * 1024 + 1) }),
-            );
-        let (url, task) = super::peer_http_server(app).await;
-        let client =
-            global_sdk::SdkClient::new(&url, APP_KEY.into(), "1.0.3", Duration::from_secs(5), None)
-                .unwrap();
-        let device: global_sdk::Device = serde_json::from_value(device()).unwrap();
-        assert_eq!(
-            client.tourist_login(&device).await.err(),
-            Some(global_sdk::SdkError::Protocol)
-        );
-        let account = global_sdk::SdkAccount {
-            uid: UID.into(),
-            access_key: ACCESS_KEY.into(),
-            id_token: String::new(),
-            mid: None,
-        };
-        assert_eq!(
-            client.cache_login(&device, &account).await.err(),
-            Some(global_sdk::SdkError::Protocol)
-        );
-        assert!(global_sdk::SdkClient::new(
-            "https://example.com",
-            "k".into(),
-            "1.0.3",
-            Duration::from_secs(5),
-            None
-        )
-        .is_err());
-        // The SDK app_ver is the client version and must be a version.
-        assert!(global_sdk::SdkClient::new(
-            global_sdk::DEFAULT_SDK_ORIGIN,
-            "k".into(),
-            "latest",
-            Duration::from_secs(5),
-            None
-        )
-        .is_err());
-        task.abort();
-    }
-
-    #[tokio::test]
-    async fn bootstrap_plans_offline_and_creates_exactly_one_guest_with_the_flag() {
-        use crate::global_account::{bootstrap, BootstrapOptions};
-        let sdk = sdk_mock().await;
-        let dir = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let device_file = dir.path().join("device.json");
-        write_private(&device_file, &device());
-        let identity = dir.path().join("guest.json");
-        let mut options = BootstrapOptions {
-            device_file: device_file.clone(),
-            identity_file: identity.clone(),
-            sdk_origin: sdk.url.clone(),
-            app_key_env: app_key_env(),
-            client_version: "1.0.3".into(),
-            create_sdk_guest: false,
-        };
-        let plan = bootstrap(&options).await.unwrap();
-        assert_eq!(plan["network_requests"], 0);
-        assert!(sdk.requests.lock().unwrap().is_empty());
-        assert!(!identity.exists());
-        options.create_sdk_guest = true;
-        // An invalid client version fails before anything is sent or marked.
-        options.client_version = "latest".into();
-        assert!(bootstrap(&options).await.is_err());
-        assert!(sdk.requests.lock().unwrap().is_empty());
-        assert!(!crate::global_account::attempt_marker(&identity).exists());
-        options.client_version = "1.0.3".into();
-        let created = bootstrap(&options).await.unwrap();
-        assert_eq!(created["sdk_guest_created"], true);
-        assert!(!created.to_string().contains(ACCESS_KEY));
-        assert_eq!(sdk.count(global_sdk::TOURIST_LOGIN), 1);
-        {
-            let requests = sdk.requests.lock().unwrap();
-            let (_, headers, form) = &requests[0];
-            assert_eq!(headers["user-agent"], "Mozilla/5.0 BSGameSDK");
-            assert!(!headers.contains_key("accept-encoding"));
-            assert_eq!(headers["api-version"], "1");
-            assert_eq!(headers["one-sdk-ver"], "1.25.0");
-            assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
-            assert_eq!(form["channel_id"], "100");
-            assert_eq!(form["platform"], "google");
-            assert_eq!(form["app_ver"], "1.0.3");
-            assert_eq!(form["udid"], UDID);
-            assert!(!form.contains_key("access_key"));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&identity).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-        let loaded = crate::global_account::Identity::load(&identity).unwrap();
-        assert_eq!(
-            (loaded.sdk.uid.as_str(), loaded.sdk.access_key.as_str()),
-            (UID, ACCESS_KEY)
-        );
-        assert_eq!(loaded.sdk.id_token, ID_TOKEN);
-        // Never repeated: the identity and attempt marker block a second run before any request.
-        assert!(bootstrap(&options).await.is_err());
-        std::fs::remove_file(&identity).unwrap();
-        assert!(bootstrap(&options).await.is_err());
-        assert_eq!(sdk.requests.lock().unwrap().len(), 1);
-        // A CAPTCHA stops without an identity file; the marker keeps the attempt visible.
-        let other = dir.path().join("second.json");
-        options.identity_file = other.clone();
-        sdk.codes
-            .lock()
-            .unwrap()
-            .push_back(global_sdk::CAPTCHA_CODE);
-        let error = bootstrap(&options).await.unwrap_err();
-        assert!(error.contains("CAPTCHA"));
-        assert!(!other.exists());
-        assert!(dir.path().join("second.json.attempt.json").exists());
-        assert_eq!(sdk.requests.lock().unwrap().len(), 2);
-        // Official origins only.
-        options.identity_file = dir.path().join("third.json");
-        options.sdk_origin = "https://example.com".into();
-        assert!(bootstrap(&options).await.is_err());
-        assert_eq!(sdk.requests.lock().unwrap().len(), 2);
-    }
-
-    #[tokio::test]
-    async fn verify_performs_one_cache_login_and_one_player_login() {
-        let e = env(Region::En).await;
-        let c = GameClient::for_test(e.cfg.clone());
-        let summary = c.verify_global_account("en-guest", false).await.unwrap();
-        assert_eq!(summary["player_login"], "ok");
-        assert_eq!(summary["sdk_cache_login"], "ok");
-        assert_eq!(summary["new_player"], true);
-        assert_eq!(summary["cp_server_name"], "global server");
-        assert_eq!(summary["player_pin"], "unset");
-        assert!(summary.get("player_id").is_none());
-        let text = summary.to_string();
-        for secret in [
-            UID,
-            ACCESS_KEY,
-            ID_TOKEN,
-            "SECRETCRED",
-            "PLAYERID",
-            UDID,
-            UNITY_ID,
-        ] {
-            assert!(!text.contains(secret), "{secret}");
-        }
-        assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        assert_eq!(e.sdk.count(global_sdk::TOURIST_LOGIN), 0);
-        assert_eq!(paths(&e.f), [PLAYER_LOGIN]);
-        let shown = GameClient::for_test(e.cfg.clone())
-            .verify_global_account("en-guest", true)
             .await
             .unwrap();
-        assert_eq!(shown["player_id"], "PLAYERID-en");
-        assert!(matches!(
-            c.verify_global_account("missing", false).await,
-            Err(AppError::NotFound)
-        ));
-        let jp = GameClient::for_test(config());
-        assert!(matches!(
-            jp.verify_global_account("x", false).await,
-            Err(AppError::UnsupportedRegionOperation)
-        ));
-    }
-
-    #[tokio::test]
-    async fn lazy_login_happens_once_for_concurrent_calls_with_verified_headers() {
-        let e = env(Region::Hk).await;
-        let c = GameClient::for_test(e.cfg.clone());
-        assert_eq!(status(&c)["session_state"], "none");
-        // No login before the first authenticated request.
-        assert!(e.f.received.lock().unwrap().is_empty());
-        let calls = (0..10)
-            .map(|_| {
-                let c = c.clone();
-                tokio::spawn(async move { c.call(PLAYER_DATA, json!({})).await })
-            })
-            .collect::<Vec<_>>();
-        for call in calls {
-            assert_eq!(call.await.unwrap().unwrap()["chatReportUsedToday"], 3);
-        }
-        assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 1);
-        assert_eq!(count(&e.f, V), 1);
-        assert_eq!(count(&e.f, PLAYER_DATA), 10);
-        assert_eq!(count(&e.f, WHOAMI), 0);
-        let received = e.f.received.lock().unwrap();
-        let login = received.iter().find(|r| r.0 == PLAYER_LOGIN).unwrap();
-        // PlayerLogin: exactly the client's login headers, no player or version headers.
-        assert_eq!(
-            x_headers(&login.1),
-            [
-                "x-client-version",
-                "x-platform",
-                "x-player-bid",
-                "x-request-id"
-            ]
-            .map(String::from)
-            .into()
-        );
-        assert_eq!(login.1["x-player-bid"], UID);
-        assert_eq!(login.1["x-platform"], "android");
-        assert_eq!(login.1["x-client-version"], "1.0.1");
-        // The SDK app_ver follows the configured client version.
-        {
-            let requests = e.sdk.requests.lock().unwrap();
-            let cache = requests
-                .iter()
-                .find(|r| r.0 == global_sdk::CACHE_LOGIN)
-                .unwrap();
-            assert_eq!(cache.2["app_ver"], "1.0.1");
-        }
-        let request = DynamicMessage::decode(
-            global_pool()
-                .get_message_by_name("app.playerlogin.PlayerLoginRequest")
-                .unwrap(),
-            &login.2[5..],
-        )
-        .unwrap();
-        let request = serde_json::to_value(request).unwrap();
-        assert_eq!(
-            request,
-            json!({"sdkUid": UID, "sdkAccessToken": ACCESS_KEY, "deviceModel": "Fixture SM-FIXTURE",
-                   "operatingSystem": "Android OS 12 / API-32 (FIXTURE)", "clientVersion": "1.0.1",
-                   "uuid": {"identifier": UNITY_ID}, "clientPackage": "com.bilibili.sirius",
-                   "globalChannelId": 2001, "brandId": 5, "areaId": 6, "idToken": REFRESHED_ID_TOKEN})
-        );
-        // Authenticated reads: the header set verified live for GetPlayerData.
-        for data in received.iter().filter(|r| r.0 == PLAYER_DATA) {
-            assert_eq!(
-                x_headers(&data.1),
-                [
-                    "x-client-version",
-                    "x-master-version",
-                    "x-platform",
-                    "x-player-bid",
-                    "x-player-credential",
-                    "x-player-id",
-                    "x-request-id",
-                    "x-resource-version",
-                ]
-                .map(String::from)
-                .into()
-            );
-            assert_eq!(data.1["x-player-bid"], UID);
-            assert_eq!(data.1["x-player-id"], "PLAYERID-hk");
-            assert_eq!(data.1["x-player-credential"], "SECRETCRED-hk-1");
-            assert_eq!(data.1["x-master-version"], "master-hk");
-            assert_eq!(data.1["x-resource-version"], "1.0.0.104");
-            assert_eq!(data.1["x-platform"], "android");
-        }
-        // Anonymous Global calls still carry no account headers.
-        let version = received.iter().find(|r| r.0 == V).unwrap();
-        assert!(!version.1.contains_key("x-player-bid"));
-        assert!(!version.1.contains_key("x-player-credential"));
-        drop(received);
-        let s = status(&c);
-        assert_eq!(s["session_state"], "active");
-        assert_eq!(s["logins_24h"], 1);
-        assert!(s["last_login_at"].is_string());
-    }
-
-    #[tokio::test]
-    async fn token_signals_relogin_without_replay_and_repeated_failure_disables() {
-        let e = env(Region::En).await;
-        let c = GameClient::for_test(e.cfg.clone());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::Grpc(16))
-        ));
-        // The failed logical request is not replayed.
-        assert_eq!(count(&e.f, PLAYER_DATA), 2);
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 1);
-        let s = status(&c);
-        assert_eq!(s["session_state"], "relogin_pending");
-        assert_eq!(s["last_error_code"], "TOKEN_ILLEGAL");
-        assert_eq!(s["disabled"], false);
-        // TOKEN_*: the next request revalidates the SDK identity, then logs in again.
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 2);
-        let last = e.f.received.lock().unwrap().last().unwrap().1.clone();
-        assert_eq!(last["x-player-credential"], "SECRETCRED-en-2");
-        assert_eq!(status(&c)["session_state"], "active");
-        assert!(status(&c).get("last_error_code").is_none());
-        // PLAYER_NOT_*: a new PlayerLogin without another SDK request.
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((5, "PLAYER_NOT_FOUND"));
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 3);
-        // gRPC 16 without an application code is a token failure too; failing again right
-        // after the fresh login disables the account for an operator.
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .extend([(16, ""), (16, "TOKEN_MISSING")]);
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 4);
-        assert_eq!(status(&c)["disabled"], true);
-        let before = e.f.received.lock().unwrap().len();
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::AccountUnavailable)
-        ));
-        assert_eq!(e.f.received.lock().unwrap().len(), before);
-        assert_eq!(count(&e.f, WHOAMI), 0);
-    }
-
-    #[tokio::test]
-    async fn looked_up_player_not_found_keeps_the_session_and_answers_not_found() {
-        let e = env(Region::Hk).await;
-        let c = GameClient::for_test(e.cfg.clone());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        // Live 2026-09-27: another region's (or an unknown) profile ID answers gRPC 2 with
-        // PLAYER_NOT_FOUND about the target. Repeating it must not disable the account.
-        for _ in 0..3 {
-            e.script
-                .call_errors
-                .lock()
-                .unwrap()
-                .push_back((2, "PLAYER_NOT_FOUND"));
-            assert!(matches!(
-                c.public_call(crate::peer::Operation::Profile {
-                    profile_id: 99999999999
-                })
-                .await,
-                Err(AppError::NotFound)
-            ));
-        }
-        let s = status(&c);
-        assert_eq!(s["session_state"], "active");
-        assert_eq!(s["disabled"], false);
-        assert!(s.get("last_error_code").is_none());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 1);
-        let last = e.f.received.lock().unwrap().last().unwrap().1.clone();
-        assert_eq!(last["x-player-credential"], "SECRETCRED-hk-1");
-        // Other codes on a lookup still describe the account's own session.
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        assert!(matches!(
-            c.public_call(crate::peer::Operation::Profile {
-                profile_id: 99999999999
-            })
-            .await,
-            Err(AppError::Grpc(16))
-        ));
-        assert_eq!(status(&c)["session_state"], "relogin_pending");
-    }
-
-    #[tokio::test]
-    async fn maintenance_during_player_login_is_maintenance_not_an_account_failure() {
-        let e = env(Region::En).await;
-        e.script
-            .login_errors
-            .lock()
-            .unwrap()
-            .push_back((2, "UNDER_MAINTENANCE"));
-        let c = GameClient::for_test(e.cfg.clone());
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::Maintenance(2))
-        ));
-        let s = status(&c);
-        assert_eq!(s["disabled"], false);
-        assert_ne!(s["session_state"], "cooling");
-        // Across peers it stays a game outcome, not a node fault.
-        let failure: crate::peer::Failure = AppError::Maintenance(2).into();
-        assert!(matches!(
-            failure,
-            crate::peer::Failure::Game { grpc_status: 2 }
-        ));
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn ban_disables_and_login_queue_cools_down_without_polling() {
-        for (errors, calls, expected) in [
-            (vec![(7, "BAN_ACCOUNT")], vec![], "disabled"),
-            (vec![], vec![(7, "BAN_BILLING")], "disabled"),
-            (vec![(8, "AEGIS_QUEUE")], vec![], "cooling"),
-            (vec![(14, "AEGIS_SERVER_FULL")], vec![], "cooling"),
-        ] {
-            let e = env(Region::Kr).await;
-            e.script.login_errors.lock().unwrap().extend(errors.clone());
-            e.script.call_errors.lock().unwrap().extend(calls.clone());
-            let c = GameClient::for_test(e.cfg.clone());
-            assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-            let s = status(&c);
-            assert_eq!(s["session_state"], expected, "{errors:?} {calls:?}");
-            assert_eq!(
-                s["last_error_code"],
-                errors.iter().chain(&calls).next().unwrap().1
-            );
-            if expected == "cooling" {
-                let remaining = s["cooldown_remaining_seconds"].as_u64().unwrap();
-                assert!((890..=900).contains(&remaining), "{remaining}");
-            } else {
-                assert_eq!(s["disabled"], true);
-            }
-            let before = e.f.received.lock().unwrap().len();
-            let sdk_before = e.sdk.requests.lock().unwrap().len();
-            assert!(matches!(
-                c.call(PLAYER_DATA, json!({})).await,
-                Err(AppError::AccountUnavailable)
-            ));
-            assert_eq!(e.f.received.lock().unwrap().len(), before);
-            assert_eq!(e.sdk.requests.lock().unwrap().len(), sdk_before);
+        assert_eq!(response.status(), 200, "{path}");
+        let value = body(response).await;
+        if path.ends_with("identity") || path.ends_with("account") {
+            assert_eq!(value, json!({"playerId": "PLAYERID-kr"}));
         }
     }
+    assert_eq!(count(&e.f, WHOAMI), 0);
+    assert_eq!(count(&e.f, PLAYER_LOGIN), 1);
+    assert_eq!(count(&e.f, PLAYER_DATA), 2);
+    // A pinned identity that logs into another player disables the account.
+    let dir = tempfile::tempdir().unwrap();
+    e.cfg.accounts[0].global_identity_file = Some(identity_file(
+        dir.path(),
+        json!({"kr": {"expected_player_id": "someone-else"}}),
+    ));
+    let c = GameClient::for_test(e.cfg.clone());
+    assert!(matches!(
+        c.call(WHOAMI, json!({})).await,
+        Err(AppError::AccountUnavailable)
+    ));
+    assert_eq!(status(&c)["last_error_code"], "PLAYER_MISMATCH");
+    assert_eq!(status(&c)["disabled"], true);
+    assert_eq!(count(&e.f, WHOAMI), 0);
+}
 
-    #[tokio::test]
-    async fn sdk_failures_stop_logins_and_captcha_needs_an_operator() {
-        let e = env(Region::En).await;
-        e.sdk
-            .codes
-            .lock()
-            .unwrap()
-            .push_back(global_sdk::CAPTCHA_CODE);
-        let c = GameClient::for_test(e.cfg.clone());
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::AccountUnavailable)
-        ));
-        let s = status(&c);
-        assert_eq!(s["disabled"], true);
-        assert_eq!(s["last_error_code"], "SDK_CAPTCHA");
-        // No PlayerLogin (or Version) after an SDK refusal, and no SDK retry.
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 0);
-        assert_eq!(e.sdk.requests.lock().unwrap().len(), 1);
-        // A CAPTCHA is a refusal of the identity: a reload does not retry it before
-        // sdk_refusal_retry_seconds; a restart without a state directory does.
-        assert_eq!(s["sdk_session"], "refused");
-        c.reload_accounts().await.unwrap();
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(status(&c)["last_error_code"], "SDK_CAPTCHA");
-        assert!(status(&c).get("last_sdk_code").is_none());
-        assert_eq!(e.sdk.requests.lock().unwrap().len(), 1);
-        let restarted = GameClient::for_test(e.cfg.clone());
-        restarted.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        assert!(status(&restarted).get("last_sdk_code").is_none());
-    }
-
-    #[tokio::test]
-    async fn sdk_refusal_reports_the_numeric_sdk_code_for_the_operator() {
-        let e = env(Region::En).await;
-        e.sdk.codes.lock().unwrap().push_back(500_001);
-        let c = GameClient::for_test(e.cfg.clone());
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        let s = status(&c);
-        assert_eq!(s["disabled"], true);
-        assert_eq!(s["last_error_code"], "SDK_REFUSED");
-        assert_eq!(s["last_sdk_code"], 500_001);
-        assert_eq!(s["sdk_session"], "refused");
-        // A reload does not retry a refused identity before sdk_refusal_retry_seconds.
-        c.reload_accounts().await.unwrap();
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        assert_eq!(status(&c)["last_sdk_code"], 500_001);
-        // A replaced identity file (new access key) starts a new SDK session.
-        let path = e.cfg.accounts[0].global_identity_file.clone().unwrap();
-        let mut identity: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        identity["sdk"]["access_key"] = json!("SECRETACCESSKEY-new");
-        write_private(&path, &identity);
-        c.reload_accounts().await.unwrap();
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        assert!(status(&c).get("last_sdk_code").is_none());
-    }
-
-    #[tokio::test]
-    async fn sdk_transient_failures_open_the_sdk_path_and_never_cool_the_account() {
-        let e = env(Region::En).await;
-        e.sdk
-            .codes
-            .lock()
-            .unwrap()
-            .extend([SDK_HTTP_ERROR, SDK_HTTP_ERROR]);
-        let c = GameClient::for_test(e.cfg.clone());
-        let sdk_path = |c: &GameClient| c.account_status().unwrap()["sdk_path"].clone();
-        assert_eq!(sdk_path(&c)["state"], "closed");
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::AccountUnavailable)
-        ));
-        let s = status(&c);
-        assert_eq!(s["consecutive_failures"], 0);
-        assert_eq!(s["cooldown_remaining_seconds"], 0);
-        assert_eq!(s["disabled"], false);
-        assert_eq!(s["last_error_code"], "SDK_PROTOCOL");
-        assert_eq!(sdk_path(&c)["failures"], 1);
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(sdk_path(&c)["state"], "open");
-        assert_eq!(status(&c)["consecutive_failures"], 0);
-        // An open SDK path refuses before the SDK request and spends no login.
-        let sdk_requests = e.sdk.requests.lock().unwrap().len();
-        assert_eq!(status(&c)["logins_24h"], 2);
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::UpstreamUnavailable)
-        ));
-        assert_eq!(e.sdk.requests.lock().unwrap().len(), sdk_requests);
-        assert_eq!(status(&c)["logins_24h"], 2);
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 0);
-        // The game path is untouched; a successful probe closes the SDK path.
-        assert_eq!(c.account_status().unwrap()["path"]["state"], "closed");
-        c.test_path(true).expire_for_test();
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(sdk_path(&c)["state"], "closed");
-        assert_eq!(status(&c)["session_state"], "active");
-    }
-
-    #[tokio::test]
-    async fn open_game_path_refuses_global_calls_before_any_login() {
-        let e = env(Region::Hk).await;
-        let c = GameClient::for_test(e.cfg.clone());
-        c.call(V, json!({})).await.unwrap();
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .extend([(14, ""), (14, "")]);
-        for _ in 0..2 {
-            assert!(matches!(
-                c.call(SERVER_LIST, json!({})).await,
-                Err(AppError::Grpc(14))
-            ));
-        }
-        assert_eq!(c.account_status().unwrap()["path"]["state"], "open");
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::UpstreamUnavailable)
-        ));
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 0);
-        assert!(e.sdk.requests.lock().unwrap().is_empty());
-        let s = status(&c);
-        assert_eq!(s["logins_24h"], 0);
-        assert_eq!(s["consecutive_failures"], 0);
-        assert_eq!(s["session_state"], "none");
-    }
-
-    #[tokio::test]
-    async fn concurrent_device_and_login_rate_limits_defer_logins() {
-        // CONCURRENT_DEVICE invalidates and cools down; reaching the limit disables.
-        let mut e = env(Region::Hk).await;
-        e.cfg.global_login.as_mut().unwrap().concurrent_device_limit = 2;
-        let c = GameClient::for_test(e.cfg.clone());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "CONCURRENT_DEVICE"));
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        let s = status(&c);
-        assert_eq!(s["session_state"], "cooling");
-        assert_eq!(s["disabled"], false);
-        assert!(s["cooldown_remaining_seconds"].as_u64().unwrap() > 0);
-        let mut limited = e.cfg.clone();
-        limited
-            .global_login
-            .as_mut()
-            .unwrap()
-            .concurrent_device_limit = 1;
-        let c = GameClient::for_test(limited);
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "CONCURRENT_DEVICE"));
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(status(&c)["disabled"], true);
-
-        // Minimum login interval: a re-login inside the interval is deferred, not sent.
-        e.cfg
-            .global_login
-            .as_mut()
-            .unwrap()
-            .login_min_interval_seconds = 3600;
-        let c = GameClient::for_test(e.cfg.clone());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        let logins = count(&e.f, PLAYER_LOGIN);
-        let sdk_requests = e.sdk.requests.lock().unwrap().len();
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::AccountUnavailable)
-        ));
-        assert_eq!(count(&e.f, PLAYER_LOGIN), logins);
-        assert_eq!(e.sdk.requests.lock().unwrap().len(), sdk_requests);
-        let s = status(&c);
-        assert_eq!(s["session_state"], "cooling");
-        assert!(s["cooldown_remaining_seconds"].as_u64().unwrap() > 3500);
-        // Reload re-enables accounts but keeps the login history, so it cannot bypass limits.
-        c.reload_accounts().await.unwrap();
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::AccountUnavailable)
-        ));
-        assert_eq!(count(&e.f, PLAYER_LOGIN), logins);
-
-        // Daily cap.
-        e.cfg
-            .global_login
-            .as_mut()
-            .unwrap()
-            .login_min_interval_seconds = 0;
-        e.cfg.global_login.as_mut().unwrap().max_logins_per_day = 1;
-        let c = GameClient::for_test(e.cfg.clone());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        let logins = count(&e.f, PLAYER_LOGIN);
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::AccountUnavailable)
-        ));
-        assert_eq!(count(&e.f, PLAYER_LOGIN), logins);
-        let s = status(&c);
-        assert_eq!(s["logins_24h"], 1);
-        assert!(s["cooldown_remaining_seconds"].as_u64().unwrap() > 86_000);
-    }
-
-    #[tokio::test]
-    async fn account_identity_comes_from_player_login_and_whoami_is_never_sent() {
-        let mut e = env(Region::Kr).await;
-        let dir = tempfile::tempdir().unwrap();
-        let pinned = identity_file(
-            dir.path(),
-            json!({"kr": {"expected_player_id": "PLAYERID-kr"}}),
-        );
-        e.cfg.accounts[0].global_identity_file = Some(pinned);
-        let c = GameClient::for_test(e.cfg.clone());
-        let app = api::router(c.clone(), "api".into(), "internal".into());
-        for path in [
-            "/internal/v1/accounts/kr-guest/identity",
-            "/internal/v1/account",
-            "/internal/v1/accounts/kr-guest/player-data",
-            "/internal/v1/account/player-data",
-        ] {
+#[tokio::test]
+async fn public_global_operations_use_the_verified_routes() {
+    let e = env(Region::En).await;
+    let c = GameClient::for_test(e.cfg.clone());
+    let app = api::router(c.clone(), "api".into(), "internal".into());
+    let get = |path: &'static str| {
+        let app = app.clone();
+        async move {
             let response = app
-                .clone()
                 .oneshot(
                     Request::get(path)
-                        .header("authorization", "Bearer internal")
+                        .header("authorization", "Bearer api")
                         .body(axum::body::Body::empty())
                         .unwrap(),
                 )
                 .await
                 .unwrap();
-            assert_eq!(response.status(), 200, "{path}");
-            let value = body(response).await;
-            if path.ends_with("identity") || path.ends_with("account") {
-                assert_eq!(value, json!({"playerId": "PLAYERID-kr"}));
-            }
+            (response.status(), body(response).await)
         }
-        assert_eq!(count(&e.f, WHOAMI), 0);
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 1);
-        assert_eq!(count(&e.f, PLAYER_DATA), 2);
-        // A pinned identity that logs into another player disables the account.
-        let dir = tempfile::tempdir().unwrap();
-        e.cfg.accounts[0].global_identity_file = Some(identity_file(
-            dir.path(),
-            json!({"kr": {"expected_player_id": "someone-else"}}),
-        ));
-        let c = GameClient::for_test(e.cfg.clone());
-        assert!(matches!(
-            c.call(WHOAMI, json!({})).await,
-            Err(AppError::AccountUnavailable)
-        ));
-        assert_eq!(status(&c)["last_error_code"], "PLAYER_MISMATCH");
-        assert_eq!(status(&c)["disabled"], true);
-        assert_eq!(count(&e.f, WHOAMI), 0);
+    };
+    let (code, value) = get("/api/v1/players/by-profile-id/9007199254740993").await;
+    assert_eq!(code, 200);
+    assert_eq!(value["playerProfile"]["profileId"], "9007199254740993");
+    let (code, value) = get("/api/v1/events/12/rankings?ranks=1").await;
+    assert_eq!(code, 200);
+    assert_eq!(value["ranking"][0]["point"], 10);
+    let (code, value) = get("/api/v1/servers").await;
+    assert_eq!(code, 200);
+    // The descriptor's `areaID` keeps its public `areaId` key.
+    assert_eq!(
+        value,
+        json!({"servers": [{"name": "EN Region", "areaId": "3"}]})
+    );
+    let (_, value) = get("/api/v1/system").await;
+    let routes = value["supported_rpcs"].as_array().unwrap();
+    assert!(routes.contains(&json!(PROFILE)) && routes.contains(&json!(PLAYER_DATA)));
+    assert!(!routes.contains(&json!(WHOAMI)) && !routes.contains(&json!(PLAYER_LOGIN)));
+    let (_, value) = get("/api/v1/regions").await;
+    let en = value["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["region"] == "en")
+        .unwrap()
+        .clone();
+    assert_eq!(en["capability"], "global_proxy");
+    for (operation, expected) in [
+        ("version", "live_verified"),
+        ("servers", "live_verified"),
+        ("account_login", "live_verified"),
+        ("player_data", "live_verified"),
+        ("account_identity", "implemented_unverified"),
+        ("profile", "live_verified"),
+        ("event_ranking", "implemented_unverified"),
+        ("event_deck", "implemented_unverified"),
+        ("music_ranking", "live_verified"),
+        ("challenge_ranking", "implemented_unverified"),
+        ("announcements", "live_verified"),
+    ] {
+        assert_eq!(en["operations"][operation], expected, "{operation}");
     }
-
-    #[tokio::test]
-    async fn public_global_operations_use_the_verified_routes() {
-        let e = env(Region::En).await;
-        let c = GameClient::for_test(e.cfg.clone());
-        let app = api::router(c.clone(), "api".into(), "internal".into());
-        let get = |path: &'static str| {
-            let app = app.clone();
-            async move {
-                let response = app
-                    .oneshot(
-                        Request::get(path)
-                            .header("authorization", "Bearer api")
-                            .body(axum::body::Body::empty())
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                (response.status(), body(response).await)
-            }
-        };
-        let (code, value) = get("/api/v1/players/by-profile-id/9007199254740993").await;
-        assert_eq!(code, 200);
-        assert_eq!(value["playerProfile"]["profileId"], "9007199254740993");
-        let (code, value) = get("/api/v1/events/12/rankings?ranks=1").await;
-        assert_eq!(code, 200);
-        assert_eq!(value["ranking"][0]["point"], 10);
-        let (code, value) = get("/api/v1/servers").await;
-        assert_eq!(code, 200);
-        // The descriptor's `areaID` keeps its public `areaId` key.
-        assert_eq!(
-            value,
-            json!({"servers": [{"name": "EN Region", "areaId": "3"}]})
-        );
-        let (_, value) = get("/api/v1/system").await;
-        let routes = value["supported_rpcs"].as_array().unwrap();
-        assert!(routes.contains(&json!(PROFILE)) && routes.contains(&json!(PLAYER_DATA)));
-        assert!(!routes.contains(&json!(WHOAMI)) && !routes.contains(&json!(PLAYER_LOGIN)));
-        let (_, value) = get("/api/v1/regions").await;
-        let en = value["regions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["region"] == "en")
-            .unwrap()
-            .clone();
-        assert_eq!(en["capability"], "global_proxy");
-        for (operation, expected) in [
-            ("version", "live_verified"),
-            ("servers", "live_verified"),
-            ("account_login", "live_verified"),
-            ("player_data", "live_verified"),
-            ("account_identity", "implemented_unverified"),
-            ("profile", "live_verified"),
-            ("event_ranking", "implemented_unverified"),
-            ("event_deck", "implemented_unverified"),
-            ("music_ranking", "live_verified"),
-            ("challenge_ranking", "implemented_unverified"),
-            ("announcements", "live_verified"),
-        ] {
-            assert_eq!(en["operations"][operation], expected, "{operation}");
-        }
-        let cn = value["regions"].as_array().unwrap().last().unwrap().clone();
-        assert_eq!(cn["capability"], "reserved");
-        assert_eq!(cn["operations"]["profile"], "reserved");
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 1);
-        assert_eq!(count(&e.f, WHOAMI), 0);
-        // Profile and ranking requests carry the Global account headers.
-        let received = e.f.received.lock().unwrap();
-        let profile = received.iter().find(|r| r.0 == PROFILE).unwrap();
-        assert_eq!(profile.1["x-player-bid"], UID);
-        assert_eq!(profile.1["x-resource-version"], "1.0.0.104");
-    }
-
-    #[tokio::test]
-    async fn response_cache_scope_survives_credential_rotation() {
-        let mut e = env(Region::En).await;
-        e.cfg.response_cache = serde_json::from_value(json!({"backend": "memory", "ttl_ms": 60000,
-            "max_entries": 100, "max_bytes": 1000000, "max_entry_bytes": 100000}))
-        .unwrap();
-        let c = GameClient::for_test(e.cfg.clone());
-        let ranking = json!({"eventId": "12", "ranks": [1]});
-        c.call(EVENT_RANKING, ranking.clone()).await.unwrap();
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 2);
-        // The rotated credential does not change the account's cache scope.
-        c.call(EVENT_RANKING, ranking).await.unwrap();
-        assert_eq!(count(&e.f, EVENT_RANKING), 1);
-    }
-
-    #[tokio::test]
-    async fn secrets_never_reach_logs_status_or_errors() {
-        use tracing_subscriber::fmt::MakeWriter;
-        #[derive(Clone, Default)]
-        struct Buffer(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Buffer {
-            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(data);
-                Ok(data.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> MakeWriter<'a> for Buffer {
-            type Writer = Buffer;
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
-        let buffer = Buffer::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_env_filter("sirius_api_proxy=trace")
-            .with_writer(buffer.clone())
-            .finish();
-        // With a single registered dispatcher, tracing-core computes callsite interest from the
-        // registering thread's default only, so a parallel test could cache "never" for these
-        // callsites. A second live dispatcher makes interest consider every dispatcher.
-        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
-        let _default = tracing::subscriber::set_default(subscriber);
-        let e = env(Region::Hk).await;
-        let c = GameClient::for_test(e.cfg.clone());
-        let app = api::router(c.clone(), "api".into(), "internal".into());
-        let mut outputs = Vec::new();
-        let get = |path: &'static str, token: &'static str| {
-            let app = app.clone();
-            async move {
-                let response = app
-                    .oneshot(
-                        Request::get(path)
-                            .header("authorization", format!("Bearer {token}"))
-                            .body(axum::body::Body::empty())
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                body(response).await.to_string()
-            }
-        };
-        outputs.push(get("/internal/v1/account/player-data", "internal").await);
-        e.script
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        outputs.push(get("/internal/v1/account/player-data", "internal").await);
-        outputs.push(get("/internal/v1/accounts", "internal").await);
-        e.script
-            .login_errors
-            .lock()
-            .unwrap()
-            .push_back((7, "BAN_ACCOUNT"));
-        outputs.push(get("/api/v1/players/by-profile-id/5", "api").await);
-        outputs.push(get("/internal/v1/accounts", "internal").await);
-        outputs.push(get("/api/v1/system", "api").await);
-        outputs.push(
-            c.verify_global_account("hk-guest", false)
-                .await
-                .map_or_else(|e| e.to_string(), |v| v.to_string()),
-        );
-        let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("Global PlayerLogin succeeded"), "{logs}");
-        assert!(logs.contains("BAN_ACCOUNT"), "{logs}");
-        let joined = outputs.join("\n");
-        assert!(joined.contains("BAN_ACCOUNT"), "{joined}");
-        for secret in [
-            UID,
-            ACCESS_KEY,
-            ID_TOKEN,
-            REFRESHED_ID_TOKEN,
-            UDID,
-            UNITY_ID,
-            APP_KEY,
-            "SECRETCRED",
-            "PLAYERID",
-            "SECRET-upstream-message",
-        ] {
-            assert!(!logs.contains(secret), "log leaks {secret}");
-            assert!(!joined.contains(secret), "output leaks {secret}: {joined}");
-        }
-        // Player data itself is a private internal response; it carries no login secrets.
-        assert_eq!(count(&e.f, WHOAMI), 0);
-    }
-
-    #[test]
-    fn configuration_rejects_unsafe_global_account_setups() {
-        let dir = tempfile::tempdir().unwrap();
-        let identity = identity_file(dir.path(), json!({}));
-        let base = || {
-            let mut cfg = super::regional_config(Region::En);
-            cfg.cdn_credential_env = BTreeMap::new();
-            cfg.accounts.push(AccountConfig {
-                name: "en-guest".into(),
-                player_id_env: None,
-                credential_env: None,
-                credentials_file: None,
-                global_identity_file: Some(identity.clone()),
-            });
-            cfg.global_login = Some(LoginConfig::default());
-            cfg
-        };
-        assert!(base().validate().is_ok());
-        let mut cfg = base();
-        cfg.session_lock = false;
-        assert!(cfg.validate().is_err());
-        let mut cfg = base();
-        cfg.global_login = None;
-        assert!(cfg.validate().is_err());
-        for origin in [
-            "https://example.com",
-            "http://l11-sdk-login-intl.biligame.net",
-            "https://l11-sdk-login-intl.biligame.net/",
-        ] {
-            let mut cfg = base();
-            cfg.global_login.as_mut().unwrap().sdk_origin = origin.into();
-            assert!(cfg.validate().is_err(), "{origin}");
-        }
-        for mutate in [
-            |l: &mut LoginConfig| l.max_logins_per_day = 0,
-            |l: &mut LoginConfig| l.aegis_cooldown_seconds = 1,
-            |l: &mut LoginConfig| l.sdk_timeout_ms = 10,
-            |l: &mut LoginConfig| l.login_min_interval_seconds = 86_401,
-            |l: &mut LoginConfig| l.concurrent_device_limit = 0,
-        ] {
-            let mut cfg = base();
-            mutate(cfg.global_login.as_mut().unwrap());
-            assert!(cfg.validate().is_err());
-        }
-        // Static game credentials are JP only; identity files are Global only.
-        let mut cfg = base();
-        cfg.accounts[0].global_identity_file = None;
-        cfg.accounts[0].credentials_file = Some(identity.clone());
-        assert!(cfg.validate().is_err());
-        let mut cfg = base();
-        cfg.accounts[0].player_id_env = Some("X".into());
-        assert!(cfg.validate().is_err());
-        let mut cfg = base();
-        cfg.accounts.clear();
-        cfg.player_id_env = Some("A".into());
-        cfg.player_credential_env = Some("B".into());
-        assert!(cfg.validate().is_err());
-        let mut jp = config();
-        jp.accounts.push(base().accounts[0].clone());
-        assert!(jp.validate().is_err());
-        let mut jp = config();
-        jp.global_login = Some(LoginConfig::default());
-        assert!(jp.validate().is_err());
-        // YAML shape, including deny_unknown_fields.
-        assert!(yaml_serde::from_str::<LoginConfig>(
-            "sdk_origin: https://l12-sdk-login-intl.biligame.net\nmax_logins_per_day: 6\n"
-        )
-        .is_ok());
-        assert!(yaml_serde::from_str::<LoginConfig>("area_id: 3\n").is_err());
-        // Identity files: private, bounded, schema 1, no duplicate SDK identity in one region.
-        let pool_config = |files: Vec<PathBuf>| {
-            let mut cfg = base();
-            cfg.accounts = files
-                .into_iter()
-                .enumerate()
-                .map(|(i, path)| AccountConfig {
-                    name: format!("guest-{i}"),
-                    player_id_env: None,
-                    credential_env: None,
-                    credentials_file: None,
-                    global_identity_file: Some(path),
-                })
-                .collect();
-            cfg
-        };
-        assert!(crate::accounts::Pool::load(&pool_config(vec![identity.clone()]), 1).is_ok());
-        assert!(crate::accounts::Pool::load(
-            &pool_config(vec![identity.clone(), identity_file(dir.path(), json!({}))]),
-            1
-        )
-        .is_err());
-        let write = |value: Value| {
-            let path = dir
-                .path()
-                .join(format!("bad-{}.json", uuid::Uuid::new_v4().simple()));
-            write_private(&path, &value);
-            path
-        };
-        let good =
-            json!({"schema": 1, "sdk": {"uid": UID, "access_key": ACCESS_KEY}, "device": device()});
-        assert!(crate::accounts::Pool::load(&pool_config(vec![write(good.clone())]), 1).is_ok());
-        let mut bad = Vec::new();
-        for (pointer, value) in [
-            ("/schema", json!(2)),
-            ("/sdk/access_key", json!("")),
-            ("/sdk/uid", json!(null)),
-            ("/device/udid", json!("")),
-            ("/device/unity_device_id", json!(" ")),
-            ("/device/model", json!("line\nbreak")),
-            ("/players", json!({"jp": {"expected_player_id": "x"}})),
-            ("/extra", json!(1)),
-        ] {
-            let mut value_json = good.clone();
-            if let Some(key) = pointer.strip_prefix('/').filter(|k| !k.contains('/')) {
-                value_json[key] = value;
-            } else {
-                *value_json.pointer_mut(pointer).unwrap_or_else(|| {
-                    panic!("{pointer}");
-                }) = value;
-            }
-            bad.push(write(value_json));
-        }
-        for path in bad {
-            assert!(
-                matches!(
-                    crate::accounts::Pool::load(&pool_config(vec![path.clone()]), 1),
-                    Err(AppError::Config(_))
-                ),
-                "{}",
-                path.display()
-            );
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let open = write(good);
-            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
-            assert!(matches!(
-                crate::accounts::Pool::load(&pool_config(vec![open]), 1),
-                Err(AppError::Config(message)) if message.contains("private")
-            ));
-        }
-        // The SDK app key is required once an identity account exists.
-        let mut cfg = base();
-        cfg.global_login.as_mut().unwrap().sdk_app_key_env =
-            format!("SIRIUS_UNSET_{}", uuid::Uuid::new_v4().simple());
-        assert!(GameClient::new(cfg).is_err());
-    }
-
-    #[tokio::test]
-    async fn multi_region_jp_hk_en_kr_keep_accounts_and_sessions_isolated() {
-        use crate::deployment::DeploymentConfig;
-        let dir = tempfile::tempdir().unwrap();
-        // One SDK identity, one independent player per Global server.
-        let identity = identity_file(dir.path(), json!({}));
-        let sdk = sdk_mock().await;
-        let mut clients = Vec::new();
-        let mut fixtures = Vec::new();
-        for region in [Region::Hk, Region::En, Region::Kr] {
-            let script = Upstream::new(region.name());
-            let f = upstream(script).await;
-            let c = GameClient::for_test(global_config(region, &f, &sdk, &identity));
-            clients.push(c);
-            fixtures.push(f);
-        }
-        // JP keeps static credentials, Whoami before GetPlayerData and no Global headers.
-        let id = format!("SIRIUS_TEST_ID_{}", uuid::Uuid::new_v4().simple());
-        std::env::set_var(&id, "jp-player");
-        std::env::set_var(format!("{id}_KEY"), "jp-secret");
-        let mut jp_cfg = super::regional_config(Region::Jp);
-        jp_cfg.player_id_env = Some(id.clone());
-        jp_cfg.player_credential_env = Some(format!("{id}_KEY"));
-        let mut data = Reply::version();
-        data.bytes = framed(message("app.player.GetPlayerDataResponse", json!({})));
-        let jp_f = fixture(vec![Reply::version(), whoami_reply("jp-player"), data]).await;
-        let jp = super::client(&jp_f, jp_cfg.clone());
-        jp.call(PLAYER_DATA, json!({})).await.unwrap();
-        let jp_seen = paths(&jp_f);
-        assert_eq!(jp_seen, [V, WHOAMI, PLAYER_DATA]);
-        for (_, headers, _) in jp_f.received.lock().unwrap().iter().skip(1) {
-            assert_eq!(headers["x-player-id"], "jp-player");
-            assert_eq!(headers["x-platform"], "ios");
-            assert!(!headers.contains_key("x-player-bid"));
-            assert!(!headers.contains_key("x-resource-version"));
-        }
-        for (c, f) in clients.iter().zip(&fixtures) {
-            c.call(PLAYER_DATA, json!({})).await.unwrap();
-            assert_eq!(paths(f), [V, PLAYER_LOGIN, PLAYER_DATA]);
-        }
-        assert_eq!(sdk.count(global_sdk::CACHE_LOGIN), 3);
-        for (region, f) in ["hk", "en", "kr"].iter().zip(&fixtures) {
-            let received = f.received.lock().unwrap();
-            assert_eq!(received[2].1["x-player-id"], format!("PLAYERID-{region}"));
-            assert_eq!(
-                received[2].1["x-player-credential"],
-                format!("SECRETCRED-{region}-1")
-            );
-            assert_eq!(received[1].1["x-player-bid"], UID);
-        }
-        // A failure in one region does not touch the others.
-        clients[1].reload_accounts().await.unwrap();
-        assert_eq!(status(&clients[0])["session_state"], "active");
-        assert_eq!(status(&clients[1])["session_state"], "relogin_pending");
-        // The same shapes validate as one four-region deployment.
-        let key = app_key_env();
-        let path = identity.display().to_string().replace('\\', "/");
-        let yaml = format!(
-            r#"listen: 127.0.0.1:0
-regions:
-  jp:
-    region: jp
-    environment: release
-    endpoint: https://api.example
-    client_version: 1.0.3
-    api_token_env: {jp_api}
-    internal_token_env: {jp_internal}
-    player_id_env: {id}
-    player_credential_env: {id}_KEY
-    default_cdn_root: https://cdn.example
-    cdn_credential_env: {{"https://cdn.example": SIRIUS_UNUSED}}
-{globals}"#,
-            jp_api = jp_cfg.api_token_env,
-            jp_internal = jp_cfg.internal_token_env,
-            globals = [("hk", "https://l12-prod-hk-all-gs-sirius.gamerfusiontech.com"),
-                       ("en", "https://l14-prod-va-all-gs-sirius.bilibiligame.net"),
-                       ("kr", "https://l14-prod-kr-all-gs-sirius.bilibiligame.net")]
-                .iter()
-                .map(|(r, endpoint)| format!(
-                    "  {r}:\n    region: {r}\n    environment: release\n    endpoint: {endpoint}\n    client_version: 1.0.1\n    api_token_env: SIRIUS_{r}_API\n    internal_token_env: SIRIUS_{r}_INTERNAL\n    default_cdn_root: https://cdn.example/prod/{r}_fixture\n    cdn_credential_env: {{}}\n    accounts:\n      - name: {r}-guest\n        global_identity_file: \"{path}\"\n    global_login:\n      sdk_app_key_env: {key}\n      login_min_interval_seconds: 600\n"
-                ))
-                .collect::<String>()
-        );
-        let deployment = DeploymentConfig::parse(&yaml).unwrap();
-        let DeploymentConfig::Multi(multi) = &deployment else {
-            panic!("multi-region expected");
-        };
-        assert_eq!(multi.regions.len(), 4);
-        assert!(multi.regions["kr"].accounts[0]
-            .global_identity_file
-            .is_some());
-        // Global accounts require the session lock.
-        assert!(DeploymentConfig::parse(&yaml.replacen(
-            "    global_login:",
-            "    session_lock: false\n    global_login:",
-            1
-        ))
-        .is_err());
-        // An identity file on the JP profile is rejected.
-        let jp_static = format!("    player_id_env: {id}\n    player_credential_env: {id}_KEY\n");
-        assert!(yaml.contains(&jp_static));
-        assert!(DeploymentConfig::parse(&yaml.replacen(
-            &jp_static,
-            &format!(
-                "    accounts:\n      - name: jp-guest\n        global_identity_file: \"{path}\"\n"
-            ),
-            1
-        ))
-        .is_err());
-    }
-
-    #[tokio::test]
-    async fn global_mismatch_keeps_session_and_account_and_logins_never_carry_versions() {
-        let e = env(Region::Hk).await;
-        let c = GameClient::for_test(e.cfg.clone());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        let push = |status: u16, code: &'static str| {
-            e.script
-                .call_errors
-                .lock()
-                .unwrap()
-                .push_back((status, code))
-        };
-        push(16, "MASTER_VERSION_MISMATCH");
-        assert!(matches!(
-            c.call(PLAYER_DATA, json!({})).await,
-            Err(AppError::Grpc(16))
-        ));
-        // The next call refreshes Version first, without the rejected header; the game still
-        // announces the same version, so refreshes back off instead of repeating per call.
-        push(16, "MASTER_VERSION_MISMATCH");
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        let s = status(&c);
-        assert_eq!(s["disabled"], false);
-        assert_eq!(s["session_state"], "active");
-        assert_eq!(s["last_error_code"], "MASTER_VERSION_MISMATCH");
-        assert_eq!(s["consecutive_failures"], 0);
-        assert_eq!(count(&e.f, V), 2);
-        assert!(c.version_state_for_test().await.2);
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(count(&e.f, V), 2);
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 1);
-        assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        // A relogin after the retry window, once the version is due for a refresh again.
-        c.age_version_for_test(Duration::from_secs(601)).await;
-        push(16, "TOKEN_ILLEGAL");
-        assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 2);
-        let received = e.f.received.lock().unwrap();
-        let versions = received
-            .iter()
-            .filter(|r| r.0 == V)
-            .map(|r| r.1.contains_key("x-master-version"))
-            .collect::<Vec<_>>();
-        // The second mismatch left the version suspect until a Version call succeeds.
-        assert_eq!(versions, [false, false, false]);
-        for login in received.iter().filter(|r| r.0 == PLAYER_LOGIN) {
-            assert!(!login.1.contains_key("x-master-version"));
-            assert!(!login.1.contains_key("x-resource-version"));
-        }
-        assert_eq!(count_in(&received, WHOAMI), 0);
-    }
-    fn count_in(received: &[(String, HeaderMap, Vec<u8>)], path: &str) -> usize {
-        received.iter().filter(|r| r.0 == path).count()
-    }
-
-    #[tokio::test]
-    async fn global_login_client_update_required_does_not_disable() {
-        let e = env(Region::En).await;
-        e.script.login_errors.lock().unwrap().extend([
-            (16, "CLIENT_UPDATE_REQUIRED"),
-            (16, "CLIENT_UPDATE_REQUIRED"),
-        ]);
-        let c = GameClient::for_test(e.cfg.clone());
-        for _ in 0..2 {
-            assert!(matches!(
-                c.call(PLAYER_DATA, json!({})).await,
-                Err(AppError::AccountUnavailable)
-            ));
-        }
-        let s = status(&c);
-        assert_eq!(s["disabled"], false);
-        assert_eq!(s["last_error_code"], "CLIENT_UPDATE_REQUIRED");
-        c.call(PLAYER_DATA, json!({})).await.unwrap();
-        // The SDK identity was never marked stale: one cache.login for three PlayerLogins.
-        assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        assert_eq!(count(&e.f, PLAYER_LOGIN), 3);
-        assert_eq!(count(&e.f, V), 1);
-        assert_eq!(status(&c)["session_state"], "active");
-    }
-
-    /// A JWT-shaped `id_token` expiring `seconds` from now (payload `{"exp": ..}`).
-    fn jwt(seconds: i64) -> String {
-        use base64::Engine;
-        let payload = json!({"exp": chrono::Utc::now().timestamp() + seconds, "sub": "fixture"});
-        format!(
-            "eyJhbGciOiJSUzI1NiJ9.{}.SECRETSIGNATURE",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string())
-        )
-    }
-    /// `idToken` of each PlayerLogin a fixture received, in order.
-    fn login_id_tokens(f: &Fixture) -> Vec<String> {
-        f.received
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|r| r.0 == PLAYER_LOGIN)
-            .map(|r| {
-                let request = DynamicMessage::decode(
-                    global_pool()
-                        .get_message_by_name("app.playerlogin.PlayerLoginRequest")
-                        .unwrap(),
-                    &r.2[5..],
-                )
-                .unwrap();
-                serde_json::to_value(request).unwrap()["idToken"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect()
-    }
-    /// Regions of one deployment: one SDK mock and identity, a game mock per region.
-    struct Shared {
-        dir: tempfile::TempDir,
-        sdk: SdkMock,
-        identity: PathBuf,
-        regions: Vec<(Arc<Upstream>, Fixture, Config)>,
-    }
-    async fn shared(state: bool) -> Shared {
-        let dir = tempfile::tempdir().unwrap();
-        let sdk = sdk_mock().await;
-        let identity = identity_file(dir.path(), json!({}));
-        let mut regions = Vec::new();
-        for region in [Region::Hk, Region::En] {
-            let script = Upstream::new(region.name());
-            let f = upstream(script.clone()).await;
-            let mut cfg = global_config(region, &f, &sdk, &identity);
-            if state {
-                cfg.global_login.as_mut().unwrap().state_directory =
-                    Some(dir.path().join("sdk-state"));
-            }
-            regions.push((script, f, cfg));
-        }
-        Shared {
-            dir,
-            sdk,
-            identity,
-            regions,
-        }
-    }
-    impl Shared {
-        /// A (re)started deployment: fresh clients sharing fresh sessions.
-        fn start(&self) -> Vec<Arc<GameClient>> {
-            let directory = self.regions[0]
-                .2
-                .global_login
-                .as_ref()
-                .unwrap()
-                .state_directory
-                .clone();
-            let sessions = crate::sdk_session::SdkSessions::open(directory.as_deref()).unwrap();
-            self.regions
-                .iter()
-                .map(|(_, _, cfg)| {
-                    GameClient::for_test_with_sdk_sessions(cfg.clone(), sessions.clone())
-                })
-                .collect()
-        }
-        fn state_files(&self) -> Vec<PathBuf> {
-            std::fs::read_dir(self.dir.path().join("sdk-state"))
-                .map(|d| {
-                    d.map(|e| e.unwrap().path())
-                        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
-    }
-
-    #[tokio::test]
-    async fn regions_share_one_cache_login_per_identity() {
-        let d = shared(false).await;
-        let clients = d.start();
-        let (hk, en) = (&clients[0], &clients[1]);
-        assert_eq!(status(hk)["sdk_session"], "none");
-        // Concurrent first logins of both regions: one cache.login, one PlayerLogin each.
-        let (a, b) = tokio::join!(
-            hk.call(PLAYER_DATA, json!({})),
-            en.call(PLAYER_DATA, json!({}))
-        );
-        a.unwrap();
-        b.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        for (_, f, _) in &d.regions {
-            assert_eq!(count(f, PLAYER_LOGIN), 1);
-            assert_eq!(login_id_tokens(f), [REFRESHED_ID_TOKEN]);
-        }
-        assert_eq!(status(hk)["sdk_session"], "valid");
-        assert_eq!(status(en)["sdk_session"], "valid");
-        // TOKEN_* in one region makes the shared identity stale: the next login of any region
-        // revalidates once, and the other region's session is untouched.
-        d.regions[0]
-            .0
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        assert!(hk.call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(status(en)["sdk_session"], "stale");
-        hk.call(PLAYER_DATA, json!({})).await.unwrap();
-        en.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        assert_eq!(count(&d.regions[0].1, PLAYER_LOGIN), 2);
-        assert_eq!(count(&d.regions[1].1, PLAYER_LOGIN), 1);
-        assert_eq!(status(en)["sdk_session"], "valid");
-        // Clients built on their own (no shared registry) keep separate sessions.
-        let alone = GameClient::for_test(d.regions[1].2.clone());
-        alone.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 3);
-        assert!(d.state_files().is_empty());
-    }
-
-    #[tokio::test]
-    async fn expiring_id_token_is_revalidated_instead_of_shared() {
-        let d = shared(false).await;
-        d.sdk.tokens.lock().unwrap().extend([jwt(120), jwt(7200)]);
-        let clients = d.start();
-        clients[0].call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(status(&clients[1])["sdk_session"], "expired");
-        // Within the expiry margin: the second region revalidates instead of sending it.
-        clients[1].call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        assert_eq!(status(&clients[0])["sdk_session"], "valid");
-    }
-
-    #[tokio::test]
-    async fn persisted_sdk_session_skips_cache_login_after_restart() {
-        let d = shared(true).await;
-        let token = jwt(7200);
-        d.sdk.tokens.lock().unwrap().push_back(token.clone());
-        let first = d.start();
-        first[0].call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        let files = d.state_files();
-        assert_eq!(files.len(), 1);
-        let text = std::fs::read_to_string(&files[0]).unwrap();
-        assert!(!text.contains(ACCESS_KEY));
-        assert!(!text.contains(UDID));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&files[0]).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        drop(first);
-        // Restart: both regions log in with the persisted id_token and no SDK request.
-        let second = d.start();
-        assert_eq!(status(&second[1])["sdk_session"], "valid");
-        second[0].call(PLAYER_DATA, json!({})).await.unwrap();
-        second[1].call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        assert_eq!(
-            login_id_tokens(&d.regions[0].1),
-            [token.clone(), token.clone()]
-        );
-        assert_eq!(
-            login_id_tokens(&d.regions[1].1),
-            std::slice::from_ref(&token)
-        );
-        let verified = d.start()[1]
-            .verify_global_account("en-guest", false)
-            .await
-            .unwrap();
-        assert_eq!(verified["sdk_cache_login"], "reused");
-        // TOKEN_* drops the persisted id_token: the next start revalidates.
-        d.regions[1]
-            .0
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_EXPIRED"));
-        assert!(second[1].call(PLAYER_DATA, json!({})).await.is_err());
-        drop(second);
-        let third = d.start();
-        assert_eq!(status(&third[0])["sdk_session"], "none");
-        third[0].call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        // A state file of a replaced identity (another access key) is ignored.
-        drop(third);
-        let mut identity: Value =
-            serde_json::from_slice(&std::fs::read(&d.identity).unwrap()).unwrap();
-        identity["sdk"]["access_key"] = json!("SECRETACCESSKEY-replaced");
-        write_private(&d.identity, &identity);
-        assert_eq!(status(&d.start()[0])["sdk_session"], "none");
-    }
-
-    #[tokio::test]
-    async fn sdk_refusal_stops_every_region_and_survives_restart() {
-        let d = shared(true).await;
-        d.sdk.codes.lock().unwrap().push_back(900200);
-        let first = d.start();
-        assert!(matches!(
-            first[0].call(PLAYER_DATA, json!({})).await,
-            Err(AppError::AccountUnavailable)
-        ));
-        // The other region is disabled by the shared refusal without an SDK request.
-        assert!(first[1].call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        for client in &first {
-            let s = status(client);
-            assert_eq!(s["disabled"], true);
-            assert_eq!(s["last_error_code"], "SDK_REFUSED");
-            assert_eq!(s["last_sdk_code"], 900200);
-            assert_eq!(s["sdk_session"], "refused");
-        }
-        for (_, f, _) in &d.regions {
-            assert_eq!(count(f, PLAYER_LOGIN), 0);
-        }
-        drop(first);
-        // A restart honours the persisted refusal: still nothing is sent.
-        let second = d.start();
-        assert!(second[1].call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        assert_eq!(status(&second[1])["last_sdk_code"], 900200);
-        drop(second);
-        // After sdk_refusal_retry_seconds one cache.login may try again.
-        let file = d.state_files().pop().unwrap();
-        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        state["refusal"]["at"] = json!(chrono::Utc::now() - chrono::Duration::days(2));
-        write_private(&file, &state);
-        let third = d.start();
-        third[1].call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        assert_eq!(status(&third[0])["sdk_session"], "valid");
-    }
-
-    #[tokio::test]
-    async fn regions_waiting_on_a_failed_cache_login_do_not_repeat_it() {
-        let d = shared(false).await;
-        d.sdk.codes.lock().unwrap().push_back(SDK_HTTP_ERROR);
-        let clients = d.start();
-        let (a, b) = tokio::join!(
-            clients[0].call(PLAYER_DATA, json!({})),
-            clients[1].call(PLAYER_DATA, json!({}))
-        );
-        assert!(a.is_err() && b.is_err());
-        // One SDK request for both regions; neither account is disabled.
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        for client in &clients {
-            assert_eq!(status(client)["disabled"], false);
-        }
-        // The next request tries once more.
-        clients[1].call(PLAYER_DATA, json!({})).await.unwrap();
-        clients[0].call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-    }
-
-    #[tokio::test]
-    async fn token_signal_of_an_older_generation_keeps_the_newer_sdk_session() {
-        let d = shared(false).await;
-        let clients = d.start();
-        let (hk, en) = (&clients[0], &clients[1]);
-        hk.call(PLAYER_DATA, json!({})).await.unwrap();
-        en.call(PLAYER_DATA, json!({})).await.unwrap();
-        // hk's TOKEN_* revalidates (generation 2); en's session still uses generation 1.
-        d.regions[0]
-            .0
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        assert!(hk.call(PLAYER_DATA, json!({})).await.is_err());
-        hk.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        // A late TOKEN_* on en's older session does not invalidate hk's newer id_token.
-        d.regions[1]
-            .0
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_EXPIRED"));
-        assert!(en.call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(status(en)["sdk_session"], "valid");
-        en.call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        assert_eq!(count(&d.regions[1].1, PLAYER_LOGIN), 2);
-    }
-
-    #[tokio::test]
-    async fn processes_sharing_a_state_directory_keep_each_others_refusal() {
-        let d = shared(true).await;
-        d.sdk.tokens.lock().unwrap().push_back(jwt(7200));
-        // The service has a valid session; a separate process (verify) then gets refused.
-        let service = d.start();
-        service[0].call(PLAYER_DATA, json!({})).await.unwrap();
-        let other = d.start();
-        d.regions[1]
-            .0
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        assert!(other[1].call(PLAYER_DATA, json!({})).await.is_err());
-        d.sdk.codes.lock().unwrap().push_back(900200);
-        assert!(other[1].call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        // The service's next write keeps the newer refusal instead of overwriting it, and its
-        // next login adopts it without an SDK request.
-        d.regions[0]
-            .0
-            .call_errors
-            .lock()
-            .unwrap()
-            .push_back((16, "TOKEN_ILLEGAL"));
-        assert!(service[0].call(PLAYER_DATA, json!({})).await.is_err());
-        assert!(service[0].call(PLAYER_DATA, json!({})).await.is_err());
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        assert_eq!(status(&service[0])["last_sdk_code"], 900200);
-        let file = d.state_files().pop().unwrap();
-        let state: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        assert_eq!(state["refusal"]["code"], 900200);
-        assert_eq!(state["id_token"], "");
-    }
-
-    #[test]
-    fn sdk_state_settings_are_bounded() {
-        let mut login = LoginConfig::default();
-        assert!(login.state_directory.is_none());
-        assert_eq!(login.sdk_refusal_retry_seconds, 86_400);
-        login.validate().unwrap();
-        for retry in [3_599, 30 * 86_400 + 1] {
-            login.sdk_refusal_retry_seconds = retry;
-            assert!(login.validate().is_err());
-        }
-        login.sdk_refusal_retry_seconds = 3_600;
-        login.state_directory = Some(PathBuf::new());
-        assert!(login.validate().is_err());
-        login.state_directory = Some("/var/lib/sirius/sdk".into());
-        login.validate().unwrap();
-        let parsed: LoginConfig = yaml_serde::from_str(
-            "state_directory: /data/sdk-sessions\nsdk_refusal_retry_seconds: 172800\n",
-        )
-        .unwrap();
-        assert_eq!(
-            parsed.state_directory.as_deref(),
-            Some(Path::new("/data/sdk-sessions"))
-        );
-        assert_eq!(parsed.sdk_refusal_retry_seconds, 172_800);
-        // Keepalive: 20 days by default, 1..28 days (the access_key lapses after 30).
-        assert_eq!(login.sdk_keepalive_seconds, 20 * 86_400);
-        for keepalive in [86_399, 28 * 86_400 + 1] {
-            login.sdk_keepalive_seconds = keepalive;
-            assert!(login.validate().is_err());
-        }
-        login.sdk_keepalive_seconds = 86_400;
-        login.validate().unwrap();
-        let parsed: LoginConfig = yaml_serde::from_str("sdk_keepalive_seconds: 604800\n").unwrap();
-        assert_eq!(parsed.sdk_keepalive_seconds, 604_800);
-    }
-
-    /// Rewrites the deployment's persisted SDK session as last revalidated `days` ago, and
-    /// optionally refused just now.
-    fn age_state(d: &Shared, days: i64, refused: bool) {
-        let files = d.state_files();
-        assert_eq!(files.len(), 1);
-        let mut state: Value = serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
-        state["validated_at"] = json!(chrono::Utc::now() - chrono::Duration::days(days));
-        if refused {
-            state["refusal"] = json!({"code": 900200, "at": chrono::Utc::now()});
-        }
-        write_private(&files[0], &state);
-    }
-
-    #[tokio::test]
-    async fn sdk_keepalive_revalidates_an_old_identity_once_across_regions() {
-        let d = shared(true).await;
-        // Never revalidated by this deployment: nothing is sent.
-        let fresh = d.start();
-        assert_eq!(fresh[0].sdk_keepalive().await, 0);
-        assert!(crate::sdk_keepalive::Worker::for_client(fresh[0].clone()).is_some());
-        fresh[0].call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        assert!(status(&fresh[0])["sdk_validated_at"].is_string());
-        // Recently revalidated: not due.
-        assert_eq!(fresh[1].sdk_keepalive().await, 0);
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 1);
-        drop(fresh);
-        // 21 days later (restart in between): both regions check concurrently, one
-        // cache.login, no PlayerLogin, and the identity is fresh again.
-        age_state(&d, 21, false);
-        let clients = d.start();
-        // The persisted id_token cannot be reused (it carries no exp), yet the time of the last
-        // cache.login survives the restart and drives the keepalive.
-        assert_eq!(status(&clients[0])["sdk_session"], "none");
-        assert!(status(&clients[0])["sdk_validated_at"].is_string());
-        let logins: Vec<usize> = d
-            .regions
-            .iter()
-            .map(|(_, f, _)| count(f, PLAYER_LOGIN))
-            .collect();
-        let (a, b) = tokio::join!(clients[0].sdk_keepalive(), clients[1].sdk_keepalive());
-        assert_eq!(a + b, 1);
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-        let after: Vec<usize> = d
-            .regions
-            .iter()
-            .map(|(_, f, _)| count(f, PLAYER_LOGIN))
-            .collect();
-        assert_eq!(after, logins);
-        let validated: chrono::DateTime<chrono::Utc> =
-            serde_json::from_value(status(&clients[1])["sdk_validated_at"].clone()).unwrap();
-        assert!(chrono::Utc::now() - validated < chrono::Duration::minutes(1));
-        assert_eq!(clients[0].sdk_keepalive().await, 0);
-        // The revalidated session serves the next login without another cache.login.
-        clients[1].call(PLAYER_DATA, json!({})).await.unwrap();
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 2);
-    }
-
-    #[tokio::test]
-    async fn sdk_keepalive_never_revalidates_a_refused_identity() {
-        let d = shared(true).await;
-        d.start()[0].call(PLAYER_DATA, json!({})).await.unwrap();
-        age_state(&d, 25, true);
-        let clients = d.start();
-        assert_eq!(status(&clients[0])["sdk_session"], "refused");
-        assert_eq!(clients[0].sdk_keepalive().await, 0);
-        assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 1);
-    }
+    let cn = value["regions"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(cn["capability"], "reserved");
+    assert_eq!(cn["operations"]["profile"], "reserved");
+    assert_eq!(count(&e.f, PLAYER_LOGIN), 1);
+    assert_eq!(count(&e.f, WHOAMI), 0);
+    // Profile and ranking requests carry the Global account headers.
+    let received = e.f.received.lock().unwrap();
+    let profile = received.iter().find(|r| r.0 == PROFILE).unwrap();
+    assert_eq!(profile.1["x-player-bid"], UID);
+    assert_eq!(profile.1["x-resource-version"], "1.0.0.104");
 }
 
 #[tokio::test]
@@ -22556,55 +19436,6 @@ async fn catalog_hash_fetch_honors_the_overall_update_deadline() {
     assert!(matches!(result, Err(AppError::SnapshotUnavailable)));
     assert!(started.elapsed() < Duration::from_secs(5));
     server.abort();
-}
-
-fn master_version_reply(version: &str) -> Reply {
-    let mut reply = Reply::version();
-    reply.bytes = framed(message(
-        "app.masterdata.VersionResponse",
-        json!({ "version": version }),
-    ));
-    reply
-}
-/// A failed answer carrying an application code and a `grpc-message` that must never escape.
-fn signal_reply(grpc_status: &str, code: &str) -> Reply {
-    let mut reply = grpc_reply(grpc_status);
-    reply.bytes.clear();
-    reply
-        .trailers
-        .insert("grpc-message", "SECRET-version-message".parse().unwrap());
-    reply
-        .trailers
-        .insert("x-sirius-error-code", code.parse().unwrap());
-    reply
-}
-fn single_account_config() -> Config {
-    let mut cfg = pool_config();
-    cfg.accounts.truncate(1);
-    cfg
-}
-/// (route, x-master-version) of every request the fixture received.
-fn sent_versions(f: &Fixture) -> Vec<(String, Option<String>)> {
-    f.received
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(route, headers, _)| {
-            (
-                route.clone(),
-                headers
-                    .get("x-master-version")
-                    .map(|v| v.to_str().unwrap().to_owned()),
-            )
-        })
-        .collect()
-}
-fn sent(route: &str, version: Option<&str>) -> (String, Option<String>) {
-    (route.to_owned(), version.map(str::to_owned))
-}
-async fn profile_call(c: &Arc<GameClient>) -> Result<Value, AppError> {
-    c.call(crate::client::PROFILE, json!({"playerProfileId":"1"}))
-        .await
 }
 
 #[test]
@@ -23055,64 +19886,6 @@ async fn peer_executor_mismatch_keeps_the_game_failure_wire_format() {
         c.account_status().unwrap()["accounts"][0]["disabled"],
         false
     );
-}
-
-/// Import `count` more committed installations, each with a distinct Master version.
-fn retention_imports(
-    input: &std::path::Path,
-    output: &std::path::Path,
-    count: usize,
-) -> Vec<crate::master::ImportReceipt> {
-    let (mut manifest, decoder, _) = master_fixture();
-    (0..count)
-        .map(|_| {
-            manifest.version = format!("retention-{}", uuid::Uuid::new_v4().simple());
-            std::fs::write(
-                input.join("MasterManifest.json"),
-                serde_json::to_vec(&manifest).unwrap(),
-            )
-            .unwrap();
-            crate::master::import_directory(input, output, &decoder).unwrap()
-        })
-        .collect()
-}
-/// A chain of `total` committed installations, oldest first.
-fn retention_chain(
-    total: usize,
-) -> (
-    tempfile::TempDir,
-    std::path::PathBuf,
-    std::path::PathBuf,
-    Vec<String>,
-) {
-    let (root, input, output, first) = registry_fixture();
-    let mut chain = vec![first.snapshot];
-    chain.extend(
-        retention_imports(&input, &output, total - 1)
-            .into_iter()
-            .map(|r| r.snapshot),
-    );
-    (root, input, output, chain)
-}
-fn master_snapshot_directories(root: &std::path::Path) -> Vec<String> {
-    let mut names = std::fs::read_dir(root)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("master-"))
-        .collect::<Vec<_>>();
-    names.sort();
-    names
-}
-fn retention_prune(root: &std::path::Path, keep: usize) -> usize {
-    let writer = crate::master::WriterLock::acquire(root).unwrap();
-    crate::master_registry::prune(&writer, root, keep).unwrap()
-}
-fn history_snapshots(history: &crate::master_registry::History) -> Vec<&str> {
-    history
-        .entries
-        .iter()
-        .map(|entry| entry.snapshot.as_str())
-        .collect()
 }
 
 #[test]
@@ -23848,6 +20621,7 @@ async fn master_sync_prunes_owner_and_consumer_independently() {
     assert_eq!(master_snapshot_directories(&pruning_dir).len(), 2);
     server.abort();
 }
+
 fn dockerfile_stage<'a>(dockerfile: &'a str, header: &str) -> &'a str {
     let start = dockerfile
         .find(&format!("{header}\n"))
@@ -23855,6 +20629,7 @@ fn dockerfile_stage<'a>(dockerfile: &'a str, header: &str) -> &'a str {
     let body = &dockerfile[start + header.len()..];
     body.find("\nFROM ").map_or(body, |end| &body[..end])
 }
+
 #[test]
 fn dockerfile_caches_dependencies_before_sources() {
     let dockerfile = &lf(include_str!("../Dockerfile"));
@@ -23929,9 +20704,6 @@ fn health_uptime_counts_from_first_mark_and_never_decreases() {
     assert!(second >= first);
 }
 
-fn compression_on() -> Option<crate::http_compression::Config> {
-    Some(crate::http_compression::Config { enabled: true })
-}
 /// A JSON string document of exactly `len` bytes.
 fn compression_json(len: usize) -> Vec<u8> {
     let mut bytes = vec![b'"'];
@@ -23939,6 +20711,7 @@ fn compression_json(len: usize) -> Vec<u8> {
     bytes.push(b'"');
     bytes
 }
+
 fn canned(
     status: u16,
     headers: &[(&'static str, &'static str)],
@@ -23957,6 +20730,7 @@ fn canned(
         }
     })
 }
+
 const COMPRESSION_PATHS: [&str; 8] = [
     "/json",
     "/small",
@@ -23967,6 +20741,7 @@ const COMPRESSION_PATHS: [&str; 8] = [
     "/encoded",
     "/not-modified",
 ];
+
 fn compression_test_router() -> axum::Router {
     const JSON: (&str, &str) = ("content-type", "application/json");
     axum::Router::new()
@@ -24010,78 +20785,6 @@ fn compression_test_router() -> axum::Router {
             "/not-modified",
             canned(304, &[JSON, ("etag", "\"fixture-etag\"")], Vec::new()),
         )
-}
-/// Sends `method path` with `headers`; answers (status, headers, raw body bytes).
-async fn negotiated(
-    app: &axum::Router,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-) -> (u16, axum::http::HeaderMap, Vec<u8>) {
-    let mut request = Request::builder().method(method).uri(path);
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    let response = app
-        .clone()
-        .oneshot(request.body(axum::body::Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status().as_u16();
-    let headers = response.headers().clone();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (status, headers, bytes.to_vec())
-}
-/// The representation bytes: decodes gzip/zstd, identity otherwise.
-fn decoded(headers: &axum::http::HeaderMap, bytes: &[u8]) -> Vec<u8> {
-    use std::io::Read;
-    match headers.get("content-encoding").map(|v| v.to_str().unwrap()) {
-        None => bytes.to_vec(),
-        Some("gzip") => {
-            let mut out = Vec::new();
-            flate2::read::GzDecoder::new(bytes)
-                .read_to_end(&mut out)
-                .unwrap();
-            out
-        }
-        Some("zstd") => zstd::decode_all(bytes).unwrap(),
-        Some(other) => panic!("unexpected content-encoding {other}"),
-    }
-}
-fn varies_on_encoding(headers: &axum::http::HeaderMap) -> bool {
-    let vary = headers.get_all("vary").iter().collect::<Vec<_>>();
-    assert!(vary.len() <= 1, "duplicate Vary: {vary:?}");
-    vary.first()
-        .is_some_and(|v| v.to_str().unwrap().eq_ignore_ascii_case("accept-encoding"))
-}
-/// A registry fixture whose single table is replaced by a >= 64 KiB JSON array with a matching
-/// tables.json index, so the served bytes cross the compression threshold.
-fn large_registry_fixture() -> (
-    tempfile::TempDir,
-    std::path::PathBuf,
-    crate::master::ImportReceipt,
-    Vec<u8>,
-) {
-    let (root, _input, output, receipt) = registry_fixture();
-    let rows = (0..2000)
-        .map(|i| json!({"id": i, "name": format!("fixture-row-{i}"), "value": i * 7}))
-        .collect::<Vec<_>>();
-    let table = serde_json::to_vec(&rows).unwrap();
-    assert!(table.len() >= 64 * 1024);
-    let snapshot = output.join(&receipt.snapshot);
-    std::fs::write(snapshot.join("MasterFixture.json"), &table).unwrap();
-    let mut index: crate::master_registry::Inventory =
-        serde_json::from_slice(&std::fs::read(snapshot.join("tables.json")).unwrap()).unwrap();
-    index.files = vec![crate::master_registry::file(
-        "MasterFixture.json".into(),
-        &table,
-    )];
-    std::fs::write(
-        snapshot.join("tables.json"),
-        serde_json::to_vec(&index).unwrap(),
-    )
-    .unwrap();
-    (root, output, receipt, table)
 }
 
 #[tokio::test]
