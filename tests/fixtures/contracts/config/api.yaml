@@ -1,0 +1,306 @@
+# Every key of the API configuration. The first document is a deployment of several regions, the
+# second one a single region, because some keys exclude each other. Every value that has a default
+# differs from it where the validation allows that; `defaults.json` holds the defaults.
+listen: 127.0.0.1:19999
+tls:
+  certificate_file: tests/fixtures/listener-cert.pem
+  private_key_file: tests/fixtures/listener-key.pem
+  handshake_timeout_ms: 9000
+logging:
+  level: debug
+  format: json
+  output:
+    type: file
+    path: logs/application.log
+    rotation: hourly
+    max_files: 3
+  queue_capacity: 1024
+access_log:
+  format: text
+  output:
+    type: file
+    path: logs/access.log
+    rotation: never
+    max_files: 14
+  queue_capacity: 2048
+  trusted_proxies: [192.0.2.0/24]
+  proxy_header: x-real-ip
+http_compression:
+  enabled: true
+regions:
+  jp:
+    region: jp
+    platform: Android
+    environment: contract
+    endpoint: https://game-jp.example.invalid
+    client_version: 1.0.5
+    protocol_directory: protocol/contract
+    session_lock: false
+    api_token_env: CONTRACT_JP_API_TOKEN
+    internal_token_env: CONTRACT_JP_INTERNAL_TOKEN
+    peer_token_env: CONTRACT_JP_PEER_TOKEN
+    client_auth:
+      signing_key_env: CONTRACT_CLIENT_SIGNING_KEY
+      cache_seconds: 45
+      cache_entries: 500
+      database:
+        host: users.example.invalid
+        port: 15432
+        database: contract_users
+        username: contract_reader
+        password_env: CONTRACT_CLIENT_DATABASE_PASSWORD
+        root_certificate: tests/fixtures/listener-cert.pem
+        plaintext_loopback: false
+        timeout_seconds: 7
+        max_connections: 6
+    accounts:
+      - name: references
+        player_id_env: CONTRACT_ACCOUNT_PLAYER_ID
+        credential_env: CONTRACT_ACCOUNT_CREDENTIAL
+      - name: file
+        credentials_file: secrets/account.json
+    account_pool:
+      failure_threshold: 4
+      cooldown_seconds: 90
+    upstream:
+      connect_timeout_ms: 4000
+      proxy_url_env: CONTRACT_GAME_PROXY
+      proxy_authorization_env: CONTRACT_GAME_PROXY_AUTHORIZATION
+      timeout_ms: 30000
+      max_response_bytes: 4194304
+      max_inflight: 32
+      anonymous_attempts: 3
+      retry_delay_ms: 500
+      anonymous_max_inflight: 8
+      coalesce_public_reads: true
+      http2_keepalive_interval_ms: 12000
+      http2_keepalive_timeout_ms: 6000
+      version_max_age_seconds: 900
+    response_cache:
+      backend: memory
+      ttl_ms: 5000
+      stale_while_revalidate_ms: 20000
+      route_ttl_ms:
+        announcements: 60000
+        announcement: 50000
+        event_rankings: 4000
+        song_rankings: 3000
+        challenge_rankings: 0
+      max_entries: 200
+      max_bytes: 1048576
+      max_entry_bytes: 65536
+    node_routing:
+      local_priority: 5
+      targets:
+        - name: other
+          origin: http://127.0.0.1:29999
+          token_env: CONTRACT_OTHER_PEER_TOKEN
+          priority: 20
+          regional_paths: true
+          allow_http: true
+      timeout_ms: 15000
+      max_inflight: 16
+      failure_threshold: 5
+      cooldown_ms: 45000
+      transport:
+        connect_timeout_ms: 2000
+        request_timeout_ms: 9000
+        max_response_bytes: 2097152
+    master_directory: data/jp/master
+    master_retention:
+      keep_snapshots: 12
+    master_update:
+      network:
+        connect_timeout_ms: 5000
+        request_timeout_ms: 45000
+        update_timeout_seconds: 500
+        attempts: 4
+        retry_delay_ms: 300
+        max_retry_delay_ms: 6000
+        proxy_url_env: CONTRACT_CDN_PROXY
+        proxy_authorization_env: CONTRACT_CDN_PROXY_AUTHORIZATION
+      cdn_authorization: basic
+      username_env: CONTRACT_JP_CDN_USERNAME
+      key_hex_env: CONTRACT_MASTER_KEY_HEX
+      iv_hex_env: CONTRACT_MASTER_IV_HEX
+      interval_seconds: 420
+    master_git:
+      state_directory: data/jp/master-git
+      interval_seconds: 45
+      timeout_seconds: 240
+      layout: indented_root
+      branch: contract
+      commit:
+        author:
+          name: Contract Author
+          email: author@example.invalid
+        committer:
+          name: Contract Committer
+          email: committer@example.invalid
+        signing:
+          format: openpgp
+          key: 0123456789ABCDEF0123456789ABCDEF01234567
+          program: /usr/bin/gpg
+      remote:
+        url: https://git.example.invalid/contract/master.git
+        authorization_env: CONTRACT_GIT_AUTHORIZATION
+        proxy_url_env: CONTRACT_GIT_PROXY
+        allow_http: true
+        allow_file: true
+    master_database:
+      connection:
+        host: 127.0.0.1
+        port: 25432
+        database: contract_master
+        username: contract_writer
+        password_env: CONTRACT_MASTER_DATABASE_PASSWORD
+        plaintext_loopback: true
+        timeout_seconds: 90
+        read_timeout_seconds: 15
+        keep_snapshots: 40
+        max_read_connections: 8
+      interval_seconds: 75
+    master_notify:
+      interval_seconds: 40
+      request_timeout_ms: 4000
+      targets:
+        - name: consumer
+          origin: http://127.0.0.1:29998
+          token_env: CONTRACT_CONSUMER_TOKEN
+          regional_paths: true
+          allow_http: true
+    asset_dispatch:
+      state_directory: data/jp/dispatch
+      interval_seconds: 60
+      request_timeout_ms: 10000
+      history_capacity: 256
+      targets:
+        - origin: http://127.0.0.1:29997
+          token_env: CONTRACT_UPDATER_TOKEN
+          user_agent: contract-client/1
+          allow_http: true
+          profile: full
+          profile_revision: 2026-01
+          require_full_catalog: true
+          require_full_export: false
+          require_publication: true
+    default_cdn_root: https://cdn-jp.example.invalid
+    cdn_credential_env:
+      https://cdn-jp.example.invalid: CONTRACT_JP_CDN_CREDENTIAL
+  hk:
+    region: hk
+    platform: iOS
+    environment: contract
+    endpoint: https://game-hk.example.invalid
+    client_version: 1.0.3
+    api_token_env: CONTRACT_HK_API_TOKEN
+    internal_token_env: CONTRACT_HK_INTERNAL_TOKEN
+    accounts:
+      - name: global
+        global_identity_file: secrets/identity.json
+    global_login:
+      sdk_origin: https://l12-sdk-login-intl.biligame.net
+      sdk_app_key_env: CONTRACT_SDK_APP_KEY
+      sdk_timeout_ms: 9000
+      login_min_interval_seconds: 600
+      max_logins_per_day: 12
+      aegis_cooldown_seconds: 1800
+      concurrent_device_limit: 2
+      state_directory: data/sdk
+      sdk_refusal_retry_seconds: 43200
+      sdk_keepalive_seconds: 864000
+    response_cache:
+      backend: redis
+      url_env: CONTRACT_REDIS_URL
+      namespace: contract
+      ttl_ms: 6000
+      stale_while_revalidate_ms: 30000
+      route_ttl_ms:
+        event_rankings: 2000
+      max_entry_bytes: 131072
+      operation_timeout_ms: 250
+    master_directory: data/hk/master
+    master_sync:
+      origin: http://127.0.0.1:29996
+      token_env: CONTRACT_OWNER_TOKEN
+      regional_paths: true
+      allow_http: true
+      interval_seconds: 180
+      timeout_seconds: 400
+      request_timeout_ms: 30000
+    resource_snapshot:
+      cdn_authorization: basic
+      username_env: CONTRACT_HK_CDN_USERNAME
+      catalog_hash_ttl_seconds: 120
+      network:
+        connect_timeout_ms: 3000
+        request_timeout_ms: 8000
+        update_timeout_seconds: 60
+        attempts: 2
+        retry_delay_ms: 200
+        max_retry_delay_ms: 1500
+        proxy_url_env: CONTRACT_HK_CDN_PROXY
+        proxy_authorization_env: CONTRACT_HK_CDN_PROXY_AUTHORIZATION
+    default_cdn_root: https://cdn-hk.example.invalid/contract
+    cdn_credential_env:
+      https://cdn-hk.example.invalid/contract: CONTRACT_HK_CDN_CREDENTIAL
+  en:
+    region: en
+    environment: contract
+    endpoint: https://game-en.example.invalid
+    client_version: 1.0.3
+    api_token_env: CONTRACT_EN_API_TOKEN
+    internal_token_env: CONTRACT_EN_INTERNAL_TOKEN
+    response_cache:
+      backend: disabled
+    master_directory: data/en/master
+    master_update:
+      cdn_authorization: none
+      key_hex_env: CONTRACT_MASTER_KEY_HEX
+      iv_hex_env: CONTRACT_MASTER_IV_HEX
+      interval_seconds: 420
+    master_git:
+      state_directory: data/en/master-git
+    master_database:
+      connection:
+        host: master.example.invalid
+        database: contract_master
+        username: contract_writer
+        password_env: CONTRACT_MASTER_DATABASE_PASSWORD
+        root_certificate: tests/fixtures/listener-cert.pem
+    resource_snapshot:
+      cdn_authorization: none
+    default_cdn_root: https://cdn-en.example.invalid/contract
+    cdn_credential_env: {}
+---
+listen: 127.0.0.1:19998
+tls:
+  certificate_file: tests/fixtures/listener-cert.pem
+  private_key_file: tests/fixtures/listener-key.pem
+  handshake_timeout_ms: 8000
+logging:
+  level: warn
+  format: json
+  output:
+    type: stdout
+  queue_capacity: 512
+access_log:
+  format: text
+  output:
+    type: stderr
+  queue_capacity: 256
+  trusted_proxies: ["2001:db8::/32"]
+  proxy_header: x-client-address
+http_compression:
+  enabled: true
+region: jp
+environment: contract
+endpoint: https://game.example.invalid
+client_version: 1.0.5
+api_token_env: CONTRACT_API_TOKEN
+internal_token_env: CONTRACT_INTERNAL_TOKEN
+player_id_env: CONTRACT_PLAYER_ID
+player_credential_env: CONTRACT_PLAYER_CREDENTIAL
+default_cdn_root: https://cdn.example.invalid
+cdn_credential_env:
+  https://cdn.example.invalid: CONTRACT_CDN_CREDENTIAL

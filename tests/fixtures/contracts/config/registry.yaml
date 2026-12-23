@@ -1,0 +1,90 @@
+# Every key of the `registry-serve` configuration. The first document serves PostgreSQL and pulls
+# from a Master owner, the second one serves files that another process writes. Every value that
+# has a default differs from it where that is possible; `defaults.json` holds the defaults.
+listen: 127.0.0.1:19997
+token_env: CONTRACT_REGISTRY_TOKEN
+scope:
+  region: hk
+  environment: contract
+  platform: Android
+regional_paths: true
+backend:
+  kind: postgres
+  connection:
+    host: master.example.invalid
+    port: 25432
+    database: contract_master
+    username: contract_registry
+    password_env: CONTRACT_REGISTRY_DATABASE_PASSWORD
+    root_certificate: tests/fixtures/listener-cert.pem
+    plaintext_loopback: false
+    timeout_seconds: 90
+    read_timeout_seconds: 15
+    keep_snapshots: 40
+    max_read_connections: 8
+owner:
+  source:
+    origin: http://127.0.0.1:29995
+    token_env: CONTRACT_REGISTRY_SOURCE_TOKEN
+    regional_paths: true
+    allow_http: true
+    interval_seconds: 180
+    timeout_seconds: 400
+    request_timeout_ms: 30000
+  internal_token_env: CONTRACT_REGISTRY_INTERNAL_TOKEN
+  staging_directory: data/registry
+  retention:
+    keep_snapshots: 12
+notify:
+  interval_seconds: 40
+  request_timeout_ms: 4000
+  targets:
+    - name: consumer
+      origin: http://127.0.0.1:29994
+      token_env: CONTRACT_REGISTRY_CONSUMER_TOKEN
+      regional_paths: true
+      allow_http: true
+tls:
+  certificate_file: tests/fixtures/listener-cert.pem
+  private_key_file: tests/fixtures/listener-key.pem
+  handshake_timeout_ms: 9000
+logging:
+  level: trace
+  format: json
+  output:
+    type: file
+    path: logs/registry.log
+    rotation: hourly
+    max_files: 3
+  queue_capacity: 1024
+access_log:
+  format: text
+  output:
+    type: file
+    path: logs/registry-access.log
+    rotation: never
+    max_files: 14
+  queue_capacity: 2048
+  trusted_proxies: [192.0.2.0/24]
+  proxy_header: x-real-ip
+http_compression:
+  enabled: true
+---
+listen: 127.0.0.1:19996
+token_env: CONTRACT_REGISTRY_TOKEN
+scope:
+  region: jp
+  environment: contract
+  platform: iOS
+backend:
+  kind: files
+  directory: tests/fixtures/contracts/master-store
+owner:
+  local_interval_seconds: 600
+  internal_token_env: CONTRACT_REGISTRY_INTERNAL_TOKEN
+logging:
+  output:
+    type: stdout
+access_log:
+  output:
+    type: stderr

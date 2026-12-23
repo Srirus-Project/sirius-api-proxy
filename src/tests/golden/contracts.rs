@@ -5,6 +5,10 @@
 //! that only read a wire type.
 
 mod asset_updater;
+mod config_api;
+mod config_keys;
+mod config_registry;
+mod config_sections;
 mod errors;
 mod identities;
 mod master_documents;
