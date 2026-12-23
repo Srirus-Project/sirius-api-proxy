@@ -4,10 +4,21 @@ on:
   push:
     tags:
       - 'v*'
+  # Without the input a manual run only builds, tests and packages the archives.
   workflow_dispatch:
+    inputs:
+      publish_image:
+        description: Publish the verified Docker image of this commit to GHCR
+        type: boolean
+        default: false
 
+permissions:
+  contents: read
+
+# Publishing runs of one tag or branch follow each other and a running one is never cancelled. Runs
+# that publish nothing do not wait for others.
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ (github.event_name == 'push' || inputs.publish_image) && github.ref || github.run_id }}
   cancel-in-progress: false
 
 env:
@@ -15,11 +26,38 @@ env:
   BINARY_NAME: sirius-api-proxy
 
 jobs:
-  build:
-    name: Build ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+  gate:
+    name: Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     permissions:
       contents: read
+      checks: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tag version
+        if: github.event_name == 'push'
+        run: grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
+      - name: Check release notes
+        if: github.event_name == 'push'
+        run: python3 scripts/release-notes.py "${GITHUB_REF_NAME#v}"
+
+      - name: Wait for CI OK
+        if: github.event_name == 'push' || inputs.publish_image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/wait-for-check.py "CI OK" --timeout 1800
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: gate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -35,33 +73,28 @@ jobs:
             archive: zip
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Python for release tooling
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
 
+      # No Rust cache: a cache written for a tag can be read by no other run.
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
 
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          cache-on-failure: true
-
-      - name: Check tag version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      # Tests link the executable again, with the features of the dev-dependencies. They run first
+      # and in a target directory of their own, so target/release holds only what gets packaged.
+      - name: Run regression tests
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/test-target
+        run: cargo test --release --locked --workspace
 
       - name: Build release binary
         run: cargo build --release --locked -p sirius-api-proxy
-
-      - name: Run regression tests
-        run: cargo test --release --locked
 
       - name: Package complete runtime
         run: python3 scripts/package-release.py --target ${{ matrix.name }}
@@ -71,37 +104,64 @@ jobs:
         run: python3 scripts/smoke-release.py dist/${{ env.BINARY_NAME }}-*-${{ matrix.name }}.${{ matrix.archive }}
 
       - name: Upload packaged artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.BINARY_NAME }}-${{ matrix.name }}
           path: |
             dist/${{ env.BINARY_NAME }}-*-${{ matrix.name }}.${{ matrix.archive }}
             dist/${{ env.BINARY_NAME }}-*-${{ matrix.name }}.${{ matrix.archive }}.sha256
           if-no-files-found: error
+          retention-days: 7
+
+  image:
+    name: Docker image
+    needs: [gate, build]
+    if: github.event_name == 'push' || inputs.publish_image
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      publish: true
 
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [gate, build, image]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Download packaged artifacts
-        uses: actions/download-artifact@v8
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      # The pattern leaves out the build records that the image job uploads to the same run.
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ env.BINARY_NAME }}-*
+          merge-multiple: true
           path: artifacts
 
-      - name: Generate checksums
-        run: |
-          cd artifacts
-          find . -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec sha256sum {} \; > "SHA256SUMS-${{ github.ref_name }}.txt"
+      - name: Generate and verify checksums
+        run: scripts/release-checksums.sh artifacts "$GITHUB_REF_NAME" 3
 
+      - name: Extract release notes
+        run: python3 scripts/release-notes.py "${GITHUB_REF_NAME#v}" > release-notes.md
+
+      # GitHub appends its generated comparison link to the text of the changelog.
       - name: Upload release assets
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           files: |
-            artifacts/**/*.tar.gz
-            artifacts/**/*.zip
+            artifacts/*.tar.gz
+            artifacts/*.zip
             artifacts/SHA256SUMS-${{ github.ref_name }}.txt
+          fail_on_unmatched_files: true
+          body_path: release-notes.md
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
