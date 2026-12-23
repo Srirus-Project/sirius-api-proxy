@@ -1,3 +1,13 @@
 //! Configuration, assembly and everything that needs several services at once.
 
+mod compression;
+mod deployment_config;
+mod examples;
 mod global_accounts;
+mod master_publication;
+mod master_routes;
+mod network_config;
+mod packaging;
+mod performance;
+mod region_config;
+mod regions;
