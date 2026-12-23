@@ -15,6 +15,9 @@
   - JSON: nested raw values could overflow the stack and end the process (RUSTSEC-2026-0650).
   - Without a known way to reach them in this service: tokio, url, zstd, rustix and ctutils, and
     quinn and SQLite, which are in the lock file but not compiled.
+- The other locked dependencies move to their newest releases that support Rust 1.96 and are at
+  least a week old, among them redis 1.8.5, sqlx 0.9.1 and tar 0.4.47. rustls stays at 0.23.47:
+  0.23.48 changes the preferred key exchange groups and deprecates the crypto provider in use.
 - **Check before the rollout.** The new root store drops 22 old roots. An endpoint whose chain ends
   in one of them becomes unreachable. The built-in store is used for the game API (JP, HK, EN and
   KR), an HTTPS upstream proxy, PostgreSQL and `rediss://`; look up who issued the certificate of
