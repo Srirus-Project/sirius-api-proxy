@@ -26,7 +26,10 @@ ARG VERSION=dev
 RUN if [ "$VERSION" != "dev" ]; then grep -Fx "version = \"${VERSION#v}\"" Cargo.toml; fi
 RUN cargo build --release --locked -p sirius-api-proxy
 
-FROM alpine:3.24
+# The packages are not pinned, because Alpine deletes old versions. A layer from the build cache keeps
+# old root certificates and an old git, so build an image for use with
+#   docker build --pull --no-cache-filter runtime .
+FROM alpine:3.24 AS runtime
 # git: master_git commits and pushes Master repositories by running the git executable.
 # openssh-keygen: git signs and verifies commits with it when master_git.signing.format is ssh.
 RUN apk add --no-cache ca-certificates tzdata git openssh-keygen && addgroup -S sirius && adduser -S -G sirius sirius

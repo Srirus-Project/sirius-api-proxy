@@ -66,7 +66,8 @@ fn dockerfile_caches_dependencies_before_sources() {
     let version = at("ARG VERSION=dev");
     let check = at("grep -Fx \"version = \\\"${VERSION#v}\\\"\" Cargo.toml");
     assert!(cook < version && version < check && check < build);
-    let runtime = dockerfile_stage(dockerfile, "FROM alpine:3.24");
+    // Builds name this stage to install its packages again instead of using a cached layer.
+    let runtime = dockerfile_stage(dockerfile, "FROM alpine:3.24 AS runtime");
     for line in [
         "RUN apk add --no-cache ca-certificates tzdata git openssh-keygen",
         "COPY --from=builder /app/LICENSE* /usr/share/licenses/sirius-api-proxy/",

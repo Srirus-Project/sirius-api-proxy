@@ -35,6 +35,13 @@ with tempfile.TemporaryDirectory() as tmp:
         docker("run", "--rm", "--network", "none", "--entrypoint", "sh", a.image,
                "-c", "test -w /app/downloads && test -w /app/exports")
     else:
+        # The Dockerfile pins none of these, so the log of the build says what the image contains.
+        packages = ["ca-certificates", "git", "openssh-keygen", "tzdata"]
+        installed = docker("run", "--rm", "--network", "none", "--entrypoint", "apk", a.image,
+                           "list", "--installed", *packages).splitlines()
+        installed = sorted(line.split()[0] for line in installed)
+        assert [line.rsplit("-", 2)[0] for line in installed] == packages, installed
+        print("Alpine packages: " + ", ".join(installed))
         # master_git runs the git executable inside the container.
         docker("run", "--rm", "--network", "none", "--entrypoint", "git", a.image, "--version")
         # SSH commit signing (master_git.signing.format: ssh) needs ssh-keygen: sign and verify.

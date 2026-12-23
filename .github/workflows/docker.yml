@@ -65,6 +65,8 @@ jobs:
         with:
           context: .
           load: true
+          # Installs the Alpine packages again. The cached layer keeps old root certificates and git.
+          no-cache-filters: runtime
           tags: sirius-smoke:${{ github.sha }}
           build-args: |
             VERSION=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dev' }}
@@ -74,6 +76,7 @@ jobs:
       - name: Verify runtime without upstream access
         run: python3 scripts/smoke-container.py sirius-smoke:${{ github.sha }}
 
+      # Without a cache source the builder only has the layers of the image tested above.
       - name: Publish verified image
         if: inputs.publish
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
@@ -84,4 +87,3 @@ jobs:
             VERSION=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dev' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha

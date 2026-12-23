@@ -48,6 +48,15 @@ class Workflows(unittest.TestCase):
             self.assertIn("--locked", command)
             self.assertRegex(command, r" (--workspace|-p sirius-api-proxy)\b")
 
+    def test_smoke_tested_image_has_fresh_packages_and_is_the_published_one(self):
+        steps = re.split(r"^      - name: ", jobs("docker.yml")["docker"], flags=re.MULTILINE)
+        smoke, publish = [step for step in steps if "docker/build-push-action@" in step]
+        self.assertIn("\n          no-cache-filters: runtime\n", smoke)
+        self.assertIn("\n          push: true\n", publish)
+        self.assertNotIn("cache-from", publish)
+        dockerfile = (WORKFLOWS.parents[1] / "Dockerfile").read_text(encoding="utf-8")
+        self.assertRegex(dockerfile.rsplit("\nFROM ", 1)[1], r"^alpine:[\d.]+ AS runtime\n")
+
     def test_actions_are_pinned_to_a_commit_with_a_version_comment(self):
         for path in WORKFLOWS.glob("*.yml"):
             uses = re.findall(r"^\s+(?:- )?uses: (.*)$", path.read_text(encoding="utf-8"), flags=re.MULTILINE)

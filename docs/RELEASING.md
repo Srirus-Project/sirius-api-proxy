@@ -44,10 +44,13 @@ or empty.
 4. Run `python3 scripts/smoke-release.py dist/ARCHIVE`. It extracts into a fresh directory,
    verifies the exact manifest/file hashes and starts the packaged application offline.
    API checks include native protocol loading, version reporting and token isolation.
-5. Build the Dockerfile with `--build-arg VERSION=vX.Y.Z`. Validate non-root startup,
-   mounted configuration and runtime dependencies with `python3 scripts/smoke-container.py IMAGE`.
-   The builder still runs `cargo build --release --locked -p sirius-api-proxy` and checks the build
-   argument against `Cargo.toml`; on a cold cache it also installs the pinned cargo-chef from
+5. Build the Dockerfile with
+   `docker build --pull --no-cache-filter runtime --build-arg VERSION=vX.Y.Z -t IMAGE .`. The Alpine
+   packages of the stage `runtime` are not pinned; without the filter a warm cache would keep old root
+   certificates and an old git. Validate non-root startup, mounted configuration and runtime
+   dependencies with `python3 scripts/smoke-container.py IMAGE`, which prints the versions of these
+   packages. The builder still runs `cargo build --release --locked -p sirius-api-proxy` and checks the
+   build argument against `Cargo.toml`; on a cold cache it also installs the pinned cargo-chef from
    crates.io to cache dependencies.
 6. Audit the tracked tree and every public branch/tag for credentials, private paths and
    unnecessary history. Keep any development-history backup outside the repository.
