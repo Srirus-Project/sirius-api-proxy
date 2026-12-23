@@ -17,7 +17,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 all_steps=(fmt check clippy test msrv services tooling)
 # The ignored tests of the current suite, without the manual measurement. A lower number means that
 # a filter or an attribute has silently taken some out.
-min_service_tests=16
+min_service_tests=21
 
 fail() {
   echo "test-gate: $*" >&2
