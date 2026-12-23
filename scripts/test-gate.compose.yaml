@@ -1,0 +1,59 @@
+# The whole test gate in containers, with a PostgreSQL of its own. Run it from the repository root:
+#   docker compose -f scripts/test-gate.compose.yaml run --build --rm gate [step...]
+#   docker compose -f scripts/test-gate.compose.yaml down --volumes
+# The steps are those of test-gate.sh. The tests connect to 127.0.0.1, so the gate shares the network
+# of the database container. No port is published and the checkout is mounted read-only.
+# Limits can be changed with SIRIUS_GATE_CPUS and SIRIUS_GATE_MEMORY.
+name: sirius-api-proxy-test-gate
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: sirius_test
+      POSTGRES_PASSWORD: sirius-test
+    tmpfs:
+      - /var/lib/postgresql/data
+    cpus: 1
+    mem_limit: 1g
+    healthcheck:
+      # Over TCP: the image also starts a temporary server on its Unix socket while it initializes.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "sirius_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  gate:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM rust:1-trixie
+        RUN apt-get update \
+         && apt-get install --yes --no-install-recommends cmake git gnupg openssh-client python3 redis-server \
+         && rm -rf /var/lib/apt/lists/*
+        RUN rustup component add clippy rustfmt \
+         && useradd --create-home gate \
+         && install --directory --owner gate /cargo /target
+        USER gate
+    entrypoint: ["scripts/test-gate.sh"]
+    working_dir: /work
+    depends_on:
+      postgres:
+        condition: service_healthy
+    network_mode: service:postgres
+    environment:
+      CARGO_HOME: /cargo
+      CARGO_TARGET_DIR: /target
+      SIRIUS_TEST_POSTGRES_PORT: 5432
+      SIRIUS_TEST_POSTGRES_PASSWORD: sirius-test
+    volumes:
+      - ..:/work:ro
+      - cargo:/cargo
+      - target:/target
+    init: true
+    cpus: ${SIRIUS_GATE_CPUS:-4}
+    mem_limit: ${SIRIUS_GATE_MEMORY:-8g}
+
+volumes:
+  cargo:
+  target:
