@@ -8,7 +8,8 @@ Keep Haruki MIT attribution and Sirius attribution in LICENSE; sources are in do
 
 - Rust implementation lives in `src/`; restore reusable service capabilities without importing Sekai adapters.
 - Never commit tokens, credentials, local config, game binaries or downloaded resources.
-- Test locally; no live game availability is required for tests.
+- Build and test in an isolated Linux container or in CI, not on a maintainer's workstation. No test may need the live game,
+  its CDN or its SDK.
 - Run `cargo fmt --all -- --check`, `cargo check --locked --all-targets`,
   `cargo clippy --locked --all-targets --all-features -- -D warnings`, and `cargo test --locked`.
 - The user authorized restoration, yhm01 full acceptance and releases 1.2.0, 1.2.1 and 1.2.2. Publish only after the restoration ledger and full acceptance gates pass. Preserve existing Actions settings; CI/Release/Docker target this project's binaries.
@@ -24,7 +25,13 @@ Do not add full game descriptors, protocol inventories, private research links o
 Do not invent fields or add generic RPC passthrough. Preserve standard TLS verification,
 gRPC trailers, request deadlines, response limits and Protobuf JSON int64 strings.
 Game credentials and API/internal bearer tokens have separate scopes. Shared-account fields
-must not appear in public rankings. Keep tests inline in src/tests.rs.
+must not appear in public rankings.
+
+Tests live in `src/tests/<area>/`; `src/tests.rs` lists the areas and explains how tests are sorted. Put a test into the
+highest area it needs, and never mix tests that need the regional `Config` or a `GameClient` with tests that do not in one
+file. Shared fixtures belong in `src/tests/support/`: `fakes` must not use types of this crate, `builders` may. Tests that
+need the built program or a process of their own belong in `tests/`. Keep test files below 1,500 lines and test names
+unique across the repository.
 
 Write README.md, AGENTS.md, release notes and user-facing documentation in English.
 Use Sirius names and SIRIUS_* environment variables. The game is BanG Dream! Our Notes.
