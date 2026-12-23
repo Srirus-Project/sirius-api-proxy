@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
-      checks: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,7 +51,7 @@ jobs:
         if: github.event_name == 'push' || inputs.publish_image
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/wait-for-check.py "CI OK" --timeout 1800
+        run: python3 scripts/wait-for-check.py ci.yml "CI OK" --timeout 1800
 
   build:
     name: Build ${{ matrix.name }}

@@ -61,7 +61,9 @@ After review, explicitly configure Actions and registry permissions and create `
 reviewed commit on main. The tag starts the release workflow:
 
 1. The gate compares the tag with `Cargo.toml`, looks up the changelog section and waits up to 30
-   minutes for `CI OK` on the tagged commit. A failed or missing `CI OK` ends the release.
+   minutes until every CI run of the tagged commit has finished. Then `CI OK` of the newest run
+   decides; a failed or missing one ends the release. Pull request runs do not count, because they
+   test the merge with main and not the commit itself.
 2. Every advertised host archive is tested, then built, packaged and smoke-tested. The tests use a
    target directory of their own. Each archive includes `protocol/`, examples, documentation,
    licenses and a per-file manifest.

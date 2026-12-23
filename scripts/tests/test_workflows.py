@@ -24,7 +24,9 @@ class Workflows(unittest.TestCase):
         self.assertEqual(sorted(needs), sorted(ci))
         self.assertIn("\n    if: always()\n", gate)
         self.assertIn("name: CI OK\n", gate)
-        self.assertIn('wait-for-check.py "CI OK"', jobs("release.yml")["gate"])
+        release_gate = jobs("release.yml")["gate"]
+        self.assertIn('wait-for-check.py ci.yml "CI OK"', release_gate)
+        self.assertIn("\n      actions: read\n", release_gate)
 
     def test_only_release_jobs_behind_the_gate_can_write(self):
         release = jobs("release.yml")
