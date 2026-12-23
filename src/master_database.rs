@@ -516,6 +516,12 @@ pub(crate) fn migration_plan_digest(history: &registry::History) -> Result<Strin
     ))
 }
 
+/// Publication time as sent to PostgreSQL. TIMESTAMPTZ holds microseconds and rounds a finer
+/// value, which could move an event to the next microsecond, so the rest is cut off here.
+fn publication_time(time: chrono::DateTime<chrono::Utc>) -> String {
+    time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+}
+
 async fn migrate_transaction(
     pool: &PgPool,
     keep: usize,
@@ -592,7 +598,7 @@ async fn migrate_transaction(
             &mut tx,
             keep,
             snapshot,
-            Some(entry.published_at.map(|t| t.to_rfc3339())),
+            Some(entry.published_at.map(publication_time)),
         )
         .await?;
     }
@@ -823,5 +829,35 @@ impl Reader {
             let next_before=if more {entries.last().map(|e|e.sequence.clone())} else {None};
             Ok(HistoryPage{entries,next_before})
         }).await.map_err(|_| Error::Timeout)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrated_publication_time_is_cut_to_microseconds() {
+        for (time, sent) in [
+            // PostgreSQL would round the first two up, the second one into the next second.
+            (
+                "2026-10-01T08:30:00.123456999Z",
+                "2026-10-01T08:30:00.123456Z",
+            ),
+            (
+                "2026-12-31T23:59:59.999999999Z",
+                "2026-12-31T23:59:59.999999Z",
+            ),
+            (
+                "2026-10-01T08:30:00.123456001Z",
+                "2026-10-01T08:30:00.123456Z",
+            ),
+            ("2026-10-01T08:30:00Z", "2026-10-01T08:30:00.000000Z"),
+        ] {
+            let time: chrono::DateTime<chrono::Utc> = time.parse().unwrap();
+            assert_eq!(publication_time(time), sent);
+            let stored: chrono::DateTime<chrono::Utc> = sent.parse().unwrap();
+            assert_eq!(stored.timestamp_micros(), time.timestamp_micros());
+        }
     }
 }
