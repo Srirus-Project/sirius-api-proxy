@@ -32,7 +32,8 @@ or empty.
    Outside of containers, `scripts/test-gate.sh` runs the same steps, or only the ones that are named,
    for example `scripts/test-gate.sh fmt clippy`. Its header lists the settings of the step
    `services`. That step creates and changes tables: use an empty server of its own, never a real one.
-2. Build with `cargo build --release --locked`, using the Rust version in `Cargo.toml` or later. Ensure
+2. Build with `cargo build --release --locked -p sirius-api-proxy`, using the Rust version in
+   `Cargo.toml` or later. Without the package Cargo also builds the test fakes. Ensure
    `Cargo.toml` and the root package in `Cargo.lock` both identify `X.Y.Z`. Do not package an executable
    from a target directory in which `cargo test --release` ran later: the tests link it again with
    the features of the development dependencies.
@@ -44,9 +45,9 @@ or empty.
    API checks include native protocol loading, version reporting and token isolation.
 5. Build the Dockerfile with `--build-arg VERSION=vX.Y.Z`. Validate non-root startup,
    mounted configuration and runtime dependencies with `python3 scripts/smoke-container.py IMAGE`.
-   The builder still runs `cargo build --release --locked` and checks the build argument against
-   `Cargo.toml`; on a cold cache it also installs the pinned cargo-chef from crates.io to cache
-   dependencies.
+   The builder still runs `cargo build --release --locked -p sirius-api-proxy` and checks the build
+   argument against `Cargo.toml`; on a cold cache it also installs the pinned cargo-chef from
+   crates.io to cache dependencies.
 6. Audit the tracked tree and every public branch/tag for credentials, private paths and
    unnecessary history. Keep any development-history backup outside the repository.
 

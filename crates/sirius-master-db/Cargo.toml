@@ -1,0 +1,33 @@
+[package]
+name = "sirius-master-db"
+version = "0.0.0"
+description = "PostgreSQL mirror of the Master store"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Hooks for the tests of other crates. Only dev-dependencies may enable it.
+test-support = []
+
+[dependencies]
+sirius-core.workspace = true
+sirius-postgres.workspace = true
+sirius-master.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+sirius-testkit.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+uuid.workspace = true
+yaml_serde.workspace = true

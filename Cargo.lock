@@ -2259,6 +2259,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "sirius-api"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "flate2",
+ "http-body-util",
+ "prost-reflect",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-client-auth",
+ "sirius-core",
+ "sirius-dispatch",
+ "sirius-game",
+ "sirius-http",
+ "sirius-internal",
+ "sirius-master",
+ "sirius-master-db",
+ "sirius-master-http",
+ "sirius-master-pipeline",
+ "sirius-protocol",
+ "sirius-routing",
+ "sirius-testkit",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "sirius-api-proxy"
 version = "1.3.7"
 dependencies = [
@@ -2292,6 +2327,27 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sirius-api",
+ "sirius-cache",
+ "sirius-client-auth",
+ "sirius-core",
+ "sirius-dispatch",
+ "sirius-game",
+ "sirius-global-sdk",
+ "sirius-http",
+ "sirius-internal",
+ "sirius-master",
+ "sirius-master-db",
+ "sirius-master-git",
+ "sirius-master-http",
+ "sirius-master-pipeline",
+ "sirius-net",
+ "sirius-postgres",
+ "sirius-protocol",
+ "sirius-registry",
+ "sirius-routing",
+ "sirius-telemetry",
+ "sirius-testkit",
  "sqlx",
  "tar",
  "tempfile",
@@ -2299,6 +2355,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "toml_edit",
  "tower",
  "tower-http",
  "tower-service",
@@ -2309,6 +2366,422 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "yaml_serde",
+ "zstd",
+]
+
+[[package]]
+name = "sirius-cache"
+version = "0.0.0"
+dependencies = [
+ "redis",
+ "serde",
+ "serde_json",
+ "sirius-core",
+ "sirius-testkit",
+ "tokio",
+ "url",
+ "yaml_serde",
+]
+
+[[package]]
+name = "sirius-client-auth"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-core",
+ "sirius-postgres",
+ "sirius-testkit",
+ "sqlx",
+ "tokio",
+ "yaml_serde",
+]
+
+[[package]]
+name = "sirius-core"
+version = "0.0.0"
+dependencies = [
+ "http",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-testkit",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "sirius-dispatch"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-core",
+ "sirius-internal",
+ "sirius-net",
+ "sirius-testkit",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "sirius-game"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "futures",
+ "http-body-util",
+ "httparse",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "prost",
+ "prost-reflect",
+ "reqwest",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-cache",
+ "sirius-core",
+ "sirius-global-sdk",
+ "sirius-internal",
+ "sirius-net",
+ "sirius-protocol",
+ "sirius-testkit",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower-service",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "yaml_serde",
+]
+
+[[package]]
+name = "sirius-global-sdk"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "http",
+ "md-5",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-core",
+ "sirius-testkit",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "sirius-http"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "axum-server",
+ "bytes",
+ "chrono",
+ "flate2",
+ "futures",
+ "http-body-util",
+ "ipnet",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-core",
+ "sirius-telemetry",
+ "sirius-testkit",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-appender",
+ "uuid",
+ "yaml_serde",
+ "zstd",
+]
+
+[[package]]
+name = "sirius-internal"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sirius-core",
+ "sirius-net",
+ "sirius-testkit",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "sirius-master"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-core",
+ "sirius-testkit",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "sirius-master-db"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sirius-core",
+ "sirius-master",
+ "sirius-postgres",
+ "sirius-testkit",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "uuid",
+ "yaml_serde",
+]
+
+[[package]]
+name = "sirius-master-git"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sirius-core",
+ "sirius-master",
+ "sirius-testkit",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sirius-master-http"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "http-body",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "sirius-core",
+ "sirius-http",
+ "sirius-master",
+ "sirius-master-db",
+ "sirius-testkit",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "sirius-master-pipeline"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sirius-core",
+ "sirius-internal",
+ "sirius-master",
+ "sirius-master-db",
+ "sirius-master-git",
+ "sirius-net",
+ "sirius-testkit",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "yaml_serde",
+]
+
+[[package]]
+name = "sirius-net"
+version = "0.0.0"
+dependencies = [
+ "http",
+ "reqwest",
+ "serde",
+ "sirius-core",
+ "sirius-testkit",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "sirius-postgres"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "sirius-core",
+ "sirius-testkit",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "yaml_serde",
+]
+
+[[package]]
+name = "sirius-protocol"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "heck",
+ "pbjson",
+ "pbjson-build",
+ "prost",
+ "prost-build",
+ "prost-reflect",
+ "prost-types",
+ "protox",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-core",
+ "sirius-testkit",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "sirius-registry"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "sirius-core",
+ "sirius-http",
+ "sirius-internal",
+ "sirius-master",
+ "sirius-master-db",
+ "sirius-master-http",
+ "sirius-master-pipeline",
+ "sirius-telemetry",
+ "sirius-testkit",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+ "yaml_serde",
+]
+
+[[package]]
+name = "sirius-routing"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sirius-core",
+ "sirius-internal",
+ "sirius-testkit",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "sirius-telemetry"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sirius-testkit",
+ "tempfile",
+ "toml_edit",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "yaml_serde",
+]
+
+[[package]]
+name = "sirius-testkit"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "flate2",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "prost",
+ "prost-reflect",
+ "rustls",
+ "serde_json",
+ "tar",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "uuid",
  "zstd",
 ]
 
@@ -2749,6 +3222,43 @@ dependencies = [
  "pin-project-lite",
  "tokio",
 ]
+
+[[package]]
+name = "toml_datetime"
+version = "1.1.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
+name = "toml_edit"
+version = "0.25.22+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
+dependencies = [
+ "indexmap",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
+name = "toml_parser"
+version = "1.1.7+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
+dependencies = [
+ "winnow",
+]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -3247,6 +3757,15 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winnow"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "writeable"

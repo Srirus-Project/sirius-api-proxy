@@ -4,22 +4,26 @@ RUN apk add --no-cache musl-dev cmake && cargo install cargo-chef --version 0.1.
 WORKDIR /app
 
 FROM chef AS planner
-# build.rs is part of the recipe so its build-dependencies are cooked too.
+# The recipe is made from the manifests, targets and build scripts of the whole workspace. Without
+# build.rs its build-dependencies would not be cooked.
 COPY Cargo.toml Cargo.lock build.rs ./
+COPY crates ./crates
 COPY src ./src
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
-RUN cargo chef cook --release --locked --recipe-path recipe.json
+# -p: only what the program needs, with the same features as the build below.
+RUN cargo chef cook --release --locked --recipe-path recipe.json -p sirius-api-proxy
 COPY Cargo.toml Cargo.lock build.rs ./
+COPY crates ./crates
 COPY src ./src
 COPY protocol ./protocol
 COPY LICENSE* ./
 # Declared after the cook so tag and dev builds share the dependency layer.
 ARG VERSION=dev
 RUN if [ "$VERSION" != "dev" ]; then grep -Fx "version = \"${VERSION#v}\"" Cargo.toml; fi
-RUN cargo build --release --locked
+RUN cargo build --release --locked -p sirius-api-proxy
 
 FROM alpine:3.24
 # git: master_git commits and pushes Master repositories by running the git executable.

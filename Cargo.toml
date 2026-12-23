@@ -1,78 +1,265 @@
 [package]
 name = "sirius-api-proxy"
 version = "1.3.7"
-edition = "2021"
-rust-version = "1.96"
+edition.workspace = true
+rust-version.workspace = true
 description = "API proxy for BanG Dream! Our Notes"
-repository = "https://github.com/Srirus-Project/sirius-api-proxy"
+repository.workspace = true
 readme = "README.md"
-license = "MIT"
+license.workspace = true
 publish = false
 
-[dependencies]
-tar = { version = "0.4.46", default-features = false }
-tokio-util = { version = "0.7", features = ["io"] }
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
-base64 = "0.22"
-tracing-appender = "0.2"
-ipnet = "2"
-axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
+# Both lists name every crate, lowest layer first. A crate that is missing in the second one is not
+# built or tested by a cargo command without --workspace. tests/workspace_boundaries.rs compares them
+# with the directory and holds the table of allowed dependencies.
+[workspace]
+resolver = "2"
+members = [
+    "crates/sirius-core",
+    "crates/sirius-telemetry",
+    "crates/sirius-net",
+    "crates/sirius-postgres",
+    "crates/sirius-protocol",
+    "crates/sirius-cache",
+    "crates/sirius-global-sdk",
+    "crates/sirius-master",
+    "crates/sirius-http",
+    "crates/sirius-internal",
+    "crates/sirius-client-auth",
+    "crates/sirius-master-git",
+    "crates/sirius-master-db",
+    "crates/sirius-game",
+    "crates/sirius-routing",
+    "crates/sirius-dispatch",
+    "crates/sirius-master-pipeline",
+    "crates/sirius-master-http",
+    "crates/sirius-registry",
+    "crates/sirius-api",
+    "crates/sirius-testkit",
+]
+default-members = [
+    ".",
+    "crates/sirius-core",
+    "crates/sirius-telemetry",
+    "crates/sirius-net",
+    "crates/sirius-postgres",
+    "crates/sirius-protocol",
+    "crates/sirius-cache",
+    "crates/sirius-global-sdk",
+    "crates/sirius-master",
+    "crates/sirius-http",
+    "crates/sirius-internal",
+    "crates/sirius-client-auth",
+    "crates/sirius-master-git",
+    "crates/sirius-master-db",
+    "crates/sirius-game",
+    "crates/sirius-routing",
+    "crates/sirius-dispatch",
+    "crates/sirius-master-pipeline",
+    "crates/sirius-master-http",
+    "crates/sirius-registry",
+    "crates/sirius-api",
+    "crates/sirius-testkit",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.96"
+license = "MIT"
+repository = "https://github.com/Srirus-Project/sirius-api-proxy"
+
+# The crates name their final dependencies before their code moves in from src/. Remove this together
+# with the last re-export there, then every dependency that is still unused is a mistake.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+
+# Every version of the workspace is written here once. Features that only some crates need are added
+# in their manifests.
+[workspace.dependencies]
+sirius-core = { path = "crates/sirius-core" }
+sirius-telemetry = { path = "crates/sirius-telemetry" }
+sirius-net = { path = "crates/sirius-net" }
+sirius-postgres = { path = "crates/sirius-postgres" }
+sirius-protocol = { path = "crates/sirius-protocol" }
+sirius-cache = { path = "crates/sirius-cache" }
+sirius-global-sdk = { path = "crates/sirius-global-sdk" }
+sirius-master = { path = "crates/sirius-master" }
+sirius-http = { path = "crates/sirius-http" }
+sirius-internal = { path = "crates/sirius-internal" }
+sirius-client-auth = { path = "crates/sirius-client-auth" }
+sirius-master-git = { path = "crates/sirius-master-git" }
+sirius-master-db = { path = "crates/sirius-master-db" }
+sirius-game = { path = "crates/sirius-game" }
+sirius-routing = { path = "crates/sirius-routing" }
+sirius-dispatch = { path = "crates/sirius-dispatch" }
+sirius-master-pipeline = { path = "crates/sirius-master-pipeline" }
+sirius-master-http = { path = "crates/sirius-master-http" }
+sirius-registry = { path = "crates/sirius-registry" }
+sirius-api = { path = "crates/sirius-api" }
+sirius-testkit = { path = "crates/sirius-testkit" }
+
 axum = "0.8"
+axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
+base64 = "0.22"
 bytes = "1"
-httparse = "1"
-tower-service = "0.3"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = "0.4"
+flate2 = "1"
+futures = "0.3"
+heck = "0.5"
+http = "1"
+http-body = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http2"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http2", "tokio"] }
+httparse = "1"
+hyper = "1"
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "webpki-roots", "ring", "tls12"] }
+hyper-util = "0.1"
+ipnet = "2"
+libc = "0.2"
+md-5 = { version = "0.11", default-features = false }
+pbjson = "0.9"
+pbjson-build = "0.9"
+prost = "0.14"
+prost-build = "0.14"
+prost-reflect = "0.16"
+prost-types = "0.14"
+protox = "0.9"
+redis = { version = "1.7", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "connection-manager"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Held back: 0.23.48 deprecates the ring provider this service installs and changes the preferred key
 # exchange groups, so the ClientHello sent to the game would change. Decide both before lifting it.
 rustls = { version = ">=0.23.46, <0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
-prost = "0.14"
-pbjson = "0.9"
-prost-reflect = { version = "0.16", features = ["serde"] }
-protox = "0.9"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-yaml_serde = "0.10"
-thiserror = "2"
-tokio = { version = "1", features = ["full"] }
-tracing = "0.1"
-tracing-subscriber = "0.3"
-uuid = { version = "1", features = ["v4"] }
-url = "2"
 sha2 = "0.10"
-md-5 = { version = "0.11", default-features = false }
-flate2 = "1"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
+tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+thiserror = "2"
+tokio = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-util = "0.7"
+toml_edit = "0.25"
+tower = { version = "0.5", features = ["util"] }
 # Server-side response encoders only; reqwest features stay unchanged (no Accept-Encoding).
 tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-zstd"] }
-redis = { version = "1.7", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "connection-manager"] }
+tower-service = "0.3"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = "0.3"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
+yaml_serde = "0.10"
+zstd = { version = "0.14", default-features = false }
+
+[lints]
+workspace = true
+
+[dependencies]
+sirius-core.workspace = true
+sirius-telemetry.workspace = true
+sirius-net.workspace = true
+sirius-postgres.workspace = true
+sirius-protocol.workspace = true
+sirius-cache.workspace = true
+sirius-global-sdk.workspace = true
+sirius-master.workspace = true
+sirius-http.workspace = true
+sirius-internal.workspace = true
+sirius-client-auth.workspace = true
+sirius-master-git.workspace = true
+sirius-master-db.workspace = true
+sirius-game.workspace = true
+sirius-routing.workspace = true
+sirius-dispatch.workspace = true
+sirius-master-pipeline.workspace = true
+sirius-master-http.workspace = true
+sirius-registry.workspace = true
+sirius-api.workspace = true
+axum.workspace = true
+axum-server.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+flate2.workspace = true
+http-body-util.workspace = true
+httparse.workspace = true
+hyper = { workspace = true, features = ["client", "http2"] }
+hyper-rustls.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "http2", "tokio"] }
+ipnet.workspace = true
+md-5.workspace = true
+pbjson.workspace = true
+prost.workspace = true
+prost-reflect = { workspace = true, features = ["serde"] }
+protox.workspace = true
+redis.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tokio-util = { workspace = true, features = ["io"] }
+tower-http.workspace = true
+tower-service.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+yaml_serde.workspace = true
 
 [build-dependencies]
-prost = "0.14"
-prost-types = "0.14"
-prost-build = "0.14"
-pbjson-build = "0.9"
-protox = "0.9"
-prost-reflect = "0.16"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-semver = "1"
-heck = "0.5"
+sirius-core.workspace = true
+heck.workspace = true
+pbjson-build.workspace = true
+prost.workspace = true
+prost-build.workspace = true
+prost-reflect.workspace = true
+prost-types.workspace = true
+protox.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-futures = "0.3"
-tower = { version = "0.5", features = ["util"] }
-hyper = { version = "1", features = ["server", "http2"] }
-zstd = { version = "0.14", default-features = false }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sirius-core = { workspace = true, features = ["test-support"] }
+sirius-telemetry = { workspace = true, features = ["test-support"] }
+sirius-net = { workspace = true, features = ["test-support"] }
+sirius-postgres = { workspace = true, features = ["test-support"] }
+sirius-protocol = { workspace = true, features = ["test-support"] }
+sirius-cache = { workspace = true, features = ["test-support"] }
+sirius-global-sdk = { workspace = true, features = ["test-support"] }
+sirius-master = { workspace = true, features = ["test-support"] }
+sirius-http = { workspace = true, features = ["test-support"] }
+sirius-internal = { workspace = true, features = ["test-support"] }
+sirius-client-auth = { workspace = true, features = ["test-support"] }
+sirius-master-git = { workspace = true, features = ["test-support"] }
+sirius-master-db = { workspace = true, features = ["test-support"] }
+sirius-game = { workspace = true, features = ["test-support"] }
+sirius-routing = { workspace = true, features = ["test-support"] }
+sirius-dispatch = { workspace = true, features = ["test-support"] }
+sirius-master-pipeline = { workspace = true, features = ["test-support"] }
+sirius-master-http = { workspace = true, features = ["test-support"] }
+sirius-registry = { workspace = true, features = ["test-support"] }
+sirius-api = { workspace = true, features = ["test-support"] }
+sirius-testkit.workspace = true
+futures.workspace = true
+hyper = { workspace = true, features = ["server", "http2"] }
+reqwest = { workspace = true, features = ["http2"] }
+tokio-rustls.workspace = true
+toml_edit.workspace = true
+tower.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+zstd.workspace = true
 
 [profile.release]
 lto = "thin"
@@ -80,7 +267,7 @@ codegen-units = 1
 strip = true
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys.workspace = true

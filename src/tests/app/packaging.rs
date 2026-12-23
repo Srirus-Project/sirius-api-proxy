@@ -2,6 +2,7 @@
 
 use crate::tests::support::lf;
 
+/// The text after `header` up to the next stage.
 fn dockerfile_stage<'a>(dockerfile: &'a str, header: &str) -> &'a str {
     let start = dockerfile
         .find(&format!("{header}\n"))
@@ -18,7 +19,14 @@ fn dockerfile_caches_dependencies_before_sources() {
     assert!(chef.contains("cargo install cargo-chef --version 0.1.78 --locked"));
     let planner = dockerfile_stage(dockerfile, "FROM chef AS planner");
     // Without build.rs the recipe has no build script and cook skips the build-dependencies.
-    assert!(planner.contains("COPY Cargo.toml Cargo.lock build.rs ./"));
+    // Without the crates cargo cannot even read the workspace.
+    for input in [
+        "COPY Cargo.toml Cargo.lock build.rs ./",
+        "COPY crates ./crates",
+        "COPY src ./src",
+    ] {
+        assert!(planner.contains(input), "{input}");
+    }
     assert!(planner.contains("cargo chef prepare --recipe-path recipe.json"));
     let builder = dockerfile_stage(dockerfile, "FROM chef AS builder");
     let at = |needle: &str| {
@@ -26,10 +34,14 @@ fn dockerfile_caches_dependencies_before_sources() {
             .find(needle)
             .unwrap_or_else(|| panic!("builder lacks {needle}"))
     };
-    let cook = at("RUN cargo chef cook --release --locked --recipe-path recipe.json");
-    let build = at("RUN cargo build --release --locked");
+    // Without the package both would also build crates and features that the program does not use.
+    let cook = at(
+        "RUN cargo chef cook --release --locked --recipe-path recipe.json -p sirius-api-proxy\n",
+    );
+    let build = at("RUN cargo build --release --locked -p sirius-api-proxy\n");
     for input in [
         "COPY Cargo.toml Cargo.lock build.rs ./",
+        "COPY crates ./crates",
         "COPY src ./src",
         "COPY protocol ./protocol",
         "COPY LICENSE* ./",
@@ -58,6 +70,7 @@ fn dockerfile_caches_dependencies_before_sources() {
         "!Cargo.toml",
         "!Cargo.lock",
         "!build.rs",
+        "!crates/**",
         "!src/**",
         "!protocol/**",
         "!LICENSE*",

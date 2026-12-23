@@ -1,0 +1,31 @@
+[package]
+name = "sirius-testkit"
+version = "0.0.0"
+description = "Fake services and fixtures for tests"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+futures.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http2", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+prost.workspace = true
+prost-reflect.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tokio-rustls.workspace = true
+tower.workspace = true
+uuid.workspace = true
+zstd.workspace = true

@@ -1,0 +1,42 @@
+[package]
+name = "sirius-registry"
+version = "0.0.0"
+description = "Standalone Master registry service"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Hooks for the tests of other crates. Only dev-dependencies may enable it.
+test-support = []
+
+[dependencies]
+sirius-core.workspace = true
+sirius-telemetry.workspace = true
+sirius-http.workspace = true
+sirius-internal.workspace = true
+sirius-master.workspace = true
+sirius-master-db.workspace = true
+sirius-master-pipeline.workspace = true
+sirius-master-http.workspace = true
+axum.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+yaml_serde.workspace = true
+
+[dev-dependencies]
+sirius-testkit.workspace = true
+http-body-util.workspace = true
+sqlx.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tower.workspace = true
+uuid.workspace = true

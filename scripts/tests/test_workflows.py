@@ -38,6 +38,16 @@ class Workflows(unittest.TestCase):
             if path.name != "release.yml":
                 self.assertIsNone(WRITE_PERMISSION.search(path.read_text(encoding="utf-8")), path.name)
 
+    def test_every_cargo_command_covers_the_workspace_or_names_the_program(self):
+        """A crate that a command leaves out would lose its tests without any failure."""
+        files = [*WORKFLOWS.glob("*.yml"), WORKFLOWS.parents[1] / "scripts" / "test-gate.sh"]
+        commands = [line.strip() for path in files for line in path.read_text(encoding="utf-8").splitlines()
+                    if re.search(r"\bcargo\b.* (build|check|clippy|test)\b", line)]
+        self.assertGreaterEqual(len(commands), 7)
+        for command in commands:
+            self.assertIn("--locked", command)
+            self.assertRegex(command, r" (--workspace|-p sirius-api-proxy)\b")
+
     def test_actions_are_pinned_to_a_commit_with_a_version_comment(self):
         for path in WORKFLOWS.glob("*.yml"):
             uses = re.findall(r"^\s+(?:- )?uses: (.*)$", path.read_text(encoding="utf-8"), flags=re.MULTILINE)

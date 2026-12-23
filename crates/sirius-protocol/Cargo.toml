@@ -1,0 +1,47 @@
+[package]
+name = "sirius-protocol"
+version = "0.0.0"
+description = "Protocol bundles and the native and dynamic codecs"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Hooks for the tests of other crates. Only dev-dependencies may enable it.
+test-support = []
+
+[dependencies]
+sirius-core.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+pbjson.workspace = true
+prost.workspace = true
+prost-reflect = { workspace = true, features = ["serde"] }
+protox.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+sirius-core.workspace = true
+heck.workspace = true
+pbjson-build.workspace = true
+prost.workspace = true
+prost-build.workspace = true
+prost-reflect.workspace = true
+prost-types.workspace = true
+protox.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+sirius-testkit.workspace = true
+tempfile.workspace = true

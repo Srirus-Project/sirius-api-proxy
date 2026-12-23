@@ -1,0 +1,30 @@
+[package]
+name = "sirius-telemetry"
+version = "0.0.0"
+description = "Process log and metrics recorder"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Hooks for the tests of other crates. Only dev-dependencies may enable it.
+test-support = []
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+yaml_serde.workspace = true
+
+[dev-dependencies]
+sirius-testkit.workspace = true
+tempfile.workspace = true
+toml_edit.workspace = true

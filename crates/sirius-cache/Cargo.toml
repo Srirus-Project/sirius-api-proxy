@@ -1,0 +1,29 @@
+[package]
+name = "sirius-cache"
+version = "0.0.0"
+description = "Response cache in memory or Redis"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Hooks for the tests of other crates. Only dev-dependencies may enable it.
+test-support = []
+
+[dependencies]
+sirius-core.workspace = true
+redis.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+url.workspace = true
+
+[dev-dependencies]
+sirius-testkit.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+yaml_serde.workspace = true

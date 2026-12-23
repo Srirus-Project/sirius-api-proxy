@@ -1,0 +1,46 @@
+[package]
+name = "sirius-http"
+version = "0.0.0"
+description = "Inbound HTTP runtime of the services"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Hooks for the tests of other crates. Only dev-dependencies may enable it.
+test-support = []
+
+[dependencies]
+sirius-core.workspace = true
+sirius-telemetry.workspace = true
+axum.workspace = true
+axum-server.workspace = true
+chrono.workspace = true
+ipnet.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tower-http.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+sirius-testkit.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+futures.workspace = true
+http-body-util.workspace = true
+reqwest = { workspace = true, features = ["http2"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tower.workspace = true
+yaml_serde.workspace = true
+zstd.workspace = true
