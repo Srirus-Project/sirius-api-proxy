@@ -1,0 +1,152 @@
+//! Compilation, fingerprints and contents of the shipped protocol bundles.
+
+use crate::{
+    client::VERSION,
+    tests::support::{copy_protocol_bundle, edit_version_proto, message, pool},
+};
+use prost::Message;
+use prost_reflect::DynamicMessage;
+use serde_json::json;
+
+#[test]
+fn proxy_descriptor_and_int64_json_are_lossless() {
+    let p = pool();
+    assert_eq!(p.services().count(), 6);
+    let m = DynamicMessage::deserialize(
+        p.get_message_by_name("app.friend.FindByProfileIDRequest")
+            .unwrap(),
+        json!({"playerProfileId":"9223372036854775807"}),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(m).unwrap()["playerProfileId"],
+        "9223372036854775807"
+    );
+}
+
+#[test]
+fn proto_sources_compile_against_independent_proxy_descriptor_baseline() {
+    let loaded =
+        crate::protocol::ProtocolBundle::load(&crate::config::default_protocol_directory())
+            .unwrap();
+    let original = pool();
+    assert_eq!(loaded.pool.files().len(), 47);
+    assert_eq!(loaded.pool.services().len(), 6);
+    assert_eq!(
+        loaded.pool.all_messages().len(),
+        original.all_messages().len()
+    );
+    assert_eq!(loaded.pool.all_enums().len(), original.all_enums().len());
+    crate::protocol::compatible(&original, &loaded.pool).unwrap();
+    crate::protocol::compatible(&loaded.pool, &original).unwrap();
+    let msg = DynamicMessage::deserialize(
+        loaded
+            .pool
+            .get_message_by_name("app.friend.FindByProfileIDRequest")
+            .unwrap(),
+        json!({"playerProfileId":"9007199254740993"}),
+    )
+    .unwrap();
+    assert_eq!(
+        msg.encode_to_vec(),
+        message(
+            "app.friend.FindByProfileIDRequest",
+            json!({"playerProfileId":"9007199254740993"})
+        )
+    );
+}
+
+#[test]
+fn native_selection_uses_content_not_path_and_dynamic_startup_supports_new_fields() {
+    let directory = copy_protocol_bundle();
+    let load = || crate::protocol::ProtocolBundle::load(directory.path()).unwrap();
+    assert_eq!(load().status.codec, "native");
+    edit_version_proto(
+        directory.path(),
+        "string version = 1;",
+        "// comment only\n  string version = 1;",
+    );
+    assert_eq!(load().status.codec, "native");
+    // Same version tag, changed schema: must never select the old native codec.
+    edit_version_proto(
+        directory.path(),
+        "string version = 1;",
+        "string version = 1;\n  string extra = 2;",
+    );
+    let updated = load();
+    assert_eq!(updated.status.codec, "dynamic");
+    assert_eq!(
+        updated.decode(VERSION, &[0x12, 0x01, b'x']).unwrap()["extra"],
+        "x"
+    );
+    // Restoring a complete built-in bundle and restarting returns to native.
+    edit_version_proto(directory.path(), "\n  string extra = 2;", "");
+    assert_eq!(load().status.codec, "native");
+}
+
+#[test]
+fn shipped_protocol_and_fixture_contain_only_proxy_dependency_closure() {
+    use prost_reflect::Kind;
+    use std::collections::BTreeSet;
+    let source =
+        crate::protocol::ProtocolBundle::load(&crate::config::default_protocol_directory())
+            .unwrap();
+    for p in [source.pool, pool()] {
+        let actual_routes: BTreeSet<_> = p
+            .services()
+            .flat_map(|service| {
+                service
+                    .methods()
+                    .map(|method| format!("/{}/{}", service.full_name(), method.name()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let expected_routes = crate::protocol::ROUTES
+            .iter()
+            .map(|route| route.to_string())
+            .collect();
+        assert_eq!(actual_routes, expected_routes);
+        let mut reachable = BTreeSet::new();
+        let mut pending = Vec::new();
+        for route in crate::protocol::ROUTES {
+            let method = crate::protocol::method(&p, route).unwrap();
+            pending.extend([
+                Kind::Message(method.input()),
+                Kind::Message(method.output()),
+            ]);
+        }
+        while let Some(kind) = pending.pop() {
+            match kind {
+                Kind::Message(message) => {
+                    if reachable.insert(message.full_name().to_owned()) {
+                        pending.extend(message.fields().map(|field| field.kind()));
+                    }
+                }
+                Kind::Enum(enumeration) => {
+                    reachable.insert(enumeration.full_name().to_owned());
+                }
+                _ => {}
+            }
+        }
+        let shipped: BTreeSet<_> = p
+            .all_messages()
+            .map(|m| m.full_name().to_owned())
+            .chain(p.all_enums().map(|e| e.full_name().to_owned()))
+            .filter(|name| !name.starts_with("google.protobuf."))
+            .collect();
+        assert_eq!(shipped, reachable, "no unused game types may be shipped");
+        assert_eq!(
+            p.all_extensions()
+                .map(|e| e.full_name().to_owned())
+                .collect::<Vec<_>>(),
+            ["entity.method_options.skip_authentication"]
+        );
+        assert_eq!(
+            p.files()
+                .filter(|f| f.name().starts_with("google/"))
+                .map(|f| f.name().to_owned())
+                .collect::<Vec<_>>(),
+            ["google/protobuf/descriptor.proto"]
+        );
+    }
+}
