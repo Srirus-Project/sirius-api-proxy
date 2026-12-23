@@ -204,3 +204,157 @@ fn application_logging_accepts_exactly_the_crates_of_the_workspace() {
         .collect();
     assert_eq!(targets, expected);
 }
+
+/// What `config` writes while `events` runs. The time stamp of each line is checked and cut out.
+fn logged(config: &crate::application_log::Config, events: impl FnOnce()) -> Vec<String> {
+    use crate::{access_log::Output, application_log::Config};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("application.log");
+    let config = Config {
+        output: Output::File {
+            path: path.clone(),
+            rotation: crate::access_log::Rotation::Never,
+            max_files: 1,
+        },
+        ..config.clone()
+    };
+    let (subscriber, guard) = config.subscriber().unwrap();
+    tracing::subscriber::with_default(subscriber, events);
+    drop(guard);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines = text.lines().map(|line| {
+        let time = line.split(['"', ' ']).find(|part| part.contains("T"));
+        let time = time.unwrap_or_else(|| panic!("no time stamp: {line}"));
+        let parsed = chrono::DateTime::parse_from_rfc3339(time).unwrap();
+        assert_eq!(parsed.offset().local_minus_utc(), 0, "{line}");
+        line.replacen(time, "", 1)
+    });
+    lines.collect()
+}
+
+#[test]
+fn application_logging_writes_exactly_these_fields_in_this_form() {
+    use crate::{
+        access_log::Format,
+        application_log::{Config, Level},
+    };
+    let mut config = Config {
+        level: Level::Debug,
+        format: Format::Text,
+        ..Default::default()
+    };
+    let events = || {
+        tracing::debug!(
+            target: "sirius_game::calls",
+            attempt = 1_u32,
+            bytes = 2_u64,
+            cache_hits = 3_u64,
+            completed = 4_u64,
+            cooldown_ms = 5_u64,
+            error_code = "synthetic_failure",
+            event = "synthetic",
+            failed = 6_u64,
+            failover = true,
+            job_id = %"job-1",
+            listen = ?std::net::Ipv4Addr::LOCALHOST,
+            node = "peer-1",
+            operation = Some("read"),
+            profile = "default",
+            region = "jp",
+            sdk_code = -7_i64,
+            stage = "verify",
+            status = 503_u16,
+            target = "a1b2",
+            total = 8_usize,
+            "one {}", "event"
+        );
+        tracing::error!(
+            target: "sirius_game",
+            unlisted_text = "must-not-appear",
+            unlisted_debug = ?"must-not-appear",
+            unlisted_signed = -1_i64,
+            unlisted_unsigned = 1_u64,
+            unlisted_flag = true,
+        );
+    };
+    let fields = concat!(
+        r#"{"attempt":1,"bytes":2,"cache_hits":3,"completed":4,"cooldown_ms":5,"#,
+        r#""error_code":"synthetic_failure","event":"synthetic","failed":6,"failover":true,"#,
+        r#""job_id":"job-1","listen":"127.0.0.1","message":"one event","node":"peer-1","#,
+        r#""operation":"read","profile":"default","region":"jp","sdk_code":-7,"stage":"verify","#,
+        r#""status":503,"target":"a1b2","total":8}"#,
+    );
+    assert_eq!(
+        logged(&config, events),
+        [
+            format!(" DEBUG sirius_game::calls dropped=0 {fields}"),
+            " ERROR sirius_game dropped=0 {}".into(),
+        ]
+    );
+    config.format = Format::Json;
+    assert_eq!(
+        logged(&config, events),
+        [
+            format!(
+                r#"{{"timestamp":"","level":"DEBUG","target":"sirius_game::calls","queue_dropped_records":0,"fields":{fields}}}"#
+            ),
+            r#"{"timestamp":"","level":"ERROR","target":"sirius_game","queue_dropped_records":0,"fields":{}}"#
+                .into(),
+        ]
+    );
+}
+
+#[test]
+fn application_logging_reads_only_its_section_and_refuses_it_with_one_text() {
+    use crate::{
+        access_log::{Format, Output},
+        application_log::{Config, Level},
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.yaml");
+    let read = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        Config::from_file(Some(&path))
+    };
+    for config in [
+        Config::from_file(None),
+        read("listen: 127.0.0.1:0\nunknown: [1]\n"),
+        read("logging:\n"),
+        read("logging: {}\n"),
+    ] {
+        let config = config.unwrap();
+        assert!(matches!(config.level, Level::Info));
+        assert!(matches!(config.format, Format::Text));
+        assert!(matches!(config.output, Output::Stderr {}));
+        assert_eq!(config.queue_capacity, 4096);
+    }
+    let config = read("logging: {level: warn, format: json, queue_capacity: 65536}\n").unwrap();
+    assert!(matches!(config.level, Level::Warn));
+    assert!(matches!(config.format, Format::Json));
+    assert_eq!(config.queue_capacity, 65536);
+
+    let refused = [
+        Config::from_file(Some(&directory.path().join("missing.yaml"))),
+        read("logging: [\n"),
+        read("logging: info\n"),
+        read("logging: {level: verbose}\n"),
+        read("logging: {unknown: 1}\n"),
+        read("logging: {queue_capacity: 0}\n"),
+        read("logging: {output: {type: file, path: /}}\n"),
+        read("logging: {output: {type: file, path: log, max_files: 3651}}\n"),
+    ];
+    let unopened = Config {
+        output: Output::File {
+            path: path.join("application.log"),
+            rotation: Default::default(),
+            max_files: 1,
+        },
+        ..Default::default()
+    };
+    let refused = refused.into_iter().map(|config| config.err());
+    for error in refused.chain([unopened.subscriber().err()]) {
+        let error = error.unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(error.to_string(), "invalid application log configuration");
+    }
+}

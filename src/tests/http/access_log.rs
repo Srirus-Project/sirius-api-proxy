@@ -162,6 +162,7 @@ async fn cancelled_access_request_is_recorded_and_text_files_append() {
 
 #[test]
 fn access_log_configuration_rejects_bad_trust_headers_and_unbounded_queues() {
+    const REFUSED: &str = "invalid access log configuration";
     for text in [
         "queue_capacity: 0",
         "queue_capacity: 65537",
@@ -172,8 +173,16 @@ fn access_log_configuration_rejects_bad_trust_headers_and_unbounded_queues() {
         "output: {type: file, path: access.log, max_files: 0}",
     ] {
         let config: crate::access_log::Config = yaml_serde::from_str(text).unwrap();
-        assert!(config.validate().is_err(), "{text}");
+        let error = config.validate().unwrap_err();
+        assert_eq!(error.to_string(), REFUSED, "{text}");
+        let error = crate::access_log::AccessLog::new(config).err().unwrap();
+        assert_eq!(error.to_string(), REFUSED, "{text}");
     }
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let config = access_log_config(file.path().join("access.log"));
+    config.validate().unwrap();
+    let error = crate::access_log::AccessLog::new(config).err().unwrap();
+    assert_eq!(error.to_string(), REFUSED, "a file is not a directory");
     assert!(yaml_serde::from_str::<crate::access_log::Config>(
         "output: {type: stdout, path: ignored}"
     )
