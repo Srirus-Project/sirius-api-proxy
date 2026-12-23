@@ -447,17 +447,7 @@ impl Router {
                     safe,
                 )
             };
-            let target_fault = matches!(
-                &execution.result,
-                Err(AppError::Transport
-                    | AppError::Proxy
-                    | AppError::Timeout
-                    | AppError::Protocol
-                    | AppError::PeerIdentityMismatch
-                    | AppError::PeerAccountUnavailable
-                    | AppError::AccountUnavailable
-                    | AppError::UnsupportedRegionOperation)
-            );
+            let target_fault = execution.result.as_ref().is_err_and(target_fault);
             let transition = permit.finish(target_fault, &self.config);
             log_transition(
                 &target.name,
@@ -493,6 +483,33 @@ impl Router {
             );
         }
         last
+    }
+}
+/// Whether an error counts against the node that answered with it: the node is degraded and an
+/// unauthenticated read may go to the next one. Every other error is the answer to the request.
+pub(crate) fn target_fault(error: &AppError) -> bool {
+    match error {
+        AppError::Transport
+        | AppError::Proxy
+        | AppError::Timeout
+        | AppError::Protocol
+        | AppError::PeerIdentityMismatch
+        | AppError::PeerAccountUnavailable
+        | AppError::AccountUnavailable
+        | AppError::UnsupportedRegionOperation => true,
+        AppError::NodeUnavailable
+        | AppError::ProtocolDefinition
+        | AppError::Config(_)
+        | AppError::InvalidRequest
+        | AppError::Unauthorized
+        | AppError::Forbidden
+        | AppError::AuthUnavailable
+        | AppError::NotFound
+        | AppError::UpstreamUnavailable
+        | AppError::Grpc(_)
+        | AppError::Maintenance(_)
+        | AppError::SnapshotUnavailable
+        | AppError::MasterUnavailable => false,
     }
 }
 /// Identity of a shared routed execution: the caller identity (including the protocol hash),

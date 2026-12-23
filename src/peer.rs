@@ -152,7 +152,18 @@ impl From<AppError> for Failure {
             }
             AppError::PeerIdentityMismatch => Self::IdentityMismatch {},
             AppError::NotFound => Self::NotFound {},
-            _ => Self::Protocol {},
+            // The caller's request was already checked and the token accepted; whatever else a
+            // node cannot answer has no own kind in this contract version.
+            AppError::NodeUnavailable
+            | AppError::ProtocolDefinition
+            | AppError::Config(_)
+            | AppError::InvalidRequest
+            | AppError::Unauthorized
+            | AppError::Forbidden
+            | AppError::AuthUnavailable
+            | AppError::Protocol
+            | AppError::SnapshotUnavailable
+            | AppError::MasterUnavailable => Self::Protocol {},
         }
     }
 }
