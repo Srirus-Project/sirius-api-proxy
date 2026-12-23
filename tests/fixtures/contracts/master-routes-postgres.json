@@ -1,0 +1,470 @@
+{
+  "history": {
+    "api_database": {
+      "cursor": {
+        "body": {
+          "entries": [
+            {
+              "content_sha256": "a1a22c130a68e39a2ec0153b6a27b1b5a151611b0a5d9a450204f6adb47a46a3",
+              "file_count": 1,
+              "published_at": "<migration>",
+              "resource_version": null,
+              "retained": false,
+              "sequence": "<sequence 1>",
+              "total_size": 23,
+              "version": "1.0.0.10"
+            }
+          ],
+          "next_before": null
+        },
+        "cache-control": "private, no-store",
+        "content-type": "application/json",
+        "status": 200
+      },
+      "first_page": {
+        "body": {
+          "entries": [
+            {
+              "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+              "file_count": 2,
+              "published_at": "2026-02-03T04:05:06Z",
+              "resource_version": "1.3.1",
+              "retained": true,
+              "sequence": "<sequence 3>",
+              "total_size": 72,
+              "version": "1.3.0/0123456789abcdef0123456789abcdef"
+            },
+            {
+              "content_sha256": "40ffd355f4484c796605df421e742440248250423483d18ffe8dae2d9dbe8340",
+              "file_count": 1,
+              "published_at": "2026-01-02T03:04:05.123456Z",
+              "resource_version": null,
+              "retained": true,
+              "sequence": "<sequence 2>",
+              "total_size": 29,
+              "version": "1.1.0.20"
+            },
+            {
+              "content_sha256": "a1a22c130a68e39a2ec0153b6a27b1b5a151611b0a5d9a450204f6adb47a46a3",
+              "file_count": 1,
+              "published_at": "<migration>",
+              "resource_version": null,
+              "retained": false,
+              "sequence": "<sequence 1>",
+              "total_size": 23,
+              "version": "1.0.0.10"
+            }
+          ],
+          "next_before": null
+        },
+        "cache-control": "private, no-store",
+        "content-type": "application/json",
+        "status": 200
+      },
+      "limit_100": 200,
+      "limit_101": 200,
+      "limit_200": 200,
+      "limit_201": 400,
+      "one_entry": {
+        "body": {
+          "entries": [
+            {
+              "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+              "file_count": 2,
+              "published_at": "2026-02-03T04:05:06Z",
+              "resource_version": "1.3.1",
+              "retained": true,
+              "sequence": "<sequence 3>",
+              "total_size": 72,
+              "version": "1.3.0/0123456789abcdef0123456789abcdef"
+            }
+          ],
+          "next_before": "<sequence 3>"
+        },
+        "cache-control": "private, no-store",
+        "content-type": "application/json",
+        "status": 200
+      }
+    },
+    "registry_postgres": {
+      "cursor": {
+        "body": {
+          "backend": "postgres",
+          "history": {
+            "entries": [
+              {
+                "content_sha256": "a1a22c130a68e39a2ec0153b6a27b1b5a151611b0a5d9a450204f6adb47a46a3",
+                "file_count": 1,
+                "published_at": "<migration>",
+                "resource_version": null,
+                "retained": false,
+                "sequence": "<sequence 1>",
+                "total_size": 23,
+                "version": "1.0.0.10"
+              }
+            ],
+            "next_before": null
+          }
+        },
+        "cache-control": "private, no-store",
+        "content-type": "application/json",
+        "status": 200
+      },
+      "first_page": {
+        "body": {
+          "backend": "postgres",
+          "history": {
+            "entries": [
+              {
+                "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+                "file_count": 2,
+                "published_at": "2026-02-03T04:05:06Z",
+                "resource_version": "1.3.1",
+                "retained": true,
+                "sequence": "<sequence 3>",
+                "total_size": 72,
+                "version": "1.3.0/0123456789abcdef0123456789abcdef"
+              },
+              {
+                "content_sha256": "40ffd355f4484c796605df421e742440248250423483d18ffe8dae2d9dbe8340",
+                "file_count": 1,
+                "published_at": "2026-01-02T03:04:05.123456Z",
+                "resource_version": null,
+                "retained": true,
+                "sequence": "<sequence 2>",
+                "total_size": 29,
+                "version": "1.1.0.20"
+              },
+              {
+                "content_sha256": "a1a22c130a68e39a2ec0153b6a27b1b5a151611b0a5d9a450204f6adb47a46a3",
+                "file_count": 1,
+                "published_at": "<migration>",
+                "resource_version": null,
+                "retained": false,
+                "sequence": "<sequence 1>",
+                "total_size": 23,
+                "version": "1.0.0.10"
+              }
+            ],
+            "next_before": null
+          }
+        },
+        "cache-control": "private, no-store",
+        "content-type": "application/json",
+        "status": 200
+      },
+      "limit_100": 200,
+      "limit_101": 400,
+      "limit_200": 400,
+      "limit_201": 400,
+      "one_entry": {
+        "body": {
+          "backend": "postgres",
+          "history": {
+            "entries": [
+              {
+                "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+                "file_count": 2,
+                "published_at": "2026-02-03T04:05:06Z",
+                "resource_version": "1.3.1",
+                "retained": true,
+                "sequence": "<sequence 3>",
+                "total_size": 72,
+                "version": "1.3.0/0123456789abcdef0123456789abcdef"
+              }
+            ],
+            "next_before": "<sequence 3>"
+          }
+        },
+        "cache-control": "private, no-store",
+        "content-type": "application/json",
+        "status": 200
+      }
+    }
+  },
+  "manifests": {
+    "api_database": {
+      "/by-hash/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/manifest": {
+        "code": "not_found",
+        "status": 404
+      },
+      "/by-hash/9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905/manifest": {
+        "body": {
+          "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+          "files": [
+            {
+              "name": "MasterCard.json",
+              "sha256": "828255ad2bb6475a885c823678f2fee7e213c8913e2e778534b13f09f1012eee",
+              "size": 51
+            },
+            {
+              "name": "MasterSkill.json",
+              "sha256": "95a34a139a987985e1cc6308bb9bbe21651ca5cce1ada72be2cc8c63733a7f4a",
+              "size": 21
+            }
+          ],
+          "resource_version": "1.3.1",
+          "schema_version": 1,
+          "scope": {
+            "environment": "contract",
+            "platform": "iOS",
+            "region": "jp"
+          },
+          "snapshot": "master-00000000000000000000000000000003",
+          "source_manifest": {
+            "files": [
+              {
+                "hash": "460da8d2d7ab41866d04a4f0ab5f43049a2a416116908cf4090f6af12bd93405",
+                "name": "MasterCard.bin",
+                "size": 96
+              },
+              {
+                "hash": "8bc2ab4c8e5da737c5d0e456953cbf9424931c87f5ecd634ec02a29d7ce5beb9",
+                "name": "MasterSkill.bin",
+                "size": 96
+              }
+            ],
+            "releaseVersion": "1.3.0.300",
+            "version": "1.3.0/0123456789abcdef0123456789abcdef"
+          },
+          "version": "1.3.0/0123456789abcdef0123456789abcdef"
+        },
+        "cache-control": "private, no-cache",
+        "content-type": "application/json",
+        "etag": "\"17f828764cd68ffd40857050e2cfbc4707a54bd57bb41ef7a33d6f2e7f2c89c4\"",
+        "status": 200,
+        "x-master-version": "1.3.0/0123456789abcdef0123456789abcdef"
+      },
+      "/manifest": {
+        "body": {
+          "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+          "files": [
+            {
+              "name": "MasterCard.json",
+              "sha256": "828255ad2bb6475a885c823678f2fee7e213c8913e2e778534b13f09f1012eee",
+              "size": 51
+            },
+            {
+              "name": "MasterSkill.json",
+              "sha256": "95a34a139a987985e1cc6308bb9bbe21651ca5cce1ada72be2cc8c63733a7f4a",
+              "size": 21
+            }
+          ],
+          "resource_version": "1.3.1",
+          "schema_version": 1,
+          "scope": {
+            "environment": "contract",
+            "platform": "iOS",
+            "region": "jp"
+          },
+          "snapshot": "master-00000000000000000000000000000003",
+          "source_manifest": {
+            "files": [
+              {
+                "hash": "460da8d2d7ab41866d04a4f0ab5f43049a2a416116908cf4090f6af12bd93405",
+                "name": "MasterCard.bin",
+                "size": 96
+              },
+              {
+                "hash": "8bc2ab4c8e5da737c5d0e456953cbf9424931c87f5ecd634ec02a29d7ce5beb9",
+                "name": "MasterSkill.bin",
+                "size": 96
+              }
+            ],
+            "releaseVersion": "1.3.0.300",
+            "version": "1.3.0/0123456789abcdef0123456789abcdef"
+          },
+          "version": "1.3.0/0123456789abcdef0123456789abcdef"
+        },
+        "cache-control": "private, no-cache",
+        "content-type": "application/json",
+        "etag": "\"17f828764cd68ffd40857050e2cfbc4707a54bd57bb41ef7a33d6f2e7f2c89c4\"",
+        "status": 200,
+        "x-master-version": "1.3.0/0123456789abcdef0123456789abcdef"
+      }
+    },
+    "registry_postgres": {
+      "/by-hash/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/manifest": {
+        "code": "not_found",
+        "status": 404
+      },
+      "/by-hash/9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905/manifest": {
+        "body": {
+          "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+          "files": [
+            {
+              "name": "MasterCard.json",
+              "sha256": "828255ad2bb6475a885c823678f2fee7e213c8913e2e778534b13f09f1012eee",
+              "size": 51
+            },
+            {
+              "name": "MasterSkill.json",
+              "sha256": "95a34a139a987985e1cc6308bb9bbe21651ca5cce1ada72be2cc8c63733a7f4a",
+              "size": 21
+            }
+          ],
+          "resource_version": "1.3.1",
+          "schema_version": 1,
+          "scope": {
+            "environment": "contract",
+            "platform": "iOS",
+            "region": "jp"
+          },
+          "snapshot": "master-9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+          "source_manifest": {
+            "files": [
+              {
+                "hash": "460da8d2d7ab41866d04a4f0ab5f43049a2a416116908cf4090f6af12bd93405",
+                "name": "MasterCard.bin",
+                "size": 96
+              },
+              {
+                "hash": "8bc2ab4c8e5da737c5d0e456953cbf9424931c87f5ecd634ec02a29d7ce5beb9",
+                "name": "MasterSkill.bin",
+                "size": 96
+              }
+            ],
+            "releaseVersion": "1.3.0.300",
+            "version": "1.3.0/0123456789abcdef0123456789abcdef"
+          },
+          "version": "1.3.0/0123456789abcdef0123456789abcdef"
+        },
+        "cache-control": "private, no-cache",
+        "content-type": "application/json",
+        "etag": "\"f7a9d79d5fd1b2a31c97cf7ea89d2dd4f879f565ef0790950b026e73fc15e8f4\"",
+        "status": 200,
+        "x-master-version": "1.3.0/0123456789abcdef0123456789abcdef"
+      },
+      "/manifest": {
+        "body": {
+          "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+          "files": [
+            {
+              "name": "MasterCard.json",
+              "sha256": "828255ad2bb6475a885c823678f2fee7e213c8913e2e778534b13f09f1012eee",
+              "size": 51
+            },
+            {
+              "name": "MasterSkill.json",
+              "sha256": "95a34a139a987985e1cc6308bb9bbe21651ca5cce1ada72be2cc8c63733a7f4a",
+              "size": 21
+            }
+          ],
+          "resource_version": "1.3.1",
+          "schema_version": 1,
+          "scope": {
+            "environment": "contract",
+            "platform": "iOS",
+            "region": "jp"
+          },
+          "snapshot": "master-9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+          "source_manifest": {
+            "files": [
+              {
+                "hash": "460da8d2d7ab41866d04a4f0ab5f43049a2a416116908cf4090f6af12bd93405",
+                "name": "MasterCard.bin",
+                "size": 96
+              },
+              {
+                "hash": "8bc2ab4c8e5da737c5d0e456953cbf9424931c87f5ecd634ec02a29d7ce5beb9",
+                "name": "MasterSkill.bin",
+                "size": 96
+              }
+            ],
+            "releaseVersion": "1.3.0.300",
+            "version": "1.3.0/0123456789abcdef0123456789abcdef"
+          },
+          "version": "1.3.0/0123456789abcdef0123456789abcdef"
+        },
+        "cache-control": "private, no-cache",
+        "content-type": "application/json",
+        "etag": "\"f7a9d79d5fd1b2a31c97cf7ea89d2dd4f879f565ef0790950b026e73fc15e8f4\"",
+        "status": 200,
+        "x-master-version": "1.3.0/0123456789abcdef0123456789abcdef"
+      },
+      "/snapshots/master-9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905/manifest": {
+        "body": {
+          "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+          "files": [
+            {
+              "name": "MasterCard.json",
+              "sha256": "828255ad2bb6475a885c823678f2fee7e213c8913e2e778534b13f09f1012eee",
+              "size": 51
+            },
+            {
+              "name": "MasterSkill.json",
+              "sha256": "95a34a139a987985e1cc6308bb9bbe21651ca5cce1ada72be2cc8c63733a7f4a",
+              "size": 21
+            }
+          ],
+          "resource_version": "1.3.1",
+          "schema_version": 1,
+          "scope": {
+            "environment": "contract",
+            "platform": "iOS",
+            "region": "jp"
+          },
+          "snapshot": "master-9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+          "source_manifest": {
+            "files": [
+              {
+                "hash": "460da8d2d7ab41866d04a4f0ab5f43049a2a416116908cf4090f6af12bd93405",
+                "name": "MasterCard.bin",
+                "size": 96
+              },
+              {
+                "hash": "8bc2ab4c8e5da737c5d0e456953cbf9424931c87f5ecd634ec02a29d7ce5beb9",
+                "name": "MasterSkill.bin",
+                "size": 96
+              }
+            ],
+            "releaseVersion": "1.3.0.300",
+            "version": "1.3.0/0123456789abcdef0123456789abcdef"
+          },
+          "version": "1.3.0/0123456789abcdef0123456789abcdef"
+        },
+        "cache-control": "private, no-cache",
+        "content-type": "application/json",
+        "etag": "\"f7a9d79d5fd1b2a31c97cf7ea89d2dd4f879f565ef0790950b026e73fc15e8f4\"",
+        "status": 200,
+        "x-master-version": "1.3.0/0123456789abcdef0123456789abcdef"
+      }
+    }
+  },
+  "tables": {
+    "api_database": {
+      "/by-hash/9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905/tables/MasterSkill": {
+        "body": [
+          {
+            "id": 7,
+            "rate": 0.5
+          }
+        ],
+        "cache-control": "private, max-age=31536000, immutable",
+        "content-type": "application/json",
+        "etag": "\"95a34a139a987985e1cc6308bb9bbe21651ca5cce1ada72be2cc8c63733a7f4a\"",
+        "status": 200,
+        "x-master-version": "1.3.0/0123456789abcdef0123456789abcdef"
+      }
+    },
+    "registry_postgres": {
+      "/snapshots/master-9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905/tables/MasterSkill/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef": {
+        "code": "not_found",
+        "status": 404
+      },
+      "/snapshots/master-9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905/tables/MasterSkill/95a34a139a987985e1cc6308bb9bbe21651ca5cce1ada72be2cc8c63733a7f4a": {
+        "body": [
+          {
+            "id": 7,
+            "rate": 0.5
+          }
+        ],
+        "cache-control": "private, max-age=31536000, immutable",
+        "content-type": "application/json",
+        "etag": "\"95a34a139a987985e1cc6308bb9bbe21651ca5cce1ada72be2cc8c63733a7f4a\"",
+        "status": 200,
+        "x-master-version": "1.3.0/0123456789abcdef0123456789abcdef"
+      }
+    }
+  }
+}

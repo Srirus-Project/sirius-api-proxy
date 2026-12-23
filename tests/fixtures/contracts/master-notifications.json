@@ -1,0 +1,38 @@
+{
+  "api": [
+    {
+      "body": "{\"scope\":{\"region\":\"jp\",\"environment\":\"contract\",\"platform\":\"iOS\"},\"content_sha256\":\"9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905\"}",
+      "headers": {
+        "accept": "*/*",
+        "authorization": "Bearer consumer-admin",
+        "content-length": "151",
+        "content-type": "application/json"
+      },
+      "request": "POST /internal/v1/master-data/sync"
+    }
+  ],
+  "registry_files": [
+    {
+      "body": "{\"scope\":{\"region\":\"jp\",\"environment\":\"contract\",\"platform\":\"iOS\"},\"content_sha256\":\"9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905\"}",
+      "headers": {
+        "accept": "*/*",
+        "authorization": "Bearer consumer-admin",
+        "content-length": "151",
+        "content-type": "application/json"
+      },
+      "request": "POST /internal/v1/master-data/sync"
+    }
+  ],
+  "registry_postgres": [
+    {
+      "body": "{\"scope\":{\"region\":\"jp\",\"environment\":\"contract-notify\",\"platform\":\"iOS\"},\"content_sha256\":\"130c4efc0d34a0d6804fb702258987e0885ed1285ca12176f8d5ae8b61d71e71\"}",
+      "headers": {
+        "accept": "*/*",
+        "authorization": "Bearer consumer-admin",
+        "content-length": "158",
+        "content-type": "application/json"
+      },
+      "request": "POST /internal/v1/master-data/sync"
+    }
+  ]
+}
