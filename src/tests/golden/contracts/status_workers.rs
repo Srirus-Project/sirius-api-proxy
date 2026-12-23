@@ -1,0 +1,208 @@
+//! What the internal routes of the API report about its Master workers.
+
+use super::{
+    assert_recorded, contract_scope, master_postgres::test_database, master_store, stable,
+};
+use crate::{
+    api,
+    client::GameClient,
+    config::Config,
+    region::Region,
+    tests::support::{
+        cdn_fixture, cdn_reply, client, fixture, maintenance_reply, master_fixture,
+        master_sync_settings, peer_http_server, regional_config, remote_master_config,
+        remote_master_manifest, standalone_registry_config, Reply, POSTGRES_TEST_LOCK,
+    },
+};
+use serde_json::{Map, Value};
+use std::{sync::Arc, time::Duration};
+
+const RECORD: &str = "status-workers.json";
+
+/// The documents of one route, in the order in which a worker reports them.
+struct Reports {
+    game: Arc<GameClient>,
+    route: &'static str,
+    documents: Map<String, Value>,
+}
+impl Reports {
+    fn new(game: &Arc<GameClient>, route: &'static str) -> Self {
+        Self {
+            game: game.clone(),
+            route,
+            documents: Map::new(),
+        }
+    }
+    async fn keep(&mut self, name: &str) {
+        let app = api::router(self.game.clone(), "api".into(), "internal".into());
+        let path = format!("/internal/v1/master-data/{}", self.route);
+        let (status, document) = crate::tests::support::get_json(&app, &path, "internal").await;
+        assert_eq!(status, 200);
+        self.documents.insert(name.into(), stable(document));
+    }
+    fn check(self, section: &str) {
+        assert_recorded(RECORD, section, &self.documents.into());
+    }
+}
+/// Polls an update once: it has reported its start and waits for the first answer.
+async fn begin(update: impl std::future::Future) {
+    assert!(tokio::time::timeout(Duration::ZERO, update).await.is_err());
+}
+/// A receiver that already asks a worker to stop.
+fn stopped() -> tokio::sync::watch::Receiver<bool> {
+    tokio::sync::watch::channel(true).1
+}
+fn store_config(store: &std::path::Path) -> Config {
+    let mut cfg = regional_config(Region::Jp);
+    cfg.environment = contract_scope().environment;
+    cfg.master_directory = Some(store.to_owned());
+    cfg
+}
+
+#[tokio::test]
+async fn updater_status_documents_are_recorded() {
+    let root = tempfile::tempdir().unwrap();
+    let cdn = cdn_fixture(vec![
+        cdn_reply(remote_master_manifest()),
+        cdn_reply(master_fixture().2.to_vec()),
+    ])
+    .await;
+    let version = || Reply::version().header("x-asset-version", r#"{"version":"1.3.1","iOS":"h"}"#);
+    let game = fixture(vec![
+        version(),
+        version(),
+        version(),
+        maintenance_reply("2"),
+    ])
+    .await;
+    let cfg = remote_master_config(&cdn, root.path());
+    let game = client(&game, cfg.clone());
+    let updater = crate::master_update::MasterUpdater::new(&cfg, game.clone()).unwrap();
+    let mut reports = Reports::new(&game, "updater");
+    reports.keep("pending").await;
+    updater.update_once().await.unwrap();
+    reports.keep("updated").await;
+    updater.update_once().await.unwrap();
+    reports.keep("unchanged").await;
+    updater.update_once().await.unwrap_err();
+    reports.keep("failed").await;
+    begin(updater.update_once()).await;
+    reports.keep("running").await;
+    reports.check("updater");
+}
+
+#[tokio::test]
+async fn sync_status_documents_are_recorded() {
+    let owner = master_store();
+    let mut registry = standalone_registry_config(owner.path().to_owned());
+    registry.scope = contract_scope();
+    let (origin, server) = peer_http_server(registry.prepare().unwrap().router).await;
+    let consumer = tempfile::tempdir().unwrap();
+    let mut cfg = store_config(consumer.path());
+    cfg.master_sync = Some(master_sync_settings(origin));
+    let game = GameClient::new(cfg.clone()).unwrap();
+    let syncer = crate::master_sync::Syncer::new(&cfg, game.clone()).unwrap();
+    let mut reports = Reports::new(&game, "updater");
+    reports.keep("pending").await;
+    begin(syncer.update_once()).await;
+    reports.keep("running").await;
+    syncer.update_once().await.unwrap();
+    reports.keep("updated").await;
+    syncer.update_once().await.unwrap();
+    reports.keep("unchanged").await;
+    server.abort();
+    std::fs::remove_file(owner.path().join("CURRENT")).unwrap();
+    syncer.update_once().await.unwrap_err();
+    reports.keep("failed").await;
+    reports.check("sync");
+}
+
+/// The Git tests of this repository run where the service runs Git itself.
+#[cfg(unix)]
+#[tokio::test]
+async fn git_status_documents_are_recorded() {
+    let store = master_store();
+    let state = tempfile::tempdir().unwrap();
+    let mut cfg = store_config(store.path());
+    cfg.master_git = Some(
+        yaml_serde::from_str(&format!(
+            "state_directory: {}",
+            state.path().join("git").display()
+        ))
+        .unwrap(),
+    );
+    let game = GameClient::new(cfg.clone()).unwrap();
+    let mut worker = crate::master_git_worker::Worker::new(&cfg, game.clone()).unwrap();
+    let mut reports = Reports::new(&game, "git");
+    reports.keep("pending").await;
+    let pointer = store.path().join("CURRENT");
+    let snapshot = std::fs::read(&pointer).unwrap();
+    std::fs::remove_file(&pointer).unwrap();
+    assert!(worker.update_once().await.is_err());
+    reports.keep("failed_first").await;
+    std::fs::write(&pointer, snapshot).unwrap();
+    worker.update_once().await.unwrap();
+    reports.keep("ready").await;
+    begin(worker.update_once()).await;
+    reports.keep("running").await;
+    worker.run(stopped()).await;
+    reports.keep("stopped").await;
+    reports.check("git");
+}
+
+fn database_worker(
+    cfg: &mut Config,
+    connection: crate::master_database::Config,
+) -> (Arc<GameClient>, crate::master_database_worker::Worker) {
+    cfg.master_database = Some(crate::master_database_worker::Config {
+        connection,
+        interval_seconds: 3600,
+    });
+    let game = GameClient::new(cfg.clone()).unwrap();
+    let worker = crate::master_database_worker::Worker::new(cfg, game.clone()).unwrap();
+    (game, worker)
+}
+
+#[tokio::test]
+async fn database_status_documents_without_a_database_are_recorded() {
+    let store = master_store();
+    let mut cfg = store_config(store.path());
+    let (game, mut worker) =
+        database_worker(&mut cfg, super::master_routes::unreachable_database());
+    let mut reports = Reports::new(&game, "database");
+    reports.keep("pending").await;
+    begin(worker.update_once()).await;
+    reports.keep("running").await;
+    std::fs::remove_file(store.path().join("CURRENT")).unwrap();
+    assert!(worker.update_once().await.is_err());
+    reports.keep("failed_first").await;
+    worker.run(stopped()).await;
+    reports.keep("stopped").await;
+    reports.check("database");
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
+async fn database_status_documents_after_a_publication_are_recorded() {
+    let _database_guard = POSTGRES_TEST_LOCK.lock().await;
+    let store = master_store();
+    let mut cfg = store_config(store.path());
+    cfg.environment = format!("contract-{}", uuid::Uuid::new_v4().simple());
+    let (game, mut worker) = database_worker(&mut cfg, test_database());
+    let mut reports = Reports::new(&game, "database");
+    worker.update_once().await.unwrap();
+    reports.keep("changed").await;
+    worker.update_once().await.unwrap();
+    reports.keep("unchanged").await;
+    std::fs::remove_file(store.path().join("CURRENT")).unwrap();
+    assert!(worker.update_once().await.is_err());
+    reports.keep("failed").await;
+    worker.run(stopped()).await;
+    reports.keep("stopped").await;
+    // The scope of this run is part of the content hash.
+    for document in reports.documents.values_mut() {
+        let hash = document["last_success"]["content_sha256"].take();
+        assert!(crate::master_registry::hash_valid(hash.as_str().unwrap()));
+    }
+    reports.check("database_published");
+}

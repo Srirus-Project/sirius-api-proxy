@@ -1,0 +1,440 @@
+{
+  "health": {
+    "body": {
+      "service": "sirius-api-proxy",
+      "status": "ok",
+      "uptime_secs": null,
+      "version": null
+    },
+    "status": 200
+  },
+  "idle": {
+    "accounts": {
+      "body": {
+        "accounts": [
+          {
+            "active_calls": 0,
+            "consecutive_failures": 0,
+            "cooldown_remaining_seconds": 0,
+            "disabled": false,
+            "name": "one"
+          },
+          {
+            "active_calls": 0,
+            "consecutive_failures": 0,
+            "cooldown_remaining_seconds": 0,
+            "disabled": false,
+            "name": "two"
+          }
+        ],
+        "generation": 1,
+        "path": {
+          "attributed": false,
+          "cooldown_remaining_ms": 0,
+          "failures": 0,
+          "state": "closed"
+        }
+      },
+      "status": 200
+    },
+    "database_disabled": {
+      "body": {
+        "status": "disabled"
+      },
+      "status": 200
+    },
+    "git_disabled": {
+      "body": {
+        "status": "disabled"
+      },
+      "status": 200
+    },
+    "global_snapshot_before_the_first_version": {
+      "body": {
+        "code": "snapshot_unavailable",
+        "error": "resource snapshot is unavailable"
+      },
+      "status": 503
+    },
+    "nodes": {
+      "body": {
+        "enabled": true,
+        "targets": [
+          {
+            "cooldown_remaining_ms": 0,
+            "failures": 0,
+            "name": "local",
+            "priority": 0,
+            "probing": false
+          },
+          {
+            "cooldown_remaining_ms": 0,
+            "failures": 0,
+            "name": "other",
+            "priority": 10,
+            "probing": false
+          }
+        ]
+      },
+      "status": 200
+    },
+    "nodes_disabled": {
+      "body": {
+        "enabled": false
+      },
+      "status": 200
+    },
+    "snapshot_before_the_first_version": {
+      "body": {
+        "code": "snapshot_unavailable",
+        "error": "resource snapshot is unavailable"
+      },
+      "status": 503
+    },
+    "updater_disabled": {
+      "body": {
+        "status": "disabled"
+      },
+      "status": 200
+    }
+  },
+  "protocol": {
+    "en": {
+      "body": {
+        "codec": "native",
+        "family": "global",
+        "files": 48,
+        "generation": 1,
+        "loaded_at": "<time>",
+        "native_sha256": "b81bb2bbec1a71bf8334fd042d5b11815492d1cc3cc7e7d8067b882bd179e938",
+        "sha256": "b81bb2bbec1a71bf8334fd042d5b11815492d1cc3cc7e7d8067b882bd179e938",
+        "source": "proto",
+        "version": "1.0.3"
+      },
+      "status": 200
+    },
+    "jp": {
+      "body": {
+        "codec": "native",
+        "family": "jp",
+        "files": 47,
+        "generation": 1,
+        "loaded_at": "<time>",
+        "native_sha256": "40533a81d6a42bab3cece76de04a7e4e836b3ade6db1c62d72d9e3bfb2fbf120",
+        "sha256": "40533a81d6a42bab3cece76de04a7e4e836b3ade6db1c62d72d9e3bfb2fbf120",
+        "source": "proto",
+        "version": "1.0.4"
+      },
+      "status": 200
+    }
+  },
+  "regions": {
+    "en": {
+      "body": {
+        "regions": [
+          {
+            "area_id": null,
+            "capability": "jp_proxy",
+            "master_data": true,
+            "operations": {
+              "account_identity": "live_verified",
+              "account_login": "static_credentials",
+              "announcements": "live_verified",
+              "challenge_ranking": "live_verified",
+              "event_deck": "live_verified",
+              "event_ranking": "live_verified",
+              "music_ranking": "live_verified",
+              "player_data": "live_verified",
+              "profile": "live_verified",
+              "servers": "unsupported",
+              "version": "live_verified"
+            },
+            "protocol_family": "jp",
+            "region": "jp",
+            "reserved": false
+          },
+          {
+            "area_id": "2",
+            "capability": "global_proxy",
+            "master_data": true,
+            "operations": {
+              "account_identity": "implemented_unverified",
+              "account_login": "live_verified",
+              "announcements": "live_verified",
+              "challenge_ranking": "implemented_unverified",
+              "event_deck": "implemented_unverified",
+              "event_ranking": "implemented_unverified",
+              "music_ranking": "live_verified",
+              "player_data": "live_verified",
+              "profile": "live_verified",
+              "servers": "live_verified",
+              "version": "live_verified"
+            },
+            "protocol_family": "global",
+            "region": "hk",
+            "reserved": false
+          },
+          {
+            "area_id": "3",
+            "capability": "global_proxy",
+            "master_data": true,
+            "operations": {
+              "account_identity": "implemented_unverified",
+              "account_login": "live_verified",
+              "announcements": "live_verified",
+              "challenge_ranking": "implemented_unverified",
+              "event_deck": "implemented_unverified",
+              "event_ranking": "implemented_unverified",
+              "music_ranking": "live_verified",
+              "player_data": "live_verified",
+              "profile": "live_verified",
+              "servers": "live_verified",
+              "version": "live_verified"
+            },
+            "protocol_family": "global",
+            "region": "en",
+            "reserved": false
+          },
+          {
+            "area_id": "4",
+            "capability": "global_proxy",
+            "master_data": true,
+            "operations": {
+              "account_identity": "implemented_unverified",
+              "account_login": "live_verified",
+              "announcements": "live_verified",
+              "challenge_ranking": "implemented_unverified",
+              "event_deck": "implemented_unverified",
+              "event_ranking": "implemented_unverified",
+              "music_ranking": "live_verified",
+              "player_data": "live_verified",
+              "profile": "live_verified",
+              "servers": "live_verified",
+              "version": "live_verified"
+            },
+            "protocol_family": "global",
+            "region": "kr",
+            "reserved": false
+          },
+          {
+            "area_id": null,
+            "capability": "reserved",
+            "master_data": false,
+            "operations": {
+              "account_identity": "reserved",
+              "account_login": "reserved",
+              "announcements": "reserved",
+              "challenge_ranking": "reserved",
+              "event_deck": "reserved",
+              "event_ranking": "reserved",
+              "music_ranking": "reserved",
+              "player_data": "reserved",
+              "profile": "reserved",
+              "servers": "reserved",
+              "version": "reserved"
+            },
+            "protocol_family": "cn",
+            "region": "cn",
+            "reserved": true
+          }
+        ],
+        "selected": "en"
+      },
+      "status": 200
+    },
+    "jp": {
+      "body": {
+        "regions": [
+          {
+            "area_id": null,
+            "capability": "jp_proxy",
+            "master_data": true,
+            "operations": {
+              "account_identity": "live_verified",
+              "account_login": "static_credentials",
+              "announcements": "live_verified",
+              "challenge_ranking": "live_verified",
+              "event_deck": "live_verified",
+              "event_ranking": "live_verified",
+              "music_ranking": "live_verified",
+              "player_data": "live_verified",
+              "profile": "live_verified",
+              "servers": "unsupported",
+              "version": "live_verified"
+            },
+            "protocol_family": "jp",
+            "region": "jp",
+            "reserved": false
+          },
+          {
+            "area_id": "2",
+            "capability": "global_proxy",
+            "master_data": true,
+            "operations": {
+              "account_identity": "implemented_unverified",
+              "account_login": "live_verified",
+              "announcements": "live_verified",
+              "challenge_ranking": "implemented_unverified",
+              "event_deck": "implemented_unverified",
+              "event_ranking": "implemented_unverified",
+              "music_ranking": "live_verified",
+              "player_data": "live_verified",
+              "profile": "live_verified",
+              "servers": "live_verified",
+              "version": "live_verified"
+            },
+            "protocol_family": "global",
+            "region": "hk",
+            "reserved": false
+          },
+          {
+            "area_id": "3",
+            "capability": "global_proxy",
+            "master_data": true,
+            "operations": {
+              "account_identity": "implemented_unverified",
+              "account_login": "live_verified",
+              "announcements": "live_verified",
+              "challenge_ranking": "implemented_unverified",
+              "event_deck": "implemented_unverified",
+              "event_ranking": "implemented_unverified",
+              "music_ranking": "live_verified",
+              "player_data": "live_verified",
+              "profile": "live_verified",
+              "servers": "live_verified",
+              "version": "live_verified"
+            },
+            "protocol_family": "global",
+            "region": "en",
+            "reserved": false
+          },
+          {
+            "area_id": "4",
+            "capability": "global_proxy",
+            "master_data": true,
+            "operations": {
+              "account_identity": "implemented_unverified",
+              "account_login": "live_verified",
+              "announcements": "live_verified",
+              "challenge_ranking": "implemented_unverified",
+              "event_deck": "implemented_unverified",
+              "event_ranking": "implemented_unverified",
+              "music_ranking": "live_verified",
+              "player_data": "live_verified",
+              "profile": "live_verified",
+              "servers": "live_verified",
+              "version": "live_verified"
+            },
+            "protocol_family": "global",
+            "region": "kr",
+            "reserved": false
+          },
+          {
+            "area_id": null,
+            "capability": "reserved",
+            "master_data": false,
+            "operations": {
+              "account_identity": "reserved",
+              "account_login": "reserved",
+              "announcements": "reserved",
+              "challenge_ranking": "reserved",
+              "event_deck": "reserved",
+              "event_ranking": "reserved",
+              "music_ranking": "reserved",
+              "player_data": "reserved",
+              "profile": "reserved",
+              "servers": "reserved",
+              "version": "reserved"
+            },
+            "protocol_family": "cn",
+            "region": "cn",
+            "reserved": true
+          }
+        ],
+        "selected": "jp"
+      },
+      "status": 200
+    }
+  },
+  "system": {
+    "en": {
+      "body": {
+        "area_id": "3",
+        "observation": {
+          "application_code": null,
+          "grpc_status": 0,
+          "maintenance": false,
+          "master_version": "1.0.0.100",
+          "observed_at": "<time>",
+          "resource_version": "1.0.0.104",
+          "server_time": null
+        },
+        "platform": "Android",
+        "protocol_family": "global",
+        "region": "en",
+        "status": "available",
+        "supported_rpcs": [
+          "/app.masterdata.MasterdataService/Version",
+          "/app.playerlogin.PlayerLoginService/GetServerList",
+          "/app.announcement.AnnouncementService/GetList",
+          "/app.announcement.AnnouncementService/Get",
+          "/app.friend.FriendService/FindByProfileID",
+          "/app.event.EventService/GetRankingList",
+          "/app.event.EventService/GetDeck",
+          "/app.livemusic.LiveMusicService/GetRanking",
+          "/app.event.EventService/GetChallengeMusicRanking",
+          "/app.player.PlayerService/GetPlayerData"
+        ]
+      },
+      "status": 200
+    },
+    "jp": {
+      "body": {
+        "area_id": null,
+        "observation": {
+          "application_code": null,
+          "grpc_status": 0,
+          "maintenance": false,
+          "master_version": "master-fixture",
+          "observed_at": "<time>",
+          "resource_version": null,
+          "server_time": null
+        },
+        "platform": "iOS",
+        "protocol_family": "jp",
+        "region": "jp",
+        "status": "available",
+        "supported_rpcs": [
+          "/app.masterdata.MasterdataService/Version",
+          "/app.announcement.AnnouncementService/GetList",
+          "/app.announcement.AnnouncementService/Get",
+          "/app.friend.FriendService/FindByProfileID",
+          "/app.event.EventService/GetRankingList",
+          "/app.event.EventService/GetDeck",
+          "/app.livemusic.LiveMusicService/GetRanking",
+          "/app.event.EventService/GetChallengeMusicRanking",
+          "/app.player.PlayerService/Whoami",
+          "/app.player.PlayerService/GetPlayerData"
+        ]
+      },
+      "status": 200
+    },
+    "unavailable": {
+      "body": {
+        "observation": {
+          "application_code": null,
+          "grpc_status": 13,
+          "maintenance": false,
+          "master_version": null,
+          "observed_at": "<time>",
+          "resource_version": null,
+          "server_time": null
+        },
+        "platform": "iOS",
+        "region": "jp",
+        "status": "unavailable"
+      },
+      "status": 200
+    }
+  }
+}

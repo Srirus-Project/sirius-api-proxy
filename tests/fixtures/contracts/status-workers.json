@@ -1,0 +1,195 @@
+{
+  "database": {
+    "failed_first": {
+      "checked_at": "<time>",
+      "error_code": "snapshot",
+      "last_success": null,
+      "status": "failed"
+    },
+    "pending": {
+      "status": "pending"
+    },
+    "running": {
+      "last_success": null,
+      "status": "running"
+    },
+    "stopped": {
+      "last_success": null,
+      "status": "stopped"
+    }
+  },
+  "database_published": {
+    "changed": {
+      "checked_at": "<time>",
+      "last_success": {
+        "bytes": 72,
+        "changed": true,
+        "content_sha256": null,
+        "tables": 2
+      },
+      "status": "ready"
+    },
+    "failed": {
+      "checked_at": "<time>",
+      "error_code": "snapshot",
+      "last_success": {
+        "bytes": 72,
+        "changed": false,
+        "content_sha256": null,
+        "tables": 2
+      },
+      "status": "failed"
+    },
+    "stopped": {
+      "last_success": {
+        "bytes": 72,
+        "changed": false,
+        "content_sha256": null,
+        "tables": 2
+      },
+      "status": "stopped"
+    },
+    "unchanged": {
+      "checked_at": "<time>",
+      "last_success": {
+        "bytes": 72,
+        "changed": false,
+        "content_sha256": null,
+        "tables": 2
+      },
+      "status": "ready"
+    }
+  },
+  "git": {
+    "failed_first": {
+      "checked_at": "<time>",
+      "error_code": "snapshot",
+      "last_success": null,
+      "status": "failed"
+    },
+    "pending": {
+      "status": "pending"
+    },
+    "ready": {
+      "checked_at": "<time>",
+      "last_success": {
+        "changed": true,
+        "commit": "<commit>",
+        "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+        "remote_verified": false
+      },
+      "status": "ready"
+    },
+    "running": {
+      "last_success": {
+        "changed": true,
+        "commit": "<commit>",
+        "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+        "remote_verified": false
+      },
+      "status": "running"
+    },
+    "stopped": {
+      "last_success": {
+        "changed": true,
+        "commit": "<commit>",
+        "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+        "remote_verified": false
+      },
+      "status": "stopped"
+    }
+  },
+  "sync": {
+    "failed": {
+      "error": "Master owner request failed",
+      "mode": "sync",
+      "status": "failed"
+    },
+    "pending": {
+      "status": "pending"
+    },
+    "running": {
+      "mode": "sync",
+      "status": "running"
+    },
+    "unchanged": {
+      "completed_at": "<time>",
+      "mode": "sync",
+      "result": {
+        "action": "unchanged",
+        "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905"
+      },
+      "status": "ready"
+    },
+    "updated": {
+      "completed_at": "<time>",
+      "mode": "sync",
+      "result": {
+        "action": "updated",
+        "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+        "downloaded_files": 2,
+        "receipt": {
+          "json_bytes": 72,
+          "region": "jp",
+          "resource_version": "1.3.1",
+          "snapshot": "<snapshot>",
+          "source": "registry",
+          "tables": 2,
+          "version": "1.3.0/0123456789abcdef0123456789abcdef"
+        },
+        "reused_files": 0
+      },
+      "status": "ready"
+    }
+  },
+  "updater": {
+    "failed": {
+      "completed_at": "<time>",
+      "error": "Master version or approved CDN credential is unavailable",
+      "started_at": "<time>",
+      "status": "failed"
+    },
+    "pending": {
+      "status": "pending"
+    },
+    "running": {
+      "started_at": "<time>",
+      "status": "running"
+    },
+    "unchanged": {
+      "completed_at": "<time>",
+      "result": {
+        "action": "unchanged",
+        "current": {
+          "region": "jp",
+          "resource_version": "1.3.1",
+          "snapshot": "<snapshot>",
+          "source": "remote",
+          "tables": [
+            "MasterFixture"
+          ],
+          "version": "master-fixture"
+        }
+      },
+      "started_at": "<time>",
+      "status": "ready"
+    },
+    "updated": {
+      "completed_at": "<time>",
+      "result": {
+        "action": "updated",
+        "receipt": {
+          "json_bytes": 52,
+          "region": "jp",
+          "resource_version": "1.3.1",
+          "snapshot": "<snapshot>",
+          "source": "remote",
+          "tables": 1,
+          "version": "master-fixture"
+        }
+      },
+      "started_at": "<time>",
+      "status": "ready"
+    }
+  }
+}

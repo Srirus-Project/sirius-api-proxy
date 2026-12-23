@@ -15,6 +15,10 @@ mod peer_executor;
 mod peer_wire;
 mod recorder;
 mod resource_snapshots;
+mod status_dispatch;
+mod status_registry;
+mod status_service;
+mod status_workers;
 
 use crate::{
     master_registry::Scope,
@@ -43,6 +47,27 @@ fn assert_recorded(name: &str, section: &str, actual: &Value) {
         "{section:?} of {name} differs; this build answers\n{}",
         serde_json::to_string_pretty(actual).unwrap()
     );
+}
+/// Replaces what differs from one run to the next, so that everything else can be recorded.
+fn stable(value: Value) -> Value {
+    let hex =
+        |text: &str, length| text.len() == length && text.bytes().all(|b| b.is_ascii_hexdigit());
+    match value {
+        Value::String(text) => {
+            if chrono::DateTime::parse_from_rfc3339(&text).is_ok() {
+                "<time>".into()
+            } else if text.strip_prefix("master-").is_some_and(|id| hex(id, 32)) {
+                "<snapshot>".into()
+            } else if hex(&text, 40) {
+                "<commit>".into()
+            } else {
+                text.into()
+            }
+        }
+        Value::Array(items) => items.into_iter().map(stable).collect(),
+        Value::Object(fields) => fields.into_iter().map(|(k, v)| (k, stable(v))).collect(),
+        other => other,
+    }
 }
 /// A copy of the recorded Master store: three publications of synthetic tables. The oldest is a
 /// 1.1 snapshot without an index, a region and a predecessor record.

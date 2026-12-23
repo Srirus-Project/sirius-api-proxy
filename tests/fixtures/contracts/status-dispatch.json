@@ -1,0 +1,336 @@
+{
+  "entries": {
+    "/entries": {
+      "entries": [
+        {
+          "entry": {
+            "identity": {
+              "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+              "environment": "release",
+              "platform": "iOS",
+              "platform_hash": "0123456789abcdef0123456789abcdef",
+              "profile_revision": "2026-01",
+              "request": {
+                "operation": "update",
+                "profile": "full",
+                "region": "jp"
+              },
+              "require_full_catalog": true,
+              "require_full_export": true,
+              "require_publication": false,
+              "resource_version": "1.3.3"
+            },
+            "state": {
+              "job_id": "00000000-0000-4000-8000-000000000002",
+              "state": "submitted"
+            }
+          },
+          "key": "sirius-07822ca43aba10c37201622069f6772520e8a9cb1b8bf441968a22d099fbe5f3"
+        },
+        {
+          "entry": {
+            "identity": {
+              "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+              "environment": "release",
+              "platform": "iOS",
+              "platform_hash": "0123456789abcdef0123456789abcdef",
+              "profile_revision": "2026-01",
+              "request": {
+                "operation": "update",
+                "profile": "full",
+                "region": "jp"
+              },
+              "require_full_catalog": true,
+              "require_full_export": true,
+              "require_publication": false,
+              "resource_version": "1.3.4"
+            },
+            "state": {
+              "first_attempt_at": "2026-01-02T03:04:05.123456Z",
+              "state": "sending"
+            }
+          },
+          "key": "sirius-15d0e2aa860a058584e0514396c15a126308abd6a28b9861d396b4369d5bce7b"
+        },
+        {
+          "entry": {
+            "identity": {
+              "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+              "environment": "release",
+              "platform": "Android",
+              "platform_hash": "0123456789abcdef0123456789abcdef",
+              "profile_revision": "2026-01",
+              "request": {
+                "operation": "update",
+                "profile": "full",
+                "region": "jp"
+              },
+              "require_full_catalog": true,
+              "require_full_export": false,
+              "require_publication": true,
+              "resource_version": "1.3.7"
+            },
+            "state": {
+              "state": "pending"
+            }
+          },
+          "key": "sirius-86465ead6b19d2a56261a81d2a7d4529ff8b46bd388446fd3117bdd81c055612"
+        },
+        {
+          "entry": {
+            "identity": {
+              "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+              "environment": "release",
+              "platform": "iOS",
+              "platform_hash": "0123456789abcdef0123456789abcdef",
+              "profile_revision": "2026-01",
+              "request": {
+                "operation": "update",
+                "profile": "full",
+                "region": "jp"
+              },
+              "require_full_catalog": true,
+              "require_full_export": true,
+              "require_publication": false,
+              "resource_version": "1.3.6"
+            },
+            "state": {
+              "code": "job_failed",
+              "job_id": "00000000-0000-4000-8000-000000000006",
+              "state": "failed"
+            }
+          },
+          "key": "sirius-ab1291d1488d8e0102e20c64f54b579a34bd459d3f37fa4755e52c2ed3837f1c"
+        },
+        {
+          "entry": {
+            "identity": {
+              "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+              "environment": "release",
+              "platform": "iOS",
+              "platform_hash": "0123456789abcdef0123456789abcdef",
+              "profile_revision": "2026-01",
+              "request": {
+                "operation": "update",
+                "profile": "full",
+                "region": "jp"
+              },
+              "require_full_catalog": true,
+              "require_full_export": true,
+              "require_publication": false,
+              "resource_version": "1.3.2"
+            },
+            "state": {
+              "catalog_sha256": "652f55016243bf1b9f1bbea46d5749ef892dbe394e46de9d66ab1aacf0b4af57",
+              "job_id": "00000000-0000-4000-8000-000000000004",
+              "publication_id": null,
+              "state": "completed"
+            }
+          },
+          "key": "sirius-e11cf92076c7b25e5330aa5cb0bf5e84754f889bfc7f1dbf6d11d176f474e1a1"
+        },
+        {
+          "entry": {
+            "identity": {
+              "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+              "environment": "release",
+              "platform": "iOS",
+              "platform_hash": "0123456789abcdef0123456789abcdef",
+              "profile_revision": "2026-01",
+              "request": {
+                "operation": "update",
+                "profile": "full",
+                "region": "jp"
+              },
+              "require_full_catalog": true,
+              "require_full_export": true,
+              "require_publication": false,
+              "resource_version": "1.3.1"
+            },
+            "state": {
+              "catalog_sha256": "652f55016243bf1b9f1bbea46d5749ef892dbe394e46de9d66ab1aacf0b4af57",
+              "job_id": "00000000-0000-4000-8000-000000000005",
+              "publication_id": "00000000-0000-4000-8000-0000000000aa",
+              "state": "completed"
+            }
+          },
+          "key": "sirius-e7f8595187dda48575d1993869cef6b1133308f2f568e5116a9857e6b73d906a"
+        },
+        {
+          "entry": {
+            "identity": {
+              "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+              "environment": "release",
+              "platform": "iOS",
+              "platform_hash": "0123456789abcdef0123456789abcdef",
+              "profile_revision": "2026-01",
+              "request": {
+                "operation": "update",
+                "profile": "full",
+                "region": "jp"
+              },
+              "require_full_catalog": true,
+              "require_full_export": true,
+              "require_publication": false,
+              "resource_version": "1.3.5"
+            },
+            "state": {
+              "code": "submission_ambiguous",
+              "job_id": null,
+              "state": "failed"
+            }
+          },
+          "key": "sirius-ff48f3d327c9599c743980e685461e6cad3b3ba358e64d3f66fa26e6ebf9ddba"
+        }
+      ],
+      "next_after": null,
+      "status": "ready",
+      "total": 7
+    },
+    "/entries/sirius-07822ca43aba10c37201622069f6772520e8a9cb1b8bf441968a22d099fbe5f3": {
+      "archived": false,
+      "entry": {
+        "identity": {
+          "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+          "environment": "release",
+          "platform": "iOS",
+          "platform_hash": "0123456789abcdef0123456789abcdef",
+          "profile_revision": "2026-01",
+          "request": {
+            "operation": "update",
+            "profile": "full",
+            "region": "jp"
+          },
+          "require_full_catalog": true,
+          "require_full_export": true,
+          "require_publication": false,
+          "resource_version": "1.3.3"
+        },
+        "state": {
+          "job_id": "00000000-0000-4000-8000-000000000002",
+          "state": "submitted"
+        }
+      },
+      "key": "sirius-07822ca43aba10c37201622069f6772520e8a9cb1b8bf441968a22d099fbe5f3"
+    },
+    "/entries/sirius-fbc8a768a36b3c8faf5ed92cf998b291ab0ca24323ca1c426b23b356d247d4fa": {
+      "archived": true,
+      "entry": {
+        "identity": {
+          "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+          "environment": "release",
+          "platform": "iOS",
+          "platform_hash": "0123456789abcdef0123456789abcdef",
+          "profile_revision": "2026-01",
+          "request": {
+            "operation": "update",
+            "profile": "full",
+            "region": "jp"
+          },
+          "require_full_catalog": true,
+          "require_full_export": true,
+          "require_publication": false,
+          "resource_version": "1.2.9"
+        },
+        "state": {
+          "catalog_sha256": "652f55016243bf1b9f1bbea46d5749ef892dbe394e46de9d66ab1aacf0b4af57",
+          "job_id": "00000000-0000-4000-8000-000000000009",
+          "publication_id": null,
+          "state": "completed"
+        }
+      },
+      "key": "sirius-fbc8a768a36b3c8faf5ed92cf998b291ab0ca24323ca1c426b23b356d247d4fa"
+    },
+    "/entries?limit=1": {
+      "entries": [
+        {
+          "entry": {
+            "identity": {
+              "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+              "environment": "release",
+              "platform": "iOS",
+              "platform_hash": "0123456789abcdef0123456789abcdef",
+              "profile_revision": "2026-01",
+              "request": {
+                "operation": "update",
+                "profile": "full",
+                "region": "jp"
+              },
+              "require_full_catalog": true,
+              "require_full_export": true,
+              "require_publication": false,
+              "resource_version": "1.3.3"
+            },
+            "state": {
+              "job_id": "00000000-0000-4000-8000-000000000002",
+              "state": "submitted"
+            }
+          },
+          "key": "sirius-07822ca43aba10c37201622069f6772520e8a9cb1b8bf441968a22d099fbe5f3"
+        }
+      ],
+      "next_after": "sirius-07822ca43aba10c37201622069f6772520e8a9cb1b8bf441968a22d099fbe5f3",
+      "status": "ready",
+      "total": 7
+    }
+  },
+  "status": {
+    "idle": {
+      "cycle_started_at": null,
+      "entries": {
+        "busy_retrying": 0,
+        "capacity": 16,
+        "completed": 2,
+        "failed": 2,
+        "pending": 1,
+        "sending": 1,
+        "submitted": 1,
+        "total": 7
+      },
+      "failed_by_code": {
+        "job_failed": 1,
+        "submission_ambiguous": 1
+      },
+      "last_cycle_at": "<time>",
+      "last_observation": {
+        "at": "<time>",
+        "resource_version": "1.3.1",
+        "result": "recorded"
+      },
+      "last_reconcile": {
+        "at": "<time>",
+        "batch": 3,
+        "result": "completed",
+        "transport_errors": 1
+      },
+      "next_cycle_at": "<time>",
+      "status": "idle",
+      "stop_reason": null,
+      "updated_at": "<time>"
+    },
+    "pending": {
+      "cycle_started_at": null,
+      "entries": {
+        "busy_retrying": 0,
+        "capacity": 16,
+        "completed": 2,
+        "failed": 2,
+        "pending": 1,
+        "sending": 1,
+        "submitted": 1,
+        "total": 7
+      },
+      "failed_by_code": {
+        "job_failed": 1,
+        "submission_ambiguous": 1
+      },
+      "last_cycle_at": null,
+      "last_observation": null,
+      "last_reconcile": null,
+      "next_cycle_at": null,
+      "status": "pending",
+      "stop_reason": null,
+      "updated_at": "<time>"
+    }
+  }
+}
