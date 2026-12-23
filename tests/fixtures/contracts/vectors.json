@@ -1,0 +1,62 @@
+{
+  "dispatch_identity": {
+    "identity": {
+      "destination_sha256": "3526ca5b298f1e1398baa8f96416821ed873e4c3e5a07ee00bd04c4204f7f886",
+      "request": {
+        "region": "jp",
+        "profile": "full",
+        "operation": "update"
+      },
+      "profile_revision": "2026-01",
+      "environment": "release",
+      "platform": "iOS",
+      "resource_version": "1.3.1",
+      "platform_hash": "0123456789abcdef0123456789abcdef",
+      "require_full_catalog": true,
+      "require_full_export": true,
+      "require_publication": false
+    },
+    "key": "sirius-e7f8595187dda48575d1993869cef6b1133308f2f568e5116a9857e6b73d906a"
+  },
+  "protocol_bundles": [
+    {
+      "directory": "protocol/sirius/1.0.4",
+      "family": "jp",
+      "version": "1.0.4",
+      "sha256": "40533a81d6a42bab3cece76de04a7e4e836b3ade6db1c62d72d9e3bfb2fbf120"
+    },
+    {
+      "directory": "protocol/global/1.0.3",
+      "family": "global",
+      "version": "1.0.3",
+      "sha256": "b81bb2bbec1a71bf8334fd042d5b11815492d1cc3cc7e7d8067b882bd179e938"
+    }
+  ],
+  "content_hash": {
+    "scope": {
+      "region": "jp",
+      "environment": "contract",
+      "platform": "iOS"
+    },
+    "snapshots": {
+      "master-00000000000000000000000000000003": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+      "master-00000000000000000000000000000002": "40ffd355f4484c796605df421e742440248250423483d18ffe8dae2d9dbe8340",
+      "master-00000000000000000000000000000001": "a1a22c130a68e39a2ec0153b6a27b1b5a151611b0a5d9a450204f6adb47a46a3"
+    }
+  },
+  "migration_plan": {
+    "scope": {
+      "region": "jp",
+      "environment": "contract",
+      "platform": "iOS"
+    },
+    "sha256": "f90a099069f847de823af7e9da789be0938f7ad2c5d522c13eea66ce8ca9aedf",
+    "sha256_with_retention_boundary": "d39bc2d72a234dd828ff905d196bbdc2823ab78d3396770431257c3b0109fb2f"
+  },
+  "sdk_session": {
+    "uid": "10000001",
+    "access_key": "synthetic-access-key",
+    "access_key_fingerprint": "4a432a051721c893",
+    "file": "sdk-session-d67b7223ce51558f.json"
+  }
+}

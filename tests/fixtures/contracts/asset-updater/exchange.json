@@ -1,0 +1,25 @@
+{
+  "read": [
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "authorization": "Bearer updater-token"
+      },
+      "request": "GET /api/v1/jobs/00000000-0000-4000-8000-000000000001"
+    }
+  ],
+  "submit": [
+    {
+      "body": "{\"region\":\"jp\",\"profile\":\"full\",\"operation\":\"update\"}",
+      "headers": {
+        "accept": "*/*",
+        "authorization": "Bearer updater-token",
+        "content-length": "53",
+        "content-type": "application/json",
+        "idempotency-key": "sirius-e7f8595187dda48575d1993869cef6b1133308f2f568e5116a9857e6b73d906a"
+      },
+      "request": "POST /api/v1/jobs"
+    }
+  ]
+}
