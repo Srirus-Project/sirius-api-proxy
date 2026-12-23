@@ -15,6 +15,14 @@ updates:
     groups:
       cargo-minor-patch:
         update-types: ["minor", "patch"]
+    # Held back on purpose. `update-types` leaves security updates alone, `versions` would stop them.
+    ignore:
+      # See the comment on rustls in Cargo.toml.
+      - dependency-name: rustls
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      # 1.54 reworks the timers and panics on readers and pipes without capacity: review it by hand.
+      - dependency-name: tokio
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: docker
     directory: "/"
     schedule:

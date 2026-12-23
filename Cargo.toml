@@ -26,7 +26,9 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http2"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http2", "tokio"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "webpki-roots", "ring", "tls12"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Held back: 0.23.48 deprecates the ring provider this service installs and changes the preferred key
+# exchange groups, so the ClientHello sent to the game would change. Decide both before lifting it.
+rustls = { version = ">=0.23.46, <0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 prost = "0.14"
 pbjson = "0.9"
 prost-reflect = { version = "0.16", features = ["serde"] }

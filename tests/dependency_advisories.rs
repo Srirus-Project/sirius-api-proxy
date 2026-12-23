@@ -1,4 +1,4 @@
-//! Behaviour the locked dependencies must have because of security advisories.
+//! Behaviour the locked dependencies must have because of security advisories, and the trust store.
 //!
 //! A lock file that goes back to an affected release fails here, not only in an advisory check.
 use bytes::Bytes;
@@ -178,4 +178,23 @@ fn nested_raw_values_are_an_error_and_not_a_stack_overflow() {
             .unwrap();
         assert!(rejected, "{layers} layers must be rejected");
     }
+}
+
+/// The built-in trust store checks the game API, an HTTPS upstream proxy, PostgreSQL and
+/// `rediss://`. A release can drop roots, which makes an endpoint unreachable, and only the lock
+/// file decides which release is used: no manifest of this project names the crate.
+#[test]
+fn trust_store_changes_only_on_purpose() {
+    let lock: Vec<_> = include_str!("../Cargo.lock").lines().collect();
+    let versions: Vec<_> = lock
+        .windows(2)
+        .filter(|lines| lines[0] == r#"name = "webpki-roots""#)
+        .map(|lines| lines[1])
+        .collect();
+    assert_eq!(
+        versions,
+        [r#"version = "1.0.11""#],
+        "compare the roots of both releases, check who issued the certificates of the endpoints, \
+         name the dropped roots in CHANGELOG.md, then change this test"
+    );
 }
