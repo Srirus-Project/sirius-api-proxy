@@ -1,0 +1,272 @@
+== new SDK guest
+POST /gapi/client/tourist.login HTTP/1.1
+  accept: */*
+  api-version: 1
+  content-length: 334
+  content-type: application/x-www-form-urlencoded
+  host: <server>
+  one-sdk-ver: 1.25.0
+  user-agent: Mozilla/5.0 BSGameSDK
+  body: 334 bytes, SHA-256 fadb1c9162a696029dbd1f1f6e3c48e857f135d00981229cc7ddfa310e42adfc
+
+== version, first call
+POST http://<server>/app.masterdata.MasterdataService/Version HTTP/2.0
+  content-length: 5
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-platform: android
+  x-request-id: <new UUID>
+  body: 5 bytes, SHA-256 8855508aade16ec573d21e6a485dfd0a7624085c1a14b5ecdd6485de0c6839a4
+
+== version, known already
+POST http://<server>/app.masterdata.MasterdataService/Version HTTP/2.0
+  content-length: 5
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-request-id: <new UUID>
+  body: 5 bytes, SHA-256 8855508aade16ec573d21e6a485dfd0a7624085c1a14b5ecdd6485de0c6839a4
+
+== server list
+POST http://<server>/app.playerlogin.PlayerLoginService/GetServerList HTTP/2.0
+  content-length: 5
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-request-id: <new UUID>
+  body: 5 bytes, SHA-256 8855508aade16ec573d21e6a485dfd0a7624085c1a14b5ecdd6485de0c6839a4
+
+== announcements, first tab
+POST http://<server>/app.announcement.AnnouncementService/GetList HTTP/2.0
+  content-length: 5
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-request-id: <new UUID>
+  body: 5 bytes, SHA-256 8855508aade16ec573d21e6a485dfd0a7624085c1a14b5ecdd6485de0c6839a4
+
+== announcements, last tab
+POST http://<server>/app.announcement.AnnouncementService/GetList HTTP/2.0
+  content-length: 7
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-request-id: <new UUID>
+  body: 7 bytes, SHA-256 bdd2aba23de2eb2551042e12525f1fe0bb2c7b74fbc0686482d3bdb3d60cfa03
+
+== announcement
+POST http://<server>/app.announcement.AnnouncementService/Get HTTP/2.0
+  content-length: 8
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-request-id: <new UUID>
+  body: 8 bytes, SHA-256 969083ab08a3422818892cea0ee39731e6b7afef64700db78ee0a2b272e7c0b9
+
+== profile
+POST /gapi/client/cache.login HTTP/1.1
+  accept: */*
+  api-version: 1
+  content-length: 379
+  content-type: application/x-www-form-urlencoded
+  host: <server>
+  one-sdk-ver: 1.25.0
+  user-agent: Mozilla/5.0 BSGameSDK
+  body: 379 bytes, SHA-256 62e86cc679844bd7578902272fa2b1a11a06bf413f4812d32bf9df043ac0991a
+POST http://<server>/app.playerlogin.PlayerLoginService/PlayerLogin HTTP/2.0
+  content-length: 187
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-platform: android
+  x-player-bid: 7318842196
+  x-request-id: <new UUID>
+  body: 187 bytes, SHA-256 def3a6075e2c886c579dd8b0e5fbab7adada37bbc61bc703f3708cdc493741e4
+POST http://<server>/app.friend.FriendService/FindByProfileID HTTP/2.0
+  content-length: 14
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-player-bid: 7318842196
+  x-player-credential: SECRETCRED-en-1
+  x-player-id: PLAYERID-en
+  x-request-id: <new UUID>
+  x-resource-version: 1.0.0.104
+  body: 14 bytes, SHA-256 f8a2ae6abfdeeb390f31983aa45f40031abd0847f7016b37b9eca88c841e7dc5
+
+== event ranking
+POST http://<server>/app.event.EventService/GetRankingList HTTP/2.0
+  content-length: 13
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-player-bid: 7318842196
+  x-player-credential: SECRETCRED-en-1
+  x-player-id: PLAYERID-en
+  x-request-id: <new UUID>
+  x-resource-version: 1.0.0.104
+  body: 13 bytes, SHA-256 e29195d15a76dab6e0d6e76bd67a03b7c6f5f4b81f7dea1313c0e97c9c04e898
+
+== event deck
+POST http://<server>/app.event.EventService/GetDeck HTTP/2.0
+  content-length: 22
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-player-bid: 7318842196
+  x-player-credential: SECRETCRED-en-1
+  x-player-id: PLAYERID-en
+  x-request-id: <new UUID>
+  x-resource-version: 1.0.0.104
+  body: 22 bytes, SHA-256 2181904a6bcda84f44cc5c5c6d4902d530fafc23d2a39bf3231d51f8c5b3f94a
+
+== music ranking
+POST http://<server>/app.livemusic.LiveMusicService/GetRanking HTTP/2.0
+  content-length: 7
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-player-bid: 7318842196
+  x-player-credential: SECRETCRED-en-1
+  x-player-id: PLAYERID-en
+  x-request-id: <new UUID>
+  x-resource-version: 1.0.0.104
+  body: 7 bytes, SHA-256 b9fadcf734c12dbdf135dd787bf853acaf4ccd7fd4b8a503dff8c10a889f3375
+
+== challenge ranking
+POST http://<server>/app.event.EventService/GetChallengeMusicRanking HTTP/2.0
+  content-length: 7
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-player-bid: 7318842196
+  x-player-credential: SECRETCRED-en-1
+  x-player-id: PLAYERID-en
+  x-request-id: <new UUID>
+  x-resource-version: 1.0.0.104
+  body: 7 bytes, SHA-256 5d2c5be733751e73dc34f1342d79996f8b9fff77eb7ac3e8520dcfe92fd69ef9
+
+== account identity
+nothing sent
+
+== player data
+POST http://<server>/app.player.PlayerService/GetPlayerData HTTP/2.0
+  content-length: 5
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-player-bid: 7318842196
+  x-player-credential: SECRETCRED-en-1
+  x-player-id: PLAYERID-en
+  x-request-id: <new UUID>
+  x-resource-version: 1.0.0.104
+  body: 5 bytes, SHA-256 8855508aade16ec573d21e6a485dfd0a7624085c1a14b5ecdd6485de0c6839a4
+
+== profile, refused with MASTER_VERSION_MISMATCH
+POST http://<server>/app.friend.FriendService/FindByProfileID HTTP/2.0
+  content-length: 14
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-1
+  x-platform: android
+  x-player-bid: 7318842196
+  x-player-credential: SECRETCRED-en-1
+  x-player-id: PLAYERID-en
+  x-request-id: <new UUID>
+  x-resource-version: 1.0.0.104
+  body: 14 bytes, SHA-256 f8a2ae6abfdeeb390f31983aa45f40031abd0847f7016b37b9eca88c841e7dc5
+
+== profile after the refusal
+POST http://<server>/app.masterdata.MasterdataService/Version HTTP/2.0
+  content-length: 5
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-platform: android
+  x-request-id: <new UUID>
+  body: 5 bytes, SHA-256 8855508aade16ec573d21e6a485dfd0a7624085c1a14b5ecdd6485de0c6839a4
+POST http://<server>/app.friend.FriendService/FindByProfileID HTTP/2.0
+  content-length: 14
+  content-type: application/grpc+proto
+  grpc-accept-encoding: identity
+  grpc-timeout: <remaining>m
+  te: trailers
+  user-agent: sirius-api-proxy/<version>
+  x-client-version: 1.3.0
+  x-master-version: master-2
+  x-platform: android
+  x-player-bid: 7318842196
+  x-player-credential: SECRETCRED-en-1
+  x-player-id: PLAYERID-en
+  x-request-id: <new UUID>
+  x-resource-version: 1.0.0.105
+  body: 14 bytes, SHA-256 f8a2ae6abfdeeb390f31983aa45f40031abd0847f7016b37b9eca88c841e7dc5
