@@ -37,6 +37,9 @@ fn generate(family: &str, path: &str) {
     let pool = prost_reflect::DescriptorPool::decode(compiled.encoded.as_slice()).unwrap();
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(family);
     fs::create_dir_all(&out).unwrap();
+    // The mapping keeps the types of descriptor.proto, which the method annotations import, out of
+    // the generated code. No compiled message refers to a Google type, so pbjson-types is not a
+    // dependency; a bundle that uses one stops compiling until the crate is added again.
     prost_build::Config::new()
         .out_dir(&out)
         .compile_well_known_types()
