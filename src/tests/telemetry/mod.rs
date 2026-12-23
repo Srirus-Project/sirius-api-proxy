@@ -1,3 +1,1 @@
-//! Process logging.
-
-mod application_log;
+//! Process logging: its tests are in `crates/sirius-telemetry`.

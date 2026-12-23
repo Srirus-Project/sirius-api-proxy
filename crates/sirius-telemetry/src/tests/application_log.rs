@@ -1,16 +1,17 @@
 //! Levels, fields, targets and outputs of the application log.
 
+use crate::{
+    sink::{Format, Output, Rotation},
+    Config, Level, CRATES,
+};
+
 #[test]
 fn application_logging_filters_levels_fields_and_dependency_targets_and_flushes_on_drop() {
-    use crate::{
-        access_log::{Format, Output, Rotation},
-        application_log,
-    };
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("application.log");
     for _ in 0..2 {
-        let config = application_log::Config {
-            level: application_log::Level::Info,
+        let config = Config {
+            level: Level::Info,
             format: Format::Json,
             output: Output::File {
                 path: path.clone(),
@@ -55,14 +56,10 @@ fn application_logging_filters_levels_fields_and_dependency_targets_and_flushes_
 
 #[test]
 fn application_logging_off_text_bounds_and_invalid_output_are_enforced() {
-    use crate::{
-        access_log::{Format, Output, Rotation},
-        application_log,
-    };
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("events.log");
-    let mut config = application_log::Config {
-        level: application_log::Level::Off,
+    let mut config = Config {
+        level: Level::Off,
         format: Format::Text,
         output: Output::File {
             path: path.clone(),
@@ -77,7 +74,7 @@ fn application_logging_off_text_bounds_and_invalid_output_are_enforced() {
     });
     drop(guard);
     assert!(std::fs::read_to_string(&path).unwrap().is_empty());
-    config.level = application_log::Level::Trace;
+    config.level = Level::Trace;
     let (subscriber, guard) = config.subscriber().unwrap();
     tracing::subscriber::with_default(subscriber, || {
         tracing::trace!(stage = "雪".repeat(2000), "bounded application event");
@@ -105,8 +102,7 @@ fn application_logging_off_text_bounds_and_invalid_output_are_enforced() {
         "output: {type: stderr, path: ignored}",
         "output: {type: file, path: log, max_files: 0}",
     ] {
-        assert!(!yaml_serde::from_str::<application_log::Config>(yaml)
-            .is_ok_and(|c| c.validate().is_ok()));
+        assert!(!yaml_serde::from_str::<Config>(yaml).is_ok_and(|c| c.validate().is_ok()));
     }
 }
 
@@ -123,11 +119,7 @@ macro_rules! log_events {
 
 #[test]
 fn application_logging_accepts_exactly_the_crates_of_the_workspace() {
-    use crate::{
-        access_log::{Format, Output, Rotation},
-        application_log,
-    };
-    let manifest: toml_edit::DocumentMut = include_str!("../../../Cargo.toml").parse().unwrap();
+    let manifest: toml_edit::DocumentMut = include_str!("../../../../Cargo.toml").parse().unwrap();
     let members = manifest["workspace"]["members"].as_array().unwrap();
     let mut program: Vec<_> = members
         .iter()
@@ -141,8 +133,8 @@ fn application_logging_accepts_exactly_the_crates_of_the_workspace() {
 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("application.log");
-    let config = application_log::Config {
-        level: application_log::Level::Trace,
+    let config = Config {
+        level: Level::Trace,
         format: Format::Json,
         output: Output::File {
             path: path.clone(),
@@ -191,7 +183,7 @@ fn application_logging_accepts_exactly_the_crates_of_the_workspace() {
     drop(guard);
 
     assert_eq!(program, written);
-    assert_eq!(program, application_log::CRATES);
+    assert_eq!(program, CRATES);
     let expected: Vec<_> = written
         .iter()
         .flat_map(|name| [name.to_string(), format!("{name}::module")])
@@ -206,14 +198,13 @@ fn application_logging_accepts_exactly_the_crates_of_the_workspace() {
 }
 
 /// What `config` writes while `events` runs. The time stamp of each line is checked and cut out.
-fn logged(config: &crate::application_log::Config, events: impl FnOnce()) -> Vec<String> {
-    use crate::{access_log::Output, application_log::Config};
+fn logged(config: &Config, events: impl FnOnce()) -> Vec<String> {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("application.log");
     let config = Config {
         output: Output::File {
             path: path.clone(),
-            rotation: crate::access_log::Rotation::Never,
+            rotation: Rotation::Never,
             max_files: 1,
         },
         ..config.clone()
@@ -234,10 +225,6 @@ fn logged(config: &crate::application_log::Config, events: impl FnOnce()) -> Vec
 
 #[test]
 fn application_logging_writes_exactly_these_fields_in_this_form() {
-    use crate::{
-        access_log::Format,
-        application_log::{Config, Level},
-    };
     let mut config = Config {
         level: Level::Debug,
         format: Format::Text,
@@ -306,10 +293,6 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
 
 #[test]
 fn application_logging_reads_only_its_section_and_refuses_it_with_one_text() {
-    use crate::{
-        access_log::{Format, Output},
-        application_log::{Config, Level},
-    };
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.yaml");
     let read = |text: &str| {
