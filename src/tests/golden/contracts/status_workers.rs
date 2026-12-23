@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use serde_json::{Map, Value};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 const RECORD: &str = "status-workers.json";
 
@@ -44,9 +44,11 @@ impl Reports {
         assert_recorded(RECORD, section, &self.documents.into());
     }
 }
-/// Polls an update once: it has reported its start and waits for the first answer.
+/// Polls an update exactly once and drops it: it has reported its start and waits for the first
+/// answer. A timeout of zero would poll it again until the timer fires, so it could end first.
 async fn begin(update: impl std::future::Future) {
-    assert!(tokio::time::timeout(Duration::ZERO, update).await.is_err());
+    let mut update = std::pin::pin!(update);
+    assert!(futures::poll!(update.as_mut()).is_pending());
 }
 /// A receiver that already asks a worker to stop.
 fn stopped() -> tokio::sync::watch::Receiver<bool> {
@@ -68,11 +70,17 @@ async fn updater_status_documents_are_recorded() {
     ])
     .await;
     let version = || Reply::version().header("x-asset-version", r#"{"version":"1.3.1","iOS":"h"}"#);
+    // The last update is dropped while it waits, but its request may still arrive.
+    let unanswered = Reply {
+        gate: Some(Arc::new(tokio::sync::Semaphore::new(0))),
+        ..version()
+    };
     let game = fixture(vec![
         version(),
         version(),
         version(),
         maintenance_reply("2"),
+        unanswered,
     ])
     .await;
     let cfg = remote_master_config(&cdn, root.path());
