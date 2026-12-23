@@ -437,6 +437,14 @@ Do not point it at a source checkout or another application's repository. A diff
 symlinked destination/repository, unowned nonempty directory or locked owner fails explicitly.
 This is a single-writer managed store, not a shared worktree for manual edits.
 
+Sirius switches Git's automatic maintenance off (`gc.auto=0` and `maintenance.auto=false`) and never
+repacks the repository itself, so loose objects accumulate. To compact it, stop the service first,
+because Git does not know the owner lock, then run `git gc` on it:
+
+```sh
+git --git-dir ./master-git-state/repository.git gc
+```
+
 The command pins CURRENT, validates the manifest and every table's hash, size and JSON, and
 stages exact plaintext bytes in temporary storage. It creates Git blobs with filters disabled
 and constructs a fresh tree, so removed tables leave the new tree without altering old commits.

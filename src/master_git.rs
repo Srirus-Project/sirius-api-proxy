@@ -569,8 +569,12 @@ async fn command_limited(
         OsString::from("--no-replace-objects"),
         OsString::from("--git-dir"),
         owned.directory.join("repository.git").into_os_string(),
+        // Nothing may repack the repository behind the deadline and the state lock. Since Git
+        // 2.54 `gc.auto` alone no longer stops the maintenance that follows a fetch.
         "-c".into(),
         "gc.auto=0".into(),
+        "-c".into(),
+        "maintenance.auto=false".into(),
         "-c".into(),
         "commit.gpgsign=false".into(),
         "-c".into(),
@@ -1336,4 +1340,95 @@ pub(crate) async fn advance_for_test(
 ) -> Result<(), Error> {
     let owned = own(destination, &scope, options)?;
     advance(&owned, new, old, options.deadline()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn deadline() -> tokio::time::Instant {
+        Options::default().deadline()
+    }
+    /// A managed state directory with an empty repository.
+    async fn managed(directory: PathBuf) -> Owned {
+        let scope = Scope {
+            region: crate::region::Region::Jp,
+            environment: "release".into(),
+            platform: crate::region::Platform::Ios,
+        };
+        let owned = own(&directory, &scope, &Options::default()).unwrap();
+        assert!(initialize(&owned, deadline()).await.unwrap().is_none());
+        owned
+    }
+    async fn git(owned: &Owned, args: &[&str], input: &str) -> String {
+        let args = args.iter().map(OsString::from).collect();
+        let output = command(owned, args, input.as_bytes(), deadline())
+            .await
+            .unwrap();
+        String::from_utf8(output).unwrap().trim().to_owned()
+    }
+    fn packs(owned: &Owned) -> usize {
+        fs::read_dir(owned.directory.join("repository.git/objects/pack"))
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension() == Some("pack".as_ref()))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn git_child_receives_disabled_automatic_maintenance() {
+        let root = tempfile::tempdir().unwrap();
+        let owned = managed(root.path().join("state")).await;
+        for (key, value) in [("maintenance.auto", "false"), ("gc.auto", "0")] {
+            // Even a repository that asks for it is not maintained.
+            git(&owned, &["config", key, "1"], "").await;
+            assert_eq!(
+                git(&owned, &["config", "--show-origin", "--get", key], "").await,
+                format!("command line:\t{value}")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_never_repacks_the_state_repository() {
+        let root = tempfile::tempdir().unwrap();
+        let origin = managed(root.path().join("origin")).await;
+        let blob = git(&origin, &["hash-object", "-w", "--stdin"], "[]").await;
+        let tree = format!("100644 blob {blob}\tTable.json\n");
+        let tree = git(&origin, &["mktree"], &tree).await;
+        let head = git(&origin, &["commit-tree", &tree, "-m", "remote"], "").await;
+        advance(&origin, &head, None, deadline()).await.unwrap();
+
+        let state = managed(root.path().join("state")).await;
+        // This task has its own threshold and ignores `gc.auto`, like the default strategy since
+        // Git 2.54. Here it always runs, and in the foreground, so its result is visible as soon
+        // as the fetch returns.
+        for (key, value) in [
+            ("maintenance.loose-objects.enabled", "true"),
+            ("maintenance.loose-objects.auto", "-1"),
+            ("maintenance.autoDetach", "false"),
+            ("gc.autoDetach", "false"),
+        ] {
+            git(&state, &["config", key, value], "").await;
+        }
+        let remote = Remote {
+            url: url::Url::from_directory_path(origin.directory.join("repository.git"))
+                .unwrap()
+                .into(),
+            authorization_env: None,
+            proxy_url_env: None,
+            allow_http: false,
+            allow_file: true,
+        };
+        fetch_remote_check(&state, &remote, &head, deadline())
+            .await
+            .unwrap();
+        assert_eq!(packs(&state), 0);
+
+        // The same fetch with maintenance switched on again: the check above is not vacuous.
+        let args = ["-c", "maintenance.auto=true", "fetch", &remote.url]
+            .map(OsString::from)
+            .to_vec();
+        network(&state, &remote, args, deadline()).await.unwrap();
+        assert_ne!(packs(&state), 0);
+    }
 }
