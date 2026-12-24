@@ -15,9 +15,10 @@ use crate::{
     },
 };
 use serde_json::{json, Value};
-use sirius_core::region::Region;
+use sirius_core::{digest::digest, region::Region};
 use sirius_http::{access_log::AccessLog, request_id};
 use sirius_testkit::{
+    files::write_private,
     game_server::{fixture, Reply},
     http::{get_json, negotiated},
     replies::{ranking_reply, signal_reply},
@@ -222,4 +223,53 @@ async fn a_login_is_logged_with_the_name_of_the_account_and_nothing_else_about_i
     for private in [UID, &env.script.player(), &env.script.credential(1)] {
         assert!(!text.contains(private), "{text}");
     }
+}
+
+/// The accounts are loaded on a thread of their own.
+#[test]
+fn an_event_of_an_account_reload_names_the_request_that_asked_for_it() {
+    let root = tempfile::tempdir().unwrap();
+    let log = root.path().join("application.log");
+    let capture = capture_application_log(&log);
+    let everywhere = tracing::dispatcher::get_default(Clone::clone);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || std::mem::forget(tracing::dispatcher::set_default(&everywhere)))
+        .build()
+        .unwrap();
+    let path = "/internal/v1/accounts/reload";
+    runtime.block_on(async {
+        let mut env = env(Region::Hk).await;
+        let state = root.path().join("sdk");
+        env.cfg.global_login.as_mut().unwrap().state_directory = Some(state.clone());
+        let region = api_region(&env.f, env.cfg.clone());
+        let routes = request_id::in_region(service_routes(&region), "hk");
+        // Another access key is another session, and the state file of this one is broken.
+        let identity = env.cfg.accounts[0].global_identity_file.as_ref().unwrap();
+        let mut document: Value =
+            serde_json::from_slice(&std::fs::read(identity).unwrap()).unwrap();
+        document["sdk"]["access_key"] = json!("another-key");
+        write_private(identity, &document);
+        let short = |text: &str| digest(text.as_bytes())[..16].to_owned();
+        let session = short(&format!("{UID}\n{}", short("another-key")));
+        write_private(
+            &state.join(format!("sdk-session-{session}.json")),
+            &json!({}),
+        );
+        let headers = [("authorization", "Bearer internal")];
+        let app = request_id::wrap(routes);
+        assert_eq!(negotiated(&app, "POST", path, &headers).await.0, 200);
+    });
+    drop(runtime);
+    drop(capture);
+    let events = events(&log);
+    let ignored: Vec<_> = events
+        .iter()
+        .filter(|e| e["error_code"] == "sdk_session_state_ignored")
+        .collect();
+    assert_eq!(ignored.len(), 1, "{events:?}");
+    assert_eq!(ignored[0]["region"], "hk");
+    assert_eq!(ignored[0]["route"], path);
+    let id = ignored[0]["request_id"].as_str().unwrap();
+    uuid::Uuid::parse_str(id).unwrap();
 }

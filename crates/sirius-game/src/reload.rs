@@ -54,11 +54,12 @@ impl GameClient {
         let settings = self.settings.clone();
         let sessions = self.sdk_sessions.clone();
         let origins = self.origins;
-        let candidate = tokio::task::spawn_blocking(move || {
-            Pool::load_with(&settings, generation, &sessions, origins)
-        })
-        .await
-        .map_err(|_| AppError::AccountUnavailable)??;
+        // The log of the other thread names the request as well.
+        let context = tracing::Span::current();
+        let load = move || Pool::load_with(&settings, generation, &sessions, origins);
+        let candidate = tokio::task::spawn_blocking(move || context.in_scope(load))
+            .await
+            .map_err(|_| AppError::AccountUnavailable)??;
         // Activation drains logical calls before replacing locks and credentials.
         let _calls = self.protocol_calls.write().await;
         {
