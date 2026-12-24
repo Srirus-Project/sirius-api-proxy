@@ -33,8 +33,8 @@ cargo test --release --locked perf_stages -- --ignored --nocapture --test-thread
 ```
 
 Use a release build; a debug build prints a warning and its numbers are not representative.
-The first release build is slow (thin LTO, one codegen unit). Numbers depend on the host and
-are not recorded in the repository.
+The first release build is slow (thin LTO, one codegen unit). Numbers depend on the host, so only a
+comparison of builds on the same host says something; [MEASUREMENTS.md](MEASUREMENTS.md) has one.
 
 ## Bundle layout
 

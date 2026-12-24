@@ -2,78 +2,298 @@
 
 ## Unreleased
 
-- **Check before the rollout.** The new root store drops 22 old roots. An endpoint whose chain ends
-  in one of them becomes unreachable. The built-in store is used for the game API (JP, HK, EN and
-  KR), an HTTPS upstream proxy, PostgreSQL and `rediss://`; look up who issued the certificate of
-  each. The CDN, SDK, peer, notification and dispatch clients use the system store.
+**An upgrade from 1.3.7 needs no change of the configuration and no clean-up of the stored state. The same
+holds for the way back, as long as none of the four [new settings](#new-settings) is used.** Both were
+rehearsed with `scripts/upgrade-rehearsal.sh`: a publisher, a registry and a consumer changed their
+releases one after the other and kept their directories, databases, Redis and configuration files.
+
+### Before the upgrade
+
+- **Look up who issued the certificates of the endpoints.** The new root store drops 22 old roots. An
+  endpoint whose chain ends in one of them becomes unreachable. The built-in store is used for the game
+  API (JP, HK, EN and KR), an HTTPS upstream proxy, PostgreSQL and `rediss://`; check each of them. The
+  CDN, SDK, peer, notification and dispatch clients use the system store.
   - Dropped: Atos TrustedRoot 2011; Certigna; certSIGN ROOT CA; COMODO Certification Authority;
     DigiCert Assured ID, Global and High Assurance EV Root CA; emSign ECC Root CA G3 and C3, emSign
     Root CA C1; FIRMAPROFESIONAL CA ROOT-A WEB; GTS Root R2; QuoVadis Root CA 2 and 3; Secure
     Global CA; SecureSign Root CA12; SecureTrust CA; SwissSign Gold CA G2; TeliaSonera Root CA v1;
     Trustwave Global, Global ECC P256 and Global ECC P384 Certification Authority.
-- **Remove `PGHOSTADDR` before the upgrade.** PostgreSQL connections (Master mirror, registry reads,
-  client tokens) whose `host` is a DNS name are refused while the environment variable `PGHOSTADDR`
-  holds an IP address. SQLx 0.9.1 would connect to that address instead. Earlier versions ignored the
-  variable. A `host` that is an IP address still replaces it.
-- **Adapt log queries that select targets.** The `target` of an application log event names the crate
-  and module that wrote it, and that code has moved into crates. Messages, codes and fields are the
-  same, so select events by `event` and `error_code`, or match every target that begins with
-  `sirius_`; see [docs/APPLICATION_LOG.md](docs/APPLICATION_LOG.md).
+- **Remove `PGHOSTADDR`.** PostgreSQL connections (Master mirror, registry reads, client tokens) whose
+  `host` is a DNS name are refused while the environment variable `PGHOSTADDR` holds an IP address.
+  SQLx 0.9.1 would connect to that address instead. Earlier versions ignored the variable. A `host`
+  that is an IP address still replaces it.
+- **Check the idle time of reverse proxies and client pools.** A connection without a request is closed
+  after 180 seconds, see [connections](#connections-and-shutdown). The usual 60 to 120 seconds are fine.
+- **Use account names that may appear in a log.** The events about the logins and the SDK sessions of game
+  accounts now have `account`, the name from the configuration, and `new_player`. Player IDs, SDK users and
+  credentials are not written.
+- **Adapt what reads the logs and the status documents:**
 
-  | Up to 1.3.7 | Now | Events |
+  | What changes | Up to 1.3.7 | Now |
   | --- | --- | --- |
-  | `sirius_api_proxy` | `sirius_api_proxy::cli::service` | `Sirius API Proxy listening`, `Sirius Master registry listening` |
-  | `sirius_api_proxy::region` | `sirius_api_proxy::config::deprecated_alias` | `deprecated_region_alias` |
-  | `sirius_api_proxy::client` | `sirius_game::version` | Version refresh, `MASTER_VERSION_MISMATCH`, `CLIENT_UPDATE_REQUIRED` |
-  | | `sirius_game::path` | State of the upstream and the SDK path |
-  | | `sirius_game::login::revalidate`, `sirius_game::login::player_login`, `sirius_game::keepalive` | Global logins and SDK sessions |
-  | `sirius_api_proxy::resources` | `sirius_game::catalog` | Catalog hash of the resource snapshot |
-  | `sirius_api_proxy::sdk_session` | `sirius_global_sdk::session_file` | `sdk_session_*` |
-  | `sirius_api_proxy::node_routing` | `sirius_routing::router` | `node_*` |
-  | `sirius_api_proxy::asset_dispatch` | `sirius_dispatch::worker` | Asset dispatch |
-  | | `sirius_dispatch::worker::submit` | `asset_dispatch_busy` |
-  | `sirius_api_proxy::master_admission` | `sirius_master::admission` | `master_read_busy` |
-  | `sirius_api_proxy::master_registry` | `sirius_master::retention` | `master_retention_failed`, `master_retention_cleanup_failed` |
-  | `sirius_api_proxy::master_update` | `sirius_master_pipeline::update::worker` | Master updater |
-  | `sirius_api_proxy::master_sync` | `sirius_master_pipeline::sync::worker` | Synchronization from an owner |
-  | `sirius_api_proxy::master_git_worker` | `sirius_master_pipeline::git_stage` | Git publication |
-  | `sirius_api_proxy::master_database_worker` | `sirius_master_pipeline::database_stage` | Database publication |
-  | `sirius_api_proxy::master_notify` | `sirius_master_pipeline::notify::worker`, `sirius_master_pipeline::notify::targets` | Notices to consumers |
-  | `sirius_api_proxy::registry_owner` | `sirius_registry::owner` | `owner_sync_failed`, `local_verification_failed`, `database_publish_failed` |
-  | `sirius_api_proxy::registry_service` | `sirius_registry::notifier` | `served_state_unavailable`, `delivery_incomplete` |
+  | `target` of every event | Began with `sirius_api_proxy` | The crate and module, see [log targets](#log-targets). Select events by `event` and `error_code`, or match every target that begins with `sirius_` |
+  | `error_code` of `Master update failed; keeping installed snapshot` | A sentence | A stable code such as `integrity` or `http_status`; `stage` names the step and `status` the HTTP status of the CDN |
+  | `error_code` of `Master sync failed; installed snapshot retained` | `master_sync_failed` | The reason. `master_sync_failed` is in `event`, the step in `stage` |
+  | `GET /internal/v1/master-data/updater` during a maintenance of the game | `status: failed` with `Master version or approved CDN credential is unavailable` | `status: maintenance` with `the game is under maintenance`. **An alert for `failed` is silent then** |
+  | The log during a maintenance | A failed update in every interval | The `event` `master_update_maintenance_started`, a warning, and `master_update_maintenance_ended` |
+  | `last_observation.result` of the asset dispatcher during a maintenance | `unavailable` and a warning in every cycle | `maintenance`, and the `event` `asset_observation_paused` and `asset_observation_resumed` |
+  | An asset job that delivered a newer version | `outcome_mismatch`, a warning | `superseded`, level info, which needs no operator. It is counted in `entries.failed` and `failed_by_code`. **The same code at level warn needs one**: the game has returned to that version, and nothing delivers it before `profile_revision` is raised, see `docs/ASSET_DISPATCH.md` |
+  | The target of `Master notification was not accepted` | `target_name`, which the log left out | `target` |
+  | The last line on standard error of a command or a failed start | The name in the code, such as `Error: Master`, or `Error: Target` of `master-update` during a maintenance | The text of the error and its causes, such as `Error: the game is under maintenance`. The exit code is the same. `NotAdoptable`, `RemoteChanged` and `cn is reserved` are still in the text |
 
-- The Master updater takes the version, the asset version, the CDN root and its credential from the
-  answer to its own VERSION call. Before, it read them from what the service had seen last, so another
-  request that the game refused at the same moment made the update fail until the next interval.
-- `sirius-api-proxy master-update` ends with an error of its own on standard error when the game is
-  under maintenance. Before, it was `Error: Target`, as for a missing version or CDN credential. The
-  exit code and the status document of the service are the same as before.
-- `master-db-migrate` sends publication times cut to microseconds. On Linux the time has nanoseconds
-  and PostgreSQL rounded them, so a migrated event could be one microsecond later than in the file
-  history. Rows already migrated and the migration receipts stay valid.
-- Master Git commands also set `maintenance.auto=false`. Since Git 2.54 `gc.auto=0` no longer stops
-  the maintenance after a fetch: a background process repacked the state repository outside the
-  command deadline and the owner lock.
+- **Look for new warnings after the start.** Apart from `PGHOSTADDR` nothing that was accepted before is
+  refused now, but four things are no longer accepted without a word: `credential_unavailable`,
+  `credential_reused` and `protocol_directory_replaced`, see
+  [configuration](#configuration-and-credentials), and `asset_dispatch_origin_spelling`, see
+  [asset dispatch](#asset-dispatch).
+
+### Upgrade order
+
+- Owners, registries, consumers, peers and the asset updater can be upgraded in any order and one at a
+  time. The messages between them are those of 1.3.7. A state directory still belongs to one process, so
+  stop the old one before the new one starts.
+- Upgrade first and use the new settings later, so that a failure has one possible reason and the way back
+  stays short.
+- `internal_token_envs` and `internal_listen` change what other services have to send or where. Their
+  orders are in `docs/DEPLOYMENT_CHECKS.md` and `docs/LISTENER_TLS.md`. An asset updater with
+  `refresh_token_env` cannot use `internal_listen` before it has a setting for a second root address.
+
+### Going back to 1.3.7
+
+- **Remove `metrics`, `region_health`, `internal_token_envs` and `internal_listen` from the configuration
+  first, also from that of a registry.** 1.3.7 refuses a file with a key that it does not know and does not
+  start. The API names the key; `registry-serve` only says `invalid standalone registry configuration`.
+  - Before you remove `internal_token_envs`, give the services with a narrow token the internal token
+    again. It works all the time.
+  - After you have removed `internal_listen` and restarted, point peers, producers, the asset updater,
+    Prometheus and scripts to `listen` again. Not before: until the restart `listen` answers 404 for them.
+- Nothing else has to be undone. 1.3.7 reads the snapshots, the ledger, the Git state, the SDK sessions,
+  the cached answers and the tables that this version has written. It counts a delivery with the new code
+  `superseded` as `other`.
+
+### New settings
+
+All of them are optional and have no default. Without them there is no new route and no other behaviour.
+
+| Key | Where | Effect |
+| --- | --- | --- |
+| `metrics.token_env` | Root of every configuration | `GET /metrics` in the text format of Prometheus, with a token of its own that must differ from every other credential. `docs/METRICS.md` has all names, labels and some alerts |
+| `region_health.access`: `public` or `internal` | Root of every configuration | `GET /health/regions`: whether every region can do its work, with reasons from a fixed list, the last success and the failures in a row of each worker. The status is always 200, and a monitor looks for `"status":"ok"` in the answer. The route alone alerts nobody, see `docs/HEALTH.md` |
+| `internal_token_envs.resource_read`, `internal_token_envs.master_notify` | Beside `internal_token_env`; in a registry only the second one, in `owner` | Two tokens that open one route each: the resource snapshot, for an asset updater, and the announcement of a Master snapshot, for its owner. `internal_token_env` is still required and still opens everything. See `docs/DEPLOYMENT_CHECKS.md` |
+| `internal_listen` | Root of every configuration | A second address for the internal routes, those for peers and for the asset dispatcher, `/metrics` and an internal `/health/regions`; `listen` then answers 404 for them. `/health` is at both. See `docs/LISTENER_TLS.md` |
+
+No metric contains a player, an account or a URL. The names of peers and of consumers in `targets` are
+labels, and an unknown error code of the game is `other`.
+
+### Connections and shutdown
+
+- Connections that nobody uses are closed. Up to 1.3.7 a client that vanished, or that never finished a
+  request, kept its connection and a file descriptor until the service ended. This holds for the API and
+  `registry-serve`; `docs/LISTENER_TLS.md` has the rules:
+  - A client has 180 seconds for the headers of a request, counted from the start of the connection or
+    from the end of the answer before.
+  - An HTTP/2 client gets a PING after 60 silent seconds and has 120 seconds to answer.
+  - TCP keepalive drops a client whose machine is gone after about two minutes.
+  - Requests, routes and downloads still have no time limit.
+- When the operating system hands out no connection, usually because no file descriptor is left, the
+  service tries again every second and logs one error and one line when it is over. Before, it tried 20
+  times a second and logged nothing.
+- SIGTERM and SIGINT are handled from the beginning of the start. In a container, where the service is
+  process 1, a `docker stop` during the start was ignored and ended in a kill after ten seconds; now
+  the service ends with status 0 without taking its port. A signal handler that cannot be installed is
+  logged; before, it ended the service, or stopped it as if somebody had asked.
+- When the service stops it no longer waits for TLS handshakes that are not finished. As before,
+  requests that have begun are answered without a limit.
 - The bearer tokens of the public, internal, peer, dispatch and registry routes, and the credential in
   a client token (`client_auth`), are compared as SHA-256 digests in constant time, so the time of a
   refusal no longer depends on how much of the value was right. The accepted requests and the 401
   answer are the same as before.
+
+### Calls to the game
+
+- A response that did not come from a gRPC server, such as the error page of a proxy, is refused by its
+  headers and its body is dropped. Before, a page that never ended held its account and its call until
+  `upstream.timeout_ms` and then answered 504 `upstream_timeout`. A page above
+  `upstream.max_response_bytes` did not count for the path; now it is a path fault like any other one.
+  An error page that breaks off halfway answers `upstream_protocol` instead of `upstream_transport`,
+  so `upstream.anonymous_attempts` no longer repeats the call.
+- `POST /internal/v1/accounts/reload` keeps the game session of a Global account whose SDK user, access
+  key, device and pinned player are the same as before. Up to 1.3.7 a reload ended the sessions of all
+  accounts, and one that had logged in less than `login_min_interval_seconds` ago answered 503 until
+  then. An account that was disabled, or whose identity the SDK refuses, still logs in anew. Restart the
+  service to force new logins of accounts that work.
+- While the game answers `CLIENT_UPDATE_REQUIRED`, Global accounts without a session answer 503
+  `account_unavailable` without a login, which the game would refuse, and without counting an attempt.
+  The next successful call of the region ends that, normally the Version call after
+  `upstream.version_max_age_seconds`. Accounts with a session and the SDK keepalive are not affected.
+- `GET /internal/v1/protocol` and `POST /internal/v1/protocol/reload` answer `unknown_definitions`: fields
+  and enum numbers that the game has sent since the active bundle was loaded and that the bundle does
+  not define, at most 64, without values. The application log names each one once. An empty list means
+  that nothing was seen, not that the bundle is up to date: see `docs/PROTO_RELOAD.md`.
+
+### Master data
+
+- The Master updater takes the version, the asset version, the CDN root and its credential from the
+  answer to its own VERSION call. Before, it read them from what the service had seen last, so another
+  request that the game refused at the same moment made the update fail until the next interval.
+- The Master updater no longer loads a version again in every interval when its files are missing or broken
+  on the CDN. From the second failure in a row on the wait doubles from `master_update.interval_seconds`
+  to 30 minutes, or to the interval if that is longer. The game is asked as often as before and anything
+  new is tried at once; `retry_at` in the status document and `cooldown_ms` in the log name the wait.
+  Maintenance, a changed version and an unreachable CDN do not count, and `master-update` never waits.
+- The status documents of the Master updater, of the synchronization and of the Git and PostgreSQL
+  publication also have `last_checked_at`, `last_success_at`, `consecutive_failures` and `last_error`
+  with `step`, `code` and `at`; `maintenance_since` is there during a maintenance. A running or failed
+  pass keeps the last success. All former keys are unchanged. The codes tell apart what was one text
+  before: an unknown field, a wrong hash, a wrong key, a busy writer and a full disk. All of them are in
+  `docs/MASTER_NETWORK.md`. `GET /internal/v1/master-data/updater` and `/notifications` of a registry
+  have the same keys, and the first one has `publication` for the publication alone.
+- A registry with an `owner` publishes the snapshot that it has installed also while its source is
+  unreachable. Up to 1.3.7 a failed synchronization ended the pass, so a snapshot that PostgreSQL had
+  refused once stayed unpublished until the source was back. Consumers are notified of what went out.
+  The status stays `failed` with `owner_sync_failed` as long as the source is down.
+- The owner repeats a failed publication after 60 seconds, then after twice the wait and so on up to 30
+  minutes, but never later than its interval. Such a pass asks the source, too. Before, the next attempt
+  came after the whole interval, which can be a day.
+- When both the synchronization and the publication of an owner fail, the log has `Registry owner update
+  failed; published data retained` twice, with both `error_code`s and the new field `stage`. An empty
+  registry whose source is down does that at every attempt.
+- Git publication does not push when there is nothing to push. While the content is unchanged and the
+  remote branch, as read at the start of the attempt, is already at the local commit, a cycle of
+  `master_git` asks the remote once instead of three times. The receipt is the same as before. A commit
+  that an earlier push did not deliver and a branch that is missing on the remote are still pushed. **A
+  credential that has lost its write permission is therefore noticed only at the next real push.**
+- Master Git commands also set `maintenance.auto=false`. Since Git 2.54 `gc.auto=0` no longer stops
+  the maintenance after a fetch: a background process repacked the state repository outside the
+  command deadline and the owner lock.
+- Notices to consumers (`master_notify`, and `notify` of a registry) go to up to four targets at a time.
+  Before, a target that did not answer held up all targets behind it for its whole request timeout. A
+  target can now see a notice while another one is still being told, and their order is not fixed.
+- A publication to PostgreSQL runs the statements that create the `sirius_master_*` tables only while a
+  table, an index or a history column of 1.3.0 is missing. Before, each one repeated them, and `CREATE
+  INDEX IF NOT EXISTS` locked the documents and the history against other writers and `VACUUM` until
+  the publication ended. The tables themselves are the same.
+- `master-db-migrate` sends publication times cut to microseconds. On Linux the time has nanoseconds
+  and PostgreSQL rounded them, so a migrated event could be one microsecond later than in the file
+  history. Rows already migrated and the migration receipts stay valid.
+- `sirius-api-proxy master-update` has an error of its own when the game is under maintenance, and names
+  the kind of a failed verification or storage. Before, it was `Error: Target` and `Error: Master`.
+
+### Asset dispatch
+
+- The dispatcher drops deliveries that a new version has overtaken; see "Outdated deliveries" in
+  `docs/ASSET_DISPATCH.md`.
+  - A delivery that no updater has accepted leaves the ledger when the game has another version for the
+    same target. Before, it was submitted all the same, ran a second job for the new version and ended as
+    `outcome_mismatch`. If the game returns to the old version, that version is dispatched again. Several
+    versions that wait in a ledger of 1.3.7 are reduced to the current one by the first observation.
+  - When an accepted job delivers a newer version than the one it was submitted for, its entry ends with
+    the new failure code `superseded`.
+- An updater that writes a job or publication ID in another form than lower case with hyphens gets the
+  failure code `invalid_job_response`. Before, such an answer stopped the dispatch worker with
+  `asset_outbox_storage`. The Sirius asset updater writes the expected form.
 - The dispatch worker warns at the start (`error_code` `asset_dispatch_origin_spelling`) about a target
   whose `origin` has spaces around it, tabs, line breaks, a backslash or more than 2,048 characters. It
   is still accepted and keeps its delivery identities. Peers, the Master owner and notification
   targets refuse such a spelling, as before.
-- A configuration is judged by its text before any secret is read. The same configurations are refused
-  as before, but one with several faults can now name another of them first.
-  - `registry-serve` reports a `backend.connection.password_env` that cannot be the name of a variable
-    as an invalid registry configuration. Before, it was a missing secret.
-  - The service and its commands check the variables of a `master_git.remote` after the text of the
-    whole configuration.
+
+### Configuration and credentials
+
+- A configuration that cannot be used is told completely and at once, for the service, `registry-serve`
+  and the commands that read a file. What is accepted is the same as before.
+  - A file that cannot be read, text that is no YAML, an unknown or wrong setting and a value out of range
+    have different texts, with the line and the column where there is one. Before, a missing file was
+    an `invalid application log configuration`.
+  - Every setting with a problem has a line with its path, such as
+    `regions.hk.upstream.timeout_ms: must be 100 to 300000`, and an event of its own in the application
+    log: `error_code` `invalid_configuration` with the new field `setting`.
+  - Every environment variable that is not set, empty or unusable is named, all of them at once. Its
+    content is never shown, and neither is a name that does not look like one: letters, digits and
+    underscores.
+  - The text of a configuration is judged before any secret is read, so one with several faults can name
+    another of them first than before.
+  - A protocol bundle that cannot be used is told with its region, its file and the reason. Before, it
+    was `Error: ProtocolDefinition` for all of them.
+- New warnings at the start:
+  - `credential_unavailable`: a variable in `cdn_credential_env` or `resource_snapshot.username_env` is
+    not set, empty or unusable. The service runs without it, as before, until something needs it.
+  - `protocol_directory_replaced`: a region other than JP names the default bundle of JP. It still uses
+    its own default bundle instead.
+  - `credential_reused`: two settings hold the same secret, which one leak would give away for both.
+    Combinations that were refused before still are, and for `registry-serve` those were all but two
+    consumers. These are only reported:
+
+    | Credential | The same as |
+    | --- | --- |
+    | `cdn_credential_env` | A public or internal token |
+    | The credential of a game account | A public or internal token, the token of an asset updater, a CDN credential |
+    | `proxy_authorization_env` of `upstream` or `master_update.network` | Everything but another proxy, the metrics token and what a consumer, Git, the Master database or `client_auth` of the region has |
+    | `username_env`, `key_hex_env` and `iv_hex_env` of `master_update` | The same and a proxy, but a key may be equal to an IV |
+    | The signing key and the database password of `client_auth` | The credential of a consumer or of Git, and everything of another region but its counterpart. The signing key also the password of the Master database |
+    | The password in `master_git.remote.proxy_url_env` | Everything but another proxy, the metrics token and the password of the Master database |
+    | `global_login.sdk_app_key_env`, the password in `response_cache.url_env`, `username_env` and `proxy_authorization_env` of `resource_snapshot` | Everything but its counterpart in another section or region and the metrics token |
+
+### Application log
+
+- Events say what they belong to. Events of a request have `request_id`, `route` and `region`, also when
+  the access log is off. Events of a worker have `worker` and `region`, so two regions that fail at the
+  same time can be told apart. With the access log, both logs and the header `x-request-id` have the same
+  ID. A program that expects exactly the old fields has to accept the new ones: `account`, `new_player`,
+  `definition`, `number`, `wire_type`, `setting`, `stage`, `worker` and those of a request. An incomplete
+  notification has an `error_code` as well. See `docs/APPLICATION_LOG.md`.
+- New events:
+
+  | Name | Level | It means |
+  | --- | --- | --- |
+  | `listener_accept_failed`, `listener_accept_recovered` | error, info | The operating system hands out no connection, and it does again |
+  | `stop_requested` | info | SIGTERM or SIGINT arrived |
+  | `signal_handler_unavailable` | error | SIGTERM or SIGINT would end the service at once |
+  | `response_cache_unavailable`, `response_cache_recovered` | warn, info | Redis fails, and it works again. Before, an outage was silent. Calls go on without the cache as before |
+  | `protocol_unknown_field`, `protocol_unknown_enum_value` | warn | The game sent something that the protocol bundle does not define |
+  | `master_update_maintenance_started`, `master_update_maintenance_ended` | warn, info | The Master updater waits for the end of a maintenance |
+  | `master_update_held` | info | A Master version that failed repeatedly waits for its next attempt |
+  | `asset_observation_paused`, `asset_observation_resumed` | info | The same for the asset dispatcher |
+  | `asset_dispatch_replaced` | info | An outdated delivery was dropped |
+  | `internal_token_narrow` | info | A token of `internal_token_envs` is in use |
+
+### Log targets
+
+Messages, codes and fields that are not named above are the same.
+
+| Up to 1.3.7 | Now | Events |
+| --- | --- | --- |
+| `sirius_api_proxy` | `sirius_api_proxy::cli::service` | `Sirius API Proxy listening`, `Sirius Master registry listening` |
+| | `sirius_api_proxy::cli` | `operation_failed` |
+| `sirius_api_proxy::region` | `sirius_api_proxy::config::deprecated_alias` | `deprecated_region_alias` |
+| `sirius_api_proxy::client` | `sirius_game::version` | Version refresh, `MASTER_VERSION_MISMATCH`, `CLIENT_UPDATE_REQUIRED` |
+| | `sirius_game::path` | State of the upstream and the SDK path |
+| | `sirius_game::login::revalidate`, `sirius_game::login::player_login`, `sirius_game::keepalive` | Global logins and SDK sessions |
+| `sirius_api_proxy::resources` | `sirius_game::catalog` | Catalog hash of the resource snapshot |
+| `sirius_api_proxy::sdk_session` | `sirius_global_sdk::session_file` | `sdk_session_*` |
+| `sirius_api_proxy::node_routing` | `sirius_routing::router` | `node_*` |
+| `sirius_api_proxy::asset_dispatch` | `sirius_dispatch::worker` | Asset dispatch |
+| | `sirius_dispatch::worker::submit` | `asset_dispatch_busy` |
+| `sirius_api_proxy::master_admission` | `sirius_master::admission` | `master_read_busy` |
+| `sirius_api_proxy::master_registry` | `sirius_master::retention` | `master_retention_failed`, `master_retention_cleanup_failed` |
+| `sirius_api_proxy::master_update` | `sirius_master_pipeline::update::worker` | Master updater |
+| `sirius_api_proxy::master_sync` | `sirius_master_pipeline::sync::worker` | Synchronization from an owner |
+| `sirius_api_proxy::master_git_worker` | `sirius_master_pipeline::git_stage` | Git publication |
+| `sirius_api_proxy::master_database_worker` | `sirius_master_pipeline::database_stage` | Database publication |
+| `sirius_api_proxy::master_notify` | `sirius_master_pipeline::notify::worker`, `sirius_master_pipeline::notify::targets` | Notices to consumers |
+| `sirius_api_proxy::registry_owner` | `sirius_registry::owner` | `owner_sync_failed`, `local_verification_failed`, `database_publish_failed` |
+| `sirius_api_proxy::registry_service` | `sirius_registry::notifier` | `served_state_unavailable`, `delivery_incomplete` |
+
+### Source, image and release
+
 - The source is a Cargo workspace: the library crates live in `crates/`, the package, library, program
   and image keep their names. Release archives and the image are built from the same package as before.
   The move changes no route, answer, configuration key, message between services, stored file or
-  database table. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the crates.
+  database table. `docs/ARCHITECTURE.md` describes the crates.
+- The listener no longer uses `axum-server`. Its protocols, TLS settings and answers are the same.
 - The image is compiled with Rust 1.100. The oldest supported compiler stays 1.96 and has a CI job of
   its own.
+- The image keeps the memory allocator of musl and the gzip code of `miniz_oxide`. mimalloc and zlib-rs
+  were measured and are not used; the numbers are in `docs/MEASUREMENTS.md`.
 - The Alpine packages of the image (`ca-certificates`, `git`, `openssh-keygen`, `tzdata`) are installed
   again for every image that CI tests and publishes, instead of coming from the build cache. The smoke
   test prints their versions. For a local image use `docker build --pull --no-cache-filter runtime .`.
@@ -86,6 +306,9 @@
   downloaded archives. Before, it contained the directories of the build.
 - The image is published by hand with the input `publish_image` of the Release workflow, which waits
   for CI as well. The Docker workflow has no manual start any more.
+
+### Dependencies
+
 - Security updates of the locked dependencies. No configuration or protocol changes. An advisory
   check of `Cargo.lock` now reports only that `chrono` is unmaintained (RUSTSEC-2026-0543), for
   which no fixed release exists.
