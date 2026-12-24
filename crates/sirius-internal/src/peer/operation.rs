@@ -17,6 +17,21 @@ pub enum Operation {
     ChallengeRanking { challenge_music_id: i64 },
 }
 impl Operation {
+    /// The RPC that answers the operation.
+    pub fn route(&self) -> &'static str {
+        match self {
+            Self::Version {} => rpc::VERSION,
+            Self::Servers {} => rpc::SERVER_LIST,
+            Self::Announcements { .. } => rpc::ANNOUNCEMENTS,
+            Self::Announcement { .. } => rpc::ANNOUNCEMENT,
+            Self::Profile { .. } => rpc::PROFILE,
+            Self::EventRanking { .. } => rpc::EVENT_RANKING,
+            Self::EventDeck { .. } => rpc::EVENT_DECK,
+            Self::MusicRanking { .. } => rpc::MUSIC_RANKING,
+            Self::ChallengeRanking { .. } => rpc::CHALLENGE_RANKING,
+        }
+    }
+    /// That RPC with its input. Parameters outside the contract are refused.
     pub fn rpc(&self) -> Result<(&'static str, Value), AppError> {
         let id = |v: i64| {
             if v > 0 {
@@ -25,17 +40,12 @@ impl Operation {
                 Err(AppError::InvalidRequest)
             }
         };
-        Ok(match self {
-            Self::Version {} => (rpc::VERSION, json!({})),
-            Self::Servers {} => (rpc::SERVER_LIST, json!({})),
-            Self::Announcements { tab } if (0..=2).contains(tab) => {
-                (rpc::ANNOUNCEMENTS, json!({"selectedTab":tab}))
-            }
+        let input = match self {
+            Self::Version {} | Self::Servers {} => json!({}),
+            Self::Announcements { tab } if (0..=2).contains(tab) => json!({"selectedTab":tab}),
             Self::Announcements { .. } => return Err(AppError::InvalidRequest),
-            Self::Announcement { id: value } => (rpc::ANNOUNCEMENT, json!({"id":id(*value)?})),
-            Self::Profile { profile_id } => {
-                (rpc::PROFILE, json!({"playerProfileId":id(*profile_id)?}))
-            }
+            Self::Announcement { id: value } => json!({"id":id(*value)?}),
+            Self::Profile { profile_id } => json!({"playerProfileId":id(*profile_id)?}),
             Self::EventRanking { event_id, ranks } => {
                 let unique = ranks.iter().collect::<std::collections::BTreeSet<_>>();
                 if ranks.is_empty()
@@ -45,10 +55,7 @@ impl Operation {
                 {
                     return Err(AppError::InvalidRequest);
                 }
-                (
-                    rpc::EVENT_RANKING,
-                    json!({"eventId":id(*event_id)?,"ranks":ranks}),
-                )
+                json!({"eventId":id(*event_id)?,"ranks":ranks})
             }
             Self::EventDeck {
                 event_id,
@@ -62,18 +69,13 @@ impl Operation {
                 {
                     return Err(AppError::InvalidRequest);
                 }
-                (
-                    rpc::EVENT_DECK,
-                    json!({"eventId":id(*event_id)?,"playerId":player_id}),
-                )
+                json!({"eventId":id(*event_id)?,"playerId":player_id})
             }
-            Self::MusicRanking { music_id } => {
-                (rpc::MUSIC_RANKING, json!({"musicId":id(*music_id)?}))
+            Self::MusicRanking { music_id } => json!({"musicId":id(*music_id)?}),
+            Self::ChallengeRanking { challenge_music_id } => {
+                json!({"challengeMusicId":id(*challenge_music_id)?})
             }
-            Self::ChallengeRanking { challenge_music_id } => (
-                rpc::CHALLENGE_RANKING,
-                json!({"challengeMusicId":id(*challenge_music_id)?}),
-            ),
-        })
+        };
+        Ok((self.route(), input))
     }
 }

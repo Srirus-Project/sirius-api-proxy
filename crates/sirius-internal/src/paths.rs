@@ -1,4 +1,4 @@
-//! Routes that a service calls on another one.
+//! Where the services mount their routes, and the routes that one calls on another.
 use sirius_core::region::Region;
 
 /// `root` of a service with one region, `root/{region}` of one that serves several.
@@ -9,10 +9,12 @@ fn mounted(root: &str, region: Region, regional: bool) -> String {
         root.into()
     }
 }
-fn public(region: Region, regional: bool) -> String {
+/// The prefix of the routes for clients.
+pub fn public(region: Region, regional: bool) -> String {
     mounted("/api/v1", region, regional)
 }
-fn internal(region: Region, regional: bool) -> String {
+/// The prefix of the routes for operators and other services.
+pub fn internal(region: Region, regional: bool) -> String {
     mounted("/internal/v1", region, regional)
 }
 /// Where a node executes the queries of its peers.
