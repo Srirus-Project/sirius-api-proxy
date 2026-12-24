@@ -356,6 +356,41 @@ async fn equal_tokens_across_regions_stop_the_start() {
     }
 }
 
+/// Git reads its variables only when it pushes. The service and each command that reads the same
+/// configuration look at them before they do anything else.
+#[tokio::test]
+async fn an_unusable_git_remote_variable_stops_the_service_and_every_command() {
+    const VARIABLE: &str = "SIRIUS_HK_GIT_AUTHORIZATION";
+    let mut config = Service::Api.config(ANY_PORT.into());
+    config["master_git"] = json!({
+        "state_directory": "git",
+        "remote": {
+            "url": "https://git.example.invalid/master.git",
+            "authorization_env": VARIABLE,
+        },
+    });
+    let other = "https://git.example.invalid/other.git";
+    for arguments in [
+        &[][..],
+        &["master-git-commit", "state"],
+        &["master-git-push", "state", other],
+        &["master-git-adopt", "state", other],
+        &["master-update"],
+        &["master-sync"],
+        &["global-account", "verify", "--account", "guest"],
+    ] {
+        // Unset, and without the name of the header.
+        for environment in [&[][..], &[(VARIABLE, REUSED)]] {
+            let directory = tempfile::tempdir().unwrap();
+            let file = directory.path().join(Service::Api.file());
+            std::fs::write(file, config.to_string()).unwrap();
+            Program::spawn(directory.path(), arguments, environment)
+                .refuses(&["invalid Master Git remote configuration"])
+                .await;
+        }
+    }
+}
+
 /// The documented exception, and the proof that only the token values refuse the starts above.
 #[tokio::test]
 async fn regions_may_share_a_public_token() {

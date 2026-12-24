@@ -11,6 +11,7 @@ use crate::{
 use hyper::Request;
 use serde_json::json;
 use sirius_internal::executor::LocalExecutor;
+use sirius_testkit::env::TempEnv;
 use std::collections::BTreeMap;
 use tower::ServiceExt;
 
@@ -379,6 +380,37 @@ fn master_database_worker_config_and_credentials_are_scoped() {
         .prepare()
         .unwrap();
     assert_eq!(prepared.database_publishers.len(), 1);
+}
+
+/// Git reads them only when it pushes, long after the start.
+#[test]
+fn a_deployment_is_refused_early_for_a_variable_of_its_git_remote() {
+    use crate::deployment::DeploymentConfig;
+    let root = tempfile::tempdir().unwrap();
+    let variable = TempEnv::new(
+        "SIRIUS_GIT_EARLY",
+        "Authorization: Bearer early-git-fixture",
+    );
+    let mut cfg = regional_config(crate::region::Region::Jp);
+    cfg.master_directory = Some(root.path().join("master"));
+    let git = json!({
+        "state_directory": root.path().join("git"),
+        "remote": {
+            "url": "https://git.example.invalid/master.git",
+            "authorization_env": variable.name(),
+        },
+    });
+    cfg.master_git = Some(serde_json::from_value(git).unwrap());
+    let deployment = DeploymentConfig::Single(Box::new(cfg));
+    let refusal = || deployment.prepare().err().map(|e| e.to_string());
+    assert_eq!(refusal(), None);
+    let early = "invalid configuration: invalid Master Git remote configuration";
+    variable.set("not a header");
+    assert_eq!(refusal().as_deref(), Some(early));
+    drop(variable);
+    assert_eq!(refusal().as_deref(), Some(early));
+    // The text alone is still a valid configuration.
+    deployment.validate().unwrap();
 }
 
 #[test]
