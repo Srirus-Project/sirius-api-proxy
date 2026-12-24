@@ -24,17 +24,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(listen=%prepared.listen,"Sirius Master registry listening");
         let result =
             sirius_api_proxy::server::serve(listener, prepared.router, prepared.tls, async move {
-                #[cfg(unix)]
-                {
-                    let mut term =
-                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                            .expect("signal handler");
-                    tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = tokio::signal::ctrl_c().await;
-                }
+                sirius_http::shutdown::signal()
+                    .await
+                    .expect("signal handler");
                 let _ = signal_shutdown.send(true);
             })
             .await;
@@ -357,17 +349,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let signal_shutdown = shutdown.clone();
     tracing::info!(%listen,"Sirius API Proxy listening");
     let result = sirius_api_proxy::server::serve(listener, router, tls, async move {
-        #[cfg(unix)]
-        {
-            let mut term =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .expect("signal handler");
-            tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
+        sirius_http::shutdown::signal()
+            .await
+            .expect("signal handler");
         let _ = signal_shutdown.send(true);
     })
     .await;

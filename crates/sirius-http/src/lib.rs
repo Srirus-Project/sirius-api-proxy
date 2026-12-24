@@ -5,3 +5,4 @@ pub mod access_log;
 pub mod compression;
 pub mod error;
 pub mod listener;
+pub mod shutdown;
