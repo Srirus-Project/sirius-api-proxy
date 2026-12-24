@@ -20,7 +20,7 @@ pub enum Unknown {
     EnumValue { definition: String, number: i32 },
 }
 
-/// Different ones in a fixed order, at most [`Self::LIMIT`].
+/// Different ones in a fixed order, at most `Self::LIMIT`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Unknowns(BTreeSet<Unknown>);

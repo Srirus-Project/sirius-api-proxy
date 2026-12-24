@@ -10,8 +10,9 @@ use serde_json::Value;
 use sirius_core::{digest::digest, region::Region};
 use sirius_http::compression;
 use sirius_master::{
-    fixtures::{large_registry_fixture, master_fixture, registry_fixture, registry_scope},
-    import::import_directory,
+    fixtures::{
+        import_directory, large_registry_fixture, master_fixture, registry_fixture, registry_scope,
+    },
     published::PublishedManifest,
     store::read_current,
 };

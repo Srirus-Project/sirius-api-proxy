@@ -4,7 +4,8 @@ use crate::{
     decoder::{key_from_hex, MasterDecoder},
     error::MasterError,
     fixtures::{
-        encrypted_master_body, global_scope, master_fixture, registry_fixture, registry_scope,
+        encrypted_master_body, global_scope, import_directory, master_fixture, registry_fixture,
+        registry_scope,
     },
     history, import,
     json_shape::validate_json,
@@ -109,7 +110,7 @@ fn master_import_publishes_complete_snapshot_and_preserves_previous_on_failure()
     };
     write_manifest(&manifest);
     std::fs::write(input.join("MasterFixture.bin"), data).unwrap();
-    let receipt = import::import_directory(&input, &output, &decoder).unwrap();
+    let receipt = import_directory(&input, &output, &decoder).unwrap();
     assert_eq!(receipt.tables, 1);
     assert_eq!(
         std::fs::read_to_string(output.join("CURRENT")).unwrap(),
@@ -125,7 +126,7 @@ fn master_import_publishes_complete_snapshot_and_preserves_previous_on_failure()
     manifest.files.push(absent);
     manifest.version = "fixture-v2".into();
     write_manifest(&manifest);
-    assert!(import::import_directory(&input, &output, &decoder).is_err());
+    assert!(import_directory(&input, &output, &decoder).is_err());
     assert_eq!(
         std::fs::read_to_string(output.join("CURRENT")).unwrap(),
         receipt.snapshot
@@ -325,7 +326,7 @@ fn master_import_records_region_and_directories_never_mix_regions() {
     let history = history::history(&kr, global_scope(Region::Kr), 10).unwrap();
     assert_eq!(history.entries.len(), 1);
     assert!(history::history(&kr, global_scope(Region::En), 10).is_err());
-    assert!(import::import_directory(&input, &kr, &decoder).is_err());
+    assert!(import_directory(&input, &kr, &decoder).is_err());
     // Legacy JP receipts (no region field) remain JP snapshots and keep their identity.
     let snapshot = std::fs::read_to_string(jp_output.join("CURRENT")).unwrap();
     let path = jp_output.join(&snapshot).join("receipt.json");
@@ -344,7 +345,7 @@ fn master_import_records_region_and_directories_never_mix_regions() {
     )
     .unwrap();
     assert_eq!(status["region"], "jp");
-    import::import_directory(&input, &jp_output, &decoder).unwrap();
+    import_directory(&input, &jp_output, &decoder).unwrap();
     for bad in [json!("cn"), json!("global"), json!(1)] {
         legacy["region"] = bad;
         std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();

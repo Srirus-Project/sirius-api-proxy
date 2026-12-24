@@ -7,7 +7,9 @@ use crate::{
 };
 use serde_json::{json, Value};
 use sirius_core::rpc::{ANNOUNCEMENTS, VERSION};
-use sirius_master::fixtures::{master_fixture, registry_scope, remote_master_manifest};
+use sirius_master::fixtures::{
+    import_directory, master_fixture, registry_scope, remote_master_manifest,
+};
 use sirius_master_pipeline::update::UpdateError;
 use sirius_testkit::{
     cdn::{cdn_fixture, cdn_reply},
@@ -90,8 +92,7 @@ async fn remote_master_errors_preserve_installed_snapshot_and_clean_staging() {
         )
         .unwrap();
         std::fs::write(input.path().join("MasterFixture.bin"), bytes).unwrap();
-        let original =
-            sirius_master::import::import_directory(input.path(), root.path(), &decoder).unwrap();
+        let original = import_directory(input.path(), root.path(), &decoder).unwrap();
         let mut first = Reply::version();
         if mode == "unknown-cdn" {
             first = first.header("x-sirius-env", "https://unconfigured.example");
@@ -252,8 +253,7 @@ async fn master_update_records_asset_version_from_the_same_version_observation()
     )
     .unwrap();
     std::fs::write(input.path().join("MasterFixture.bin"), bytes).unwrap();
-    let legacy =
-        sirius_master::import::import_directory(input.path(), root.path(), &decoder).unwrap();
+    let legacy = import_directory(input.path(), root.path(), &decoder).unwrap();
     assert!(legacy.resource_version.is_none());
     let legacy_manifest = published::manifest(root.path(), None, registry_scope()).unwrap();
     assert!(!String::from_utf8_lossy(&legacy_manifest.bytes).contains("resource_version"));

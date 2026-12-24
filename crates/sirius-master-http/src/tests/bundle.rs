@@ -8,8 +8,7 @@ use axum::{
 use sirius_core::{digest::digest, error::AppError, region::Region};
 use sirius_master::{
     bundle,
-    fixtures::{master_fixture, registry_fixture, registry_scope},
-    import::import_directory,
+    fixtures::{import_directory, master_fixture, registry_fixture, registry_scope},
     published::{self, PublishedManifest},
     store::current_snapshot,
 };

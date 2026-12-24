@@ -14,9 +14,10 @@ use crate::{
         DeploymentConfig, MultiConfig,
     },
 };
+use axum::Router;
 use serde_json::{json, Value};
 use sirius_core::{digest::digest, region::Region};
-use sirius_http::{access_log::AccessLog, request_id};
+use sirius_http::{access_log::AccessLog, endpoints::Routes};
 use sirius_testkit::{
     files::write_private,
     game_server::{fixture, Reply},
@@ -29,6 +30,17 @@ use tokio::{sync::watch, task::JoinHandle};
 
 /// Nobody listens there.
 const NOWHERE: &str = "http://127.0.0.1:9";
+
+/// The routes of one region as the service answers them at its address.
+fn served(region: Region, internal: Router, access: Option<&AccessLog>) -> Router {
+    let routes = Routes {
+        internal,
+        ..Default::default()
+    };
+    let anywhere = ([127, 0, 0, 1], 0).into();
+    let routes = routes.in_region(region.name());
+    routes.at(anywhere, None, access).0.router
+}
 
 /// The fields of the events in the log so far. The last line may not be complete yet.
 fn events(log: &Path) -> Vec<Value> {
@@ -189,7 +201,7 @@ async fn an_event_of_a_background_refresh_names_the_request_that_caused_it() {
     };
     let routes = service_routes(&api_region(&f, config));
     let access = AccessLog::new(access_log_config(root.path().join("access.log"))).unwrap();
-    let app = request_id::wrap(access.wrap(routes));
+    let app = served(Region::Jp, routes, Some(&access));
     let headers = [("authorization", "Bearer api")];
     let mut ids = Vec::new();
     for _ in 0..2 {
@@ -215,7 +227,7 @@ async fn a_login_is_logged_with_the_name_of_the_account_and_nothing_else_about_i
     let errors = &env.script.login_errors;
     errors.lock().unwrap().push_back((3, "SOME_REFUSAL"));
     let region = api_region(&env.f, env.cfg.clone());
-    let app = request_id::wrap(service_routes(&region));
+    let app = served(Region::Hk, service_routes(&region), None);
     let path = "/internal/v1/account/player-data";
     assert_eq!(get_json(&app, path, "internal").await.0, 503);
     drop(capture);
@@ -252,7 +264,7 @@ fn an_event_of_an_account_reload_names_the_request_that_asked_for_it() {
         let state = root.path().join("sdk");
         env.cfg.global_login.as_mut().unwrap().state_directory = Some(state.clone());
         let region = api_region(&env.f, env.cfg.clone());
-        let routes = request_id::in_region(service_routes(&region), "hk");
+        let app = served(Region::Hk, service_routes(&region), None);
         // Another access key is another session, and the state file of this one is broken.
         let identity = env.cfg.accounts[0].global_identity_file.as_ref().unwrap();
         let mut document: Value =
@@ -266,7 +278,6 @@ fn an_event_of_an_account_reload_names_the_request_that_asked_for_it() {
             &json!({}),
         );
         let headers = [("authorization", "Bearer internal")];
-        let app = request_id::wrap(routes);
         assert_eq!(negotiated(&app, "POST", path, &headers).await.0, 200);
     });
     drop(runtime);

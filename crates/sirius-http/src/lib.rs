@@ -10,5 +10,5 @@ pub mod error;
 pub mod health;
 pub mod listener;
 pub mod metrics;
-pub mod request_id;
+mod request_id;
 pub mod shutdown;

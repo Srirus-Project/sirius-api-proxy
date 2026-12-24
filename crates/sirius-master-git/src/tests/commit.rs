@@ -7,9 +7,10 @@ use serde_json::{json, Value};
 use sirius_core::{digest::digest, region::Region};
 use sirius_master::{
     fixtures::{
-        global_scope, install_plain_master, master_fixture, registry_fixture, registry_scope,
+        global_scope, import_directory, install_plain_master, master_fixture, registry_fixture,
+        registry_scope,
     },
-    import::{import_directory, import_directory_for_region},
+    import::import_directory_for_region,
     published::{manifest, PublishedManifest},
     store::read_current_in,
 };

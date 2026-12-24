@@ -7,7 +7,8 @@ use super::support::{
 use axum::http::Request;
 use serde_json::Value;
 use sirius_core::digest::digest;
-use sirius_master::{error::MasterError, history, import};
+use sirius_master::fixtures::import_directory;
+use sirius_master::{error::MasterError, history};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -53,8 +54,8 @@ async fn master_publication_history_http_is_authorized_bounded_and_local() {
 async fn master_history_pages_follow_commits_across_new_publications_and_reject_orphans() {
     let (_root, input, output, first) = registry_fixture();
     let (_, decoder, _) = master_fixture();
-    let second = import::import_directory(&input, &output, &decoder).unwrap();
-    let orphan = import::import_directory(&input, &output, &decoder).unwrap();
+    let second = import_directory(&input, &output, &decoder).unwrap();
+    let orphan = import_directory(&input, &output, &decoder).unwrap();
     std::fs::write(output.join("CURRENT"), &second.snapshot).unwrap();
     let f = fixture(vec![]).await;
     let mut cfg = config();
@@ -85,7 +86,7 @@ async fn master_history_pages_follow_commits_across_new_publications_and_reject_
     assert_eq!(page["entries"][0]["snapshot"], second.snapshot);
     assert_eq!(page["next_before"], second.snapshot);
     assert_eq!(page["has_more"], true);
-    let third = import::import_directory(&input, &output, &decoder).unwrap();
+    let third = import_directory(&input, &output, &decoder).unwrap();
     let query = format!("limit=1&before={}", second.snapshot);
     for _ in 0..2 {
         let response = app.clone().oneshot(get(&query, "api")).await.unwrap();

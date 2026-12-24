@@ -7,7 +7,10 @@ use crate::{
 use hyper::Request;
 use serde_json::Value;
 use sirius_master::{
-    fixtures::{master_fixture, registry_fixture, registry_scope},
+    fixtures::{
+        import_directory, import_directory_with_resource_version, master_fixture, registry_fixture,
+        registry_scope,
+    },
     published::{self, PublishedManifest},
 };
 use sirius_testkit::{
@@ -20,12 +23,11 @@ use tower::ServiceExt;
 #[tokio::test]
 async fn master_history_reports_resource_version() {
     use axum::body::{to_bytes, Body};
-    use sirius_master::{history, import};
+    use sirius_master::history;
     let (_root, input, output, first) = registry_fixture();
     let (_, decoder, _) = master_fixture();
     let second =
-        import::import_directory_with_resource_version(&input, &output, &decoder, Some("asset-7"))
-            .unwrap();
+        import_directory_with_resource_version(&input, &output, &decoder, Some("asset-7")).unwrap();
     let page = history::history_page(&output, registry_scope(), 10, None).unwrap();
     assert_eq!(page.entries[0].snapshot, second.snapshot);
     assert_eq!(page.entries[0].resource_version.as_deref(), Some("asset-7"));
@@ -99,7 +101,7 @@ async fn master_bundle_file_http_auth_pinned_hash_conditional_and_corruption() {
         serde_json::to_vec(&newer).unwrap(),
     )
     .unwrap();
-    sirius_master::import::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     let path = format!(
         "/api/v1/master-data/by-hash/{}/bundle",
         manifest.content_sha256

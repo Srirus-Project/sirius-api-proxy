@@ -5,15 +5,14 @@ use crate::{
     hub::PublicationHub,
 };
 use serde_json::Value;
-use sirius_master::fixtures::{install_plain_master, registry_fixture, registry_scope};
+use sirius_master::fixtures::{
+    import_directory, install_plain_master, registry_fixture, registry_scope,
+};
 use sirius_master_git as git;
 use sirius_testkit::{git::git_output, http::peer_http_server};
 use std::{path::Path, sync::Arc, time::Duration};
 #[cfg(unix)]
-use {
-    crate::fixtures::wait_git_status,
-    sirius_master::{fixtures::master_fixture, import::import_directory},
-};
+use {crate::fixtures::wait_git_status, sirius_master::fixtures::master_fixture};
 
 /// Publishes to `state` and, if there is one, to `remote`, every ten seconds.
 fn policy(state: &Path, remote: Option<git::Remote>) -> Config {

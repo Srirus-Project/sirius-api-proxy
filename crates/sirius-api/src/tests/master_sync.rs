@@ -8,7 +8,8 @@ use super::support::{
 use axum::http::Request;
 use serde_json::{json, Value};
 use sirius_core::{digest::digest, region::Region};
-use sirius_master::{import, published, retention::Retention, store};
+use sirius_master::fixtures::import_directory;
+use sirius_master::{published, retention::Retention, store};
 use sirius_master_pipeline::{
     fixtures::{install, sync_requested},
     sync,
@@ -71,7 +72,7 @@ async fn master_sync_installs_reuses_verifies_and_repairs_without_game_credentia
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    import::import_directory(&input, &output, &decoder).unwrap();
+    import_directory(&input, &output, &decoder).unwrap();
     calls.lock().unwrap().clear();
     let update = sync.update_once().await.unwrap();
     assert_eq!(update["receipt"]["version"], "fixture-v2");
@@ -105,7 +106,7 @@ async fn master_sync_rejects_wrong_scope_and_late_owner_change_preserving_instal
             serde_json::to_vec(&initial).unwrap(),
         )
         .unwrap();
-        import::import_directory(&input, &output, &decoder).unwrap();
+        import_directory(&input, &output, &decoder).unwrap();
         let game = fixture(vec![]).await;
         let mut owner = config();
         owner.master_directory = Some(output.clone());
@@ -133,7 +134,7 @@ async fn master_sync_rejects_wrong_scope_and_late_owner_change_preserving_instal
                                 serde_json::to_vec(&manifest).unwrap(),
                             )
                             .unwrap();
-                            import::import_directory(&input, &output, &decoder).unwrap();
+                            import_directory(&input, &output, &decoder).unwrap();
                         }
                         next.run(request).await
                     }
@@ -346,7 +347,7 @@ async fn master_sync_notifications_are_scoped_coalesced_and_fetch_verified_owner
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    import::import_directory(&input, &output, &decoder).unwrap();
+    import_directory(&input, &output, &decoder).unwrap();
     // The intentionally stale digest is only a hint, never an instruction to install content.
     assert_eq!(
         app.oneshot(request("internal", &hint))
@@ -413,7 +414,7 @@ async fn master_notification_worker_wakes_verified_consumer_after_publication() 
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    import::import_directory(&input, &output, &decoder).unwrap();
+    import_directory(&input, &output, &decoder).unwrap();
     install(&owner.hub);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

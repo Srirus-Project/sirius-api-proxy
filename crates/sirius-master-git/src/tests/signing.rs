@@ -4,10 +4,7 @@
 use crate::{shorthand::commit_with_policy, Identity};
 use crate::{CommitPolicy, Signing, SigningFormat};
 #[cfg(unix)]
-use sirius_master::{
-    fixtures::{master_fixture, registry_fixture, registry_scope},
-    import::import_directory,
-};
+use sirius_master::fixtures::{import_directory, master_fixture, registry_fixture, registry_scope};
 #[cfg(unix)]
 use sirius_testkit::git::master_git_message;
 

@@ -4,8 +4,9 @@ use super::support::{update_settings, updater, with_password};
 use crate::update::{MasterUpdater, UpdateError};
 use serde_json::Value;
 use sirius_master::{
-    fixtures::{master_fixture, master_snapshot_directories, remote_master_manifest},
-    import::import_directory,
+    fixtures::{
+        import_directory, master_fixture, master_snapshot_directories, remote_master_manifest,
+    },
     retention::Retention,
     store::{read_current, WriterLock},
 };

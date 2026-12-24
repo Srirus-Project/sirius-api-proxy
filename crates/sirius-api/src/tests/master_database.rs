@@ -9,7 +9,8 @@ use axum::http::Request;
 use http_body_util::BodyExt;
 use serde_json::Value;
 use sirius_core::scope::Scope;
-use sirius_master::{admission::Gate, import, published};
+use sirius_master::fixtures::import_directory;
+use sirius_master::{admission::Gate, published};
 use sirius_master_db::Reader;
 use sirius_master_pipeline::{
     database_stage,
@@ -72,7 +73,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    import::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
     install(&hub);
     tokio::time::timeout(Duration::from_secs(1), installed_for_notices(&hub))
@@ -127,7 +128,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    import::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     install(&hub);
     wait_database_status(&hub, "running", None).await;
     stop.send(true).unwrap();
@@ -237,7 +238,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
-        import::import_directory(&input, &source, &decoder).unwrap();
+        import_directory(&input, &source, &decoder).unwrap();
         hashes.push(
             sirius_master_db::publish(&connection, &source, scope.clone())
                 .await
@@ -354,7 +355,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    import::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     let fourth = sirius_master_db::publish(&connection, &source, scope.clone())
         .await
         .unwrap();

@@ -12,10 +12,7 @@ use crate::{
 };
 use hyper::Request;
 use serde_json::json;
-use sirius_core::{
-    region::{Platform, Region},
-    scope::Scope,
-};
+use sirius_core::region::Region;
 use sirius_game::GameClient;
 use sirius_internal::executor::LocalExecutor;
 use sirius_testkit::{
@@ -305,14 +302,6 @@ fn master_notification_configuration_and_deployment_separate_credentials() {
     let mut bad = cfg.clone();
     bad.region = Region::Cn;
     assert!(bad.validate().is_err());
-    let mut scope = Scope {
-        region: Region::Hk,
-        environment: "release".into(),
-        platform: Platform::Android,
-    };
-    assert!(base.validate_policy(&scope).is_ok());
-    scope.region = Region::Cn;
-    assert!(base.validate_policy(&scope).is_err());
     for value in ["public-jp", "internal-jp", "fixture-cdn-secret"] {
         std::env::set_var(&base.targets[0].token_env, value);
         assert!(DeploymentConfig::Single(Box::new(cfg.clone()))

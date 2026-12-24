@@ -121,7 +121,7 @@ fn perf_stages() {
     use sirius_core::{
         digest,
         region::Region,
-        rpc::{EVENT_RANKING, GLOBAL_ROUTES, ROUTES},
+        rpc::{for_family, EVENT_RANKING},
     };
     use sirius_master::{
         decoder::MasterDecoder, json_shape::validate_json, manifest::Entry, published, store,
@@ -255,11 +255,11 @@ fn perf_stages() {
     // Native versus dynamic codec on the same pool: the twin differs only in its codec label,
     // so both rows run the full production decode, JSON conversion included.
     let mut ranking = None;
-    for (family, directory, routes) in [
-        (Family::Jp, protocol_directory("jp"), ROUTES),
-        (Family::Global, protocol_directory("global"), GLOBAL_ROUTES),
+    for (family, directory) in [
+        (Family::Jp, protocol_directory("jp")),
+        (Family::Global, protocol_directory("global")),
     ] {
-        let family_name = family.name();
+        let (family_name, routes) = (family.name(), for_family(family));
         let native = ProtocolBundle::load(&directory).unwrap();
         assert_eq!(native.status.codec, "native");
         let dynamic = ProtocolBundle {

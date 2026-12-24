@@ -9,6 +9,7 @@ use axum::{
     Router,
 };
 use serde_json::{json, Value};
+use sirius_core::{region::Region, scope::Scope};
 use sirius_master::fixtures::registry_scope;
 use sirius_testkit::{capture::logged, http::peer_http_server};
 use std::{
@@ -183,4 +184,19 @@ async fn a_refused_notice_names_its_target_in_the_log() {
              Master notification was not accepted target=refusing"]
     );
     server.abort();
+}
+
+/// A registry announces what it serves, so it has no directory of snapshots to check.
+#[test]
+fn only_a_region_with_master_data_has_consumers() {
+    let origin = "http://127.0.0.1:1".to_owned();
+    let policy = notification_policy(origin, "SIRIUS_NOTIFY_TARGETS_UNUSED".into());
+    for region in Region::ALL {
+        let scope = Scope {
+            region,
+            ..registry_scope()
+        };
+        let accepted = policy.validate_policy(&scope).is_ok();
+        assert_eq!(accepted, region != Region::Cn, "{}", region.name());
+    }
 }

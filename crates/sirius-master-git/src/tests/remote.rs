@@ -6,12 +6,9 @@ use crate::{adopt_with_options, commit_with_options, CommitPolicy, Error, Option
 #[cfg(unix)]
 use crate::{commit, publish, publish_with_options};
 use sirius_core::problems::collect;
-use sirius_master::fixtures::{registry_fixture, registry_scope};
+use sirius_master::fixtures::{import_directory, registry_fixture, registry_scope};
 #[cfg(unix)]
-use sirius_master::{
-    fixtures::{install_plain_master, master_fixture},
-    import::import_directory,
-};
+use sirius_master::fixtures::{install_plain_master, master_fixture};
 use sirius_testkit::env::TempEnv;
 #[cfg(unix)]
 use sirius_testkit::http::peer_http_server;

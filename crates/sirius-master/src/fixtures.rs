@@ -2,8 +2,9 @@
 
 use crate::{
     decoder::MasterDecoder,
+    error::MasterError,
     history::History,
-    import::{import_directory, prepare_registry},
+    import::{import_directory_for_region, prepare_registry},
     manifest::{Entry, Manifest},
     published::{content_hash, PublishedManifest},
     retention::prune,
@@ -46,6 +47,24 @@ pub fn remote_master_manifest() -> Vec<u8> {
     manifest.version = "master-fixture".into();
     manifest.release_version = Some("1.3.0.300".into());
     serde_json::to_vec(&manifest).unwrap()
+}
+
+/// Imports the encrypted directory as one of JP, the region of [`registry_scope`].
+pub fn import_directory(
+    input: &Path,
+    output: &Path,
+    decoder: &MasterDecoder,
+) -> Result<ImportReceipt, MasterError> {
+    import_directory_with_resource_version(input, output, decoder, None)
+}
+/// The same with an asset version.
+pub fn import_directory_with_resource_version(
+    input: &Path,
+    output: &Path,
+    decoder: &MasterDecoder,
+    resource_version: Option<&str>,
+) -> Result<ImportReceipt, MasterError> {
+    import_directory_for_region(input, output, decoder, resource_version, Region::Jp)
 }
 
 pub fn registry_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, ImportReceipt) {

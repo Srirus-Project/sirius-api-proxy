@@ -161,13 +161,13 @@ impl Outbox {
     }
     /// The key of an identity that the ledger knows from now on, for tests without a worker.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn observe(&mut self, identity: Identity) -> Result<String, Error> {
+    pub(crate) fn observe(&mut self, identity: Identity) -> Result<String, Error> {
         let key = identity.key()?;
         self.record(identity)?;
         Ok(key)
     }
     /// Record possible network side effects before sending. Never reset this timestamp on retries.
-    pub fn begin_send(&mut self, key: &str) -> Result<(), Error> {
+    pub(crate) fn begin_send(&mut self, key: &str) -> Result<(), Error> {
         self.change(key, |state| match state {
             State::Pending => Ok(State::Sending {
                 first_attempt_at: chrono::Utc::now(),
@@ -178,13 +178,13 @@ impl Outbox {
     }
     /// The updater answered the POST with a definite refusal (busy): nothing was accepted, so the
     /// entry may be submitted again with the same Idempotency-Key.
-    pub fn refused(&mut self, key: &str) -> Result<(), Error> {
+    pub(crate) fn refused(&mut self, key: &str) -> Result<(), Error> {
         self.change(key, |state| match state {
             State::Sending { .. } => Ok(State::Pending),
             _ => Err(Error::Invalid),
         })
     }
-    pub fn acknowledge(&mut self, key: &str, id: &str) -> Result<(), Error> {
+    pub(crate) fn acknowledge(&mut self, key: &str, id: &str) -> Result<(), Error> {
         if !canonical_uuid(id) {
             return Err(Error::Invalid);
         }
@@ -210,7 +210,7 @@ impl Outbox {
             _ => Err(Error::Invalid),
         })
     }
-    pub fn complete(
+    pub(crate) fn complete(
         &mut self,
         key: &str,
         id: &str,
@@ -235,7 +235,7 @@ impl Outbox {
             _ => Err(Error::Invalid),
         })
     }
-    pub fn fail(&mut self, key: &str, code: FailureCode) -> Result<(), Error> {
+    pub(crate) fn fail(&mut self, key: &str, code: FailureCode) -> Result<(), Error> {
         self.change(key, |state| match state {
             State::Pending | State::Sending { .. } => Ok(State::Failed {
                 job_id: None,

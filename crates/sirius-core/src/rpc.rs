@@ -31,7 +31,7 @@ pub const SERVER_LIST: &str = "/app.playerlogin.PlayerLoginService/GetServerList
 pub const PLAYER_LOGIN: &str = "/app.playerlogin.PlayerLoginService/PlayerLogin";
 /// Public Global routes. Whoami is disabled on Global production and is never sent; the account
 /// identity comes from the PlayerLogin response instead.
-pub const GLOBAL_ROUTES: &[&str] = &[
+const GLOBAL_ROUTES: &[&str] = &[
     VERSION,
     SERVER_LIST,
     ANNOUNCEMENTS,

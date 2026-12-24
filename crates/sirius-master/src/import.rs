@@ -19,26 +19,9 @@ use sirius_core::{
 };
 use std::{fs, path::Path};
 
-/// Import the client bundled/encrypted directory. Publish only after every table
-/// passes size, SHA-256, cipher padding, gzip and JSON validation.
-pub fn import_directory(
-    input: &Path,
-    output: &Path,
-    decoder: &MasterDecoder,
-) -> Result<ImportReceipt, MasterError> {
-    import_directory_with_resource_version(input, output, decoder, None)
-}
-/// Local JP import with an operator-supplied asset version (there is no game observation).
-pub fn import_directory_with_resource_version(
-    input: &Path,
-    output: &Path,
-    decoder: &MasterDecoder,
-    resource_version: Option<&str>,
-) -> Result<ImportReceipt, MasterError> {
-    import_directory_for_region(input, output, decoder, resource_version, Region::Jp)
-}
-/// Local import recorded for an explicit region. The output directory must not already hold
-/// another region's snapshots.
+/// Import the client bundled/encrypted directory, recorded for `region`. Publish only after every table
+/// passes size, SHA-256, cipher padding, gzip and JSON validation. The output directory must not
+/// already hold another region's snapshots.
 pub fn import_directory_for_region(
     input: &Path,
     output: &Path,

@@ -89,7 +89,10 @@ pub struct Verification {
 pub struct Export {
     pub full_export: bool,
     pub retained: bool,
+    // Nothing uses the sizes, but an answer without them is not one of the updater.
+    #[allow(dead_code)]
     pub files: usize,
+    #[allow(dead_code)]
     pub bytes: u64,
 }
 

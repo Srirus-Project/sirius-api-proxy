@@ -2,8 +2,7 @@
 
 use crate::{
     error::MasterError,
-    fixtures::{master_fixture, registry_fixture, registry_scope},
-    import,
+    fixtures::{import_directory, master_fixture, registry_fixture, registry_scope},
     manifest::Manifest,
     published::{self, PublishedManifest},
     store, tables,
@@ -29,7 +28,7 @@ fn master_registry_indexes_raw_json_and_pins_old_snapshots_across_current_change
     assert_eq!(published.files[0].size, bytes.len() as u64);
     assert_eq!(published.files[0].sha256, digest(bytes));
     let (_, decoder, _) = master_fixture();
-    let second = import::import_directory(&input, &output, &decoder).unwrap();
+    let second = import_directory(&input, &output, &decoder).unwrap();
     assert_ne!(first.snapshot, second.snapshot);
     let next = published::manifest(&output, None, registry_scope()).unwrap();
     let next_manifest: PublishedManifest = serde_json::from_slice(&next.bytes).unwrap();

@@ -8,11 +8,11 @@ use serde_json::{json, Value};
 use sirius_core::{digest::digest, scope::Scope};
 use sirius_master::{
     fixtures::{
-        history_snapshots, master_fixture, registry_fixture, registry_scope, retention_chain,
-        retention_imports, retention_prune,
+        history_snapshots, import_directory, import_directory_with_resource_version,
+        master_fixture, registry_fixture, registry_scope, retention_chain, retention_imports,
+        retention_prune,
     },
     history::{committed_history, History},
-    import::{import_directory, import_directory_with_resource_version},
     published::PublishedManifest,
     retention_boundary,
     store::current_snapshot,

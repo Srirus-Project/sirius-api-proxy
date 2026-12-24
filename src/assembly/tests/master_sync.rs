@@ -6,7 +6,10 @@ use crate::{
 };
 use hyper::Request;
 use sirius_master::{
-    fixtures::{master_fixture, registry_fixture, registry_scope, remote_master_manifest},
+    fixtures::{
+        import_directory_with_resource_version, master_fixture, registry_fixture, registry_scope,
+        remote_master_manifest,
+    },
     published::{self, PublishedManifest},
 };
 use sirius_testkit::{
@@ -106,22 +109,15 @@ async fn master_sync_propagates_owner_asset_version_without_redownloading_tables
     )
     .unwrap();
     std::fs::write(input.path().join("MasterFixture.bin"), data).unwrap();
-    sirius_master::import::import_directory_with_resource_version(
+    import_directory_with_resource_version(input.path(), &output, &decoder, Some("owner-asset-7"))
+        .unwrap();
+    assert!(import_directory_with_resource_version(
         input.path(),
         &output,
         &decoder,
-        Some("owner-asset-7"),
+        Some("../bad")
     )
-    .unwrap();
-    assert!(
-        sirius_master::import::import_directory_with_resource_version(
-            input.path(),
-            &output,
-            &decoder,
-            Some("../bad")
-        )
-        .is_err()
-    );
+    .is_err());
     let owner = installed(&output);
     assert_eq!(owner.resource_version.as_deref(), Some("owner-asset-7"));
     assert_eq!(owner.content_sha256, first["content_sha256"]);

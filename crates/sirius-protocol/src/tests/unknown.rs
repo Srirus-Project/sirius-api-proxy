@@ -4,7 +4,10 @@ use crate::{contract::method, ProtocolBundle, Unknown, Unknowns};
 use prost::Message;
 use prost_reflect::{DescriptorPool, DynamicMessage};
 use serde_json::{json, Value};
-use sirius_core::rpc::{ANNOUNCEMENT, GLOBAL_ROUTES, PLAYER_DATA, ROUTES, VERSION};
+use sirius_core::{
+    family::Family,
+    rpc::{for_family, ANNOUNCEMENT, PLAYER_DATA, VERSION},
+};
 use sirius_testkit::{
     paths::{protocol_directory, workspace_root},
     protocol::{copy_protocol_bundle, edit_version_proto, populated_proto},
@@ -131,7 +134,8 @@ fn lists_maps_and_nested_messages_are_looked_through() {
 
 #[test]
 fn a_message_of_the_bundle_contains_nothing_unknown() {
-    for (family, routes) in [("jp", ROUTES), ("global", GLOBAL_ROUTES)] {
+    for family in [Family::Jp, Family::Global] {
+        let (family, routes) = (family.name(), for_family(family));
         let native = ProtocolBundle::load(&protocol_directory(family)).unwrap();
         let mut dynamic = ProtocolBundle::load(&protocol_directory(family)).unwrap();
         dynamic.status.codec = "dynamic";

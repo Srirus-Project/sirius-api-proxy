@@ -7,7 +7,8 @@ use super::support::{
 use axum::http::Request;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sirius_master::{error::MasterError, history, import, published, store};
+use sirius_master::fixtures::import_directory;
+use sirius_master::{error::MasterError, history, published, store};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -23,7 +24,7 @@ async fn master_http_serves_imported_raw_json_with_version_without_game_calls() 
     )
     .unwrap();
     std::fs::write(input.join("MasterFixture.bin"), data).unwrap();
-    import::import_directory(&input, &output, &decoder).unwrap();
+    import_directory(&input, &output, &decoder).unwrap();
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
     let f = fixture(vec![]).await;
@@ -306,7 +307,7 @@ async fn master_current_etag_follows_current_switch() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    let second = import::import_directory(&input, &output, &decoder).unwrap();
+    let second = import_directory(&input, &output, &decoder).unwrap();
     assert_ne!(first.snapshot, second.snapshot);
     // Identical table bytes stay valid, and the 304 carries the new version.
     let (status, headers, _) = conditional_get(&app, table, "api", Some(&table_etag)).await;
@@ -360,8 +361,8 @@ async fn master_content_hash_lookup_is_committed_scoped_and_conditionally_cached
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    import::import_directory(&input, &output, &decoder).unwrap();
-    let latest = import::import_directory(&input, &output, &decoder).unwrap();
+    import_directory(&input, &output, &decoder).unwrap();
+    let latest = import_directory(&input, &output, &decoder).unwrap();
     let latest_doc = published::manifest(&output, None, registry_scope()).unwrap();
     let latest_value: published::PublishedManifest =
         serde_json::from_slice(&latest_doc.bytes).unwrap();
@@ -379,7 +380,7 @@ async fn master_content_hash_lookup_is_committed_scoped_and_conditionally_cached
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    import::import_directory(&input, &output, &decoder).unwrap();
+    import_directory(&input, &output, &decoder).unwrap();
     let orphan: published::PublishedManifest = serde_json::from_slice(
         &published::manifest(&output, None, registry_scope())
             .unwrap()

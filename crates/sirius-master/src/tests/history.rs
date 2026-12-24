@@ -1,8 +1,8 @@
 //! The chain of committed installations.
 
 use crate::{
-    fixtures::{master_fixture, registry_fixture, registry_scope},
-    history, import,
+    fixtures::{import_directory, master_fixture, registry_fixture, registry_scope},
+    history,
 };
 use serde_json::{json, Value};
 
@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 fn master_publication_history_follows_committed_chain_and_retains_reimports() {
     let (_root, input, output, first) = registry_fixture();
     let (_, decoder, _) = master_fixture();
-    let second = import::import_directory(&input, &output, &decoder).unwrap();
-    let orphan = import::import_directory(&input, &output, &decoder).unwrap();
+    let second = import_directory(&input, &output, &decoder).unwrap();
+    let orphan = import_directory(&input, &output, &decoder).unwrap();
     // Model a directory retained after a failed CURRENT switch: existence alone
     // must not turn it into a committed history entry.
     std::fs::write(output.join("CURRENT"), &second.snapshot).unwrap();
@@ -47,7 +47,7 @@ fn master_publication_history_follows_committed_chain_and_retains_reimports() {
         serde_json::to_vec(&source).unwrap(),
     )
     .unwrap();
-    let third = import::import_directory(&input, &output, &decoder).unwrap();
+    let third = import_directory(&input, &output, &decoder).unwrap();
     let history = history::history(&output, registry_scope(), 100).unwrap();
     assert_ne!(
         history.entries[0].content_sha256,
@@ -107,7 +107,7 @@ fn master_publication_history_rejects_corruption_cycles_and_unsafe_predecessors(
     }
     // Invalid existing CURRENT cannot silently create a new history root.
     std::fs::write(output.join("CURRENT"), b"../escape").unwrap();
-    assert!(import::import_directory(&input, &output, &decoder).is_err());
+    assert!(import_directory(&input, &output, &decoder).is_err());
     assert_eq!(std::fs::read(output.join("CURRENT")).unwrap(), b"../escape");
     assert_eq!(
         std::fs::read_dir(&output)
@@ -126,7 +126,7 @@ fn master_history_pagination_reads_more_than_one_hundred_installations_without_g
     let mut expected = vec![first.snapshot];
     for _ in 0..104 {
         expected.push(
-            import::import_directory(&input, &output, &decoder)
+            import_directory(&input, &output, &decoder)
                 .unwrap()
                 .snapshot,
         );

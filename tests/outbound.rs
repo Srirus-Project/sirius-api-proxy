@@ -6,7 +6,7 @@ use sirius_core::{
     region::{Platform, Region},
     scope::Scope,
 };
-use sirius_dispatch::jobs;
+use sirius_dispatch::fixtures as jobs;
 use sirius_internal::peer::{self, client::Policy};
 use sirius_master_pipeline::{
     notify,

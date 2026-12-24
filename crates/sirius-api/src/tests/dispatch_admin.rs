@@ -7,15 +7,14 @@ use serde_json::{json, Value};
 use sirius_core::region::Region;
 use sirius_dispatch::{
     control::{channel, handle, DispatchStatus},
-    failure::FailureCode,
-    fixtures,
+    fixtures::{self, FailureCode, Steps},
     outbox::{Identity, Outbox, State},
 };
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn asset_dispatch_admin_pages_and_adopts_with_auth_and_durable_transitions() {
-    use sirius_dispatch::jobs::{Operation, Request as JobRequest};
+    use sirius_dispatch::fixtures::{Operation, Request as JobRequest};
     let dir = tempfile::tempdir().unwrap();
     let mut store = Outbox::open(dir.path(), 10).unwrap();
     let identity = Identity {
@@ -176,10 +175,10 @@ async fn asset_dispatch_admin_abandoned_commands_do_not_mutate_after_timeout() {
     let mut store = Outbox::open(dir.path(), 1).unwrap();
     let identity = Identity {
         destination_sha256: "a".repeat(64),
-        request: sirius_dispatch::jobs::Request {
+        request: sirius_dispatch::fixtures::Request {
             region: Region::Jp,
             profile: "full".into(),
-            operation: sirius_dispatch::jobs::Operation::Update,
+            operation: sirius_dispatch::fixtures::Operation::Update,
         },
         profile_revision: "1".into(),
         environment: "release".into(),
@@ -229,7 +228,7 @@ async fn dispatch_archive_admin_requires_auth_completion_and_survives_owner_rest
     let job = uuid::Uuid::new_v4().to_string();
     store.begin_send(&key).unwrap();
     store.acknowledge(&key, &job).unwrap();
-    store.complete(&key, &job, &"b".repeat(64), None).unwrap();
+    store.complete(&key, &job, &"b".repeat(64)).unwrap();
     // Another delivery, which the return of the first one leaves alone.
     let mut elsewhere = fixtures::identity("v2");
     elsewhere.request.profile = "subset".into();

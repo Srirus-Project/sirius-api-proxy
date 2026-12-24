@@ -48,7 +48,7 @@ impl Config {
         self.check_policy(problems, scope);
     }
     /// Checks independent of the service assembly that owns the published state.
-    pub fn validate_policy(&self, scope: &Scope) -> Result<(), AppError> {
+    pub(crate) fn validate_policy(&self, scope: &Scope) -> Result<(), AppError> {
         Ok(collect(|problems| self.check_policy(problems, scope))?)
     }
     pub fn check_policy(&self, problems: &mut Problems, scope: &Scope) {

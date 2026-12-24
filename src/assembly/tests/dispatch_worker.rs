@@ -8,7 +8,10 @@ use http_body_util::BodyExt;
 use hyper::Request;
 use serde_json::{json, Value};
 use sirius_core::{digest::digest, region::Region};
-use sirius_dispatch::{failure::FailureCode, outbox};
+use sirius_dispatch::{
+    fixtures::{FailureCode, Steps},
+    outbox,
+};
 use sirius_testkit::{
     game_server::{fixture, Reply},
     http::peer_http_server,
@@ -304,10 +307,10 @@ async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
             key = store
                 .observe(outbox::Identity {
                     destination_sha256: "a".repeat(64),
-                    request: sirius_dispatch::jobs::Request {
+                    request: sirius_dispatch::fixtures::Request {
                         region: Region::Jp,
                         profile: "full".into(),
-                        operation: sirius_dispatch::jobs::Operation::Update,
+                        operation: sirius_dispatch::fixtures::Operation::Update,
                     },
                     profile_revision: "1".into(),
                     environment: "release".into(),

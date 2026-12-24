@@ -25,7 +25,7 @@ pub enum State {
     /// Keep identity reserved; do not silently resubmit lost/pruned/failed work.
     Failed {
         job_id: Option<String>,
-        /// A [`FailureCode`](crate::failure::FailureCode), or the code of another release.
+        /// The name of a `FailureCode`, or the code of another release.
         code: String,
     },
 }

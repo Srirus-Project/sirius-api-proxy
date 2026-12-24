@@ -100,12 +100,14 @@ pub struct MasterDocument {
     pub bytes: Vec<u8>,
 }
 
-/// Pin CURRENT once, so concurrent imports cannot mix two versions in one read.
+/// [`read_current_in`] for whatever region the directory belongs to.
+#[cfg(any(test, feature = "test-support"))]
 pub fn read_current(directory: &Path, table: Option<&str>) -> Result<MasterDocument, MasterError> {
     read_current_checked(directory, table, None)
 }
-/// Like [`read_current`], but the installed snapshot must belong to `region` (a receipt
-/// without a region is a legacy JP snapshot). Cross-region directories are rejected.
+/// Pin CURRENT once, so concurrent imports cannot mix two versions in one read. The installed
+/// snapshot must belong to `region` (a receipt without a region is a legacy JP snapshot).
+/// Cross-region directories are rejected.
 pub fn read_current_in(
     directory: &Path,
     table: Option<&str>,

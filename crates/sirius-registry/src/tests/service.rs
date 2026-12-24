@@ -9,8 +9,7 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use sirius_core::digest::digest;
 use sirius_master::{
-    fixtures::{master_fixture, registry_fixture, registry_scope},
-    import::import_directory,
+    fixtures::{import_directory, master_fixture, registry_fixture, registry_scope},
     published::{self, PublishedManifest},
 };
 use sirius_master_db as db;

@@ -8,8 +8,7 @@ use crate::{Backend, Owner};
 use serde_json::{json, Value};
 use sirius_internal::hint::UpdateHint;
 use sirius_master::{
-    fixtures::{install_plain_master, master_fixture, registry_fixture},
-    import::import_directory,
+    fixtures::{import_directory, install_plain_master, master_fixture, registry_fixture},
     published,
 };
 use sirius_testkit::{

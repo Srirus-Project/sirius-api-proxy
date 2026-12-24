@@ -4,10 +4,7 @@ use super::test_database;
 use crate::{publish, Error, Reader};
 use serde_json::Value;
 use sirius_core::digest::hash_valid;
-use sirius_master::{
-    fixtures::{master_fixture, registry_fixture, registry_scope},
-    import::import_directory,
-};
+use sirius_master::fixtures::{import_directory, master_fixture, registry_fixture, registry_scope};
 use sirius_testkit::locks::POSTGRES_TEST_LOCK;
 use std::time::Duration;
 

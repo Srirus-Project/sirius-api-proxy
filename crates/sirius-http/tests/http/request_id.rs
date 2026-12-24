@@ -3,27 +3,30 @@
 use super::{access_log_config, AccessRecord};
 use axum::{body::Body, http::Request, routing::get, Router};
 use serde_json::Value;
-use sirius_http::{
-    access_log::AccessLog,
-    request_id::{in_region, wrap},
-};
+use sirius_http::{access_log::AccessLog, endpoints::Routes};
 use sirius_telemetry::sink::{Format, Output, Rotation};
 use std::path::Path;
 use tower::ServiceExt;
 
 /// Handlers that write to the application log, also in another task.
-fn service() -> Router {
+fn service(log: Option<&AccessLog>) -> Router {
     use tracing::Instrument;
     let event = || async { tracing::info!(target: "sirius_http::fixture", "handled") };
     let task = move || async move { tokio::spawn(event().in_current_span()).await.unwrap() };
     let region = |name| {
         let path = format!("/{name}/players/{{id}}");
-        in_region(Router::new().route(&path, get(event)), name)
+        public(Router::new().route(&path, get(event))).in_region(name)
     };
-    Router::new()
-        .route("/task", get(task))
-        .merge(region("jp"))
-        .merge(region("hk"))
+    let routes = public(Router::new().route("/task", get(task)));
+    let routes = routes.merge(region("jp")).merge(region("hk"));
+    let anywhere = ([127, 0, 0, 1], 0).into();
+    routes.at(anywhere, None, log).0.router
+}
+fn public(public: Router) -> Routes {
+    Routes {
+        public,
+        ..Default::default()
+    }
 }
 /// Sends the requests and returns their `x-request-id` headers and the fields of all events.
 async fn requests(
@@ -71,7 +74,7 @@ const PATHS: [&str; 4] = [
 #[tokio::test]
 async fn every_event_of_a_request_has_its_identity_without_an_access_log() {
     let directory = tempfile::tempdir().unwrap();
-    let (ids, events) = requests(wrap(service()), &PATHS, directory.path()).await;
+    let (ids, events) = requests(service(None), &PATHS, directory.path()).await;
     // The answers are those of a service without this layer.
     assert_eq!(ids, [None, None, None, None]);
     let known = |event: &Value| {
@@ -105,8 +108,7 @@ async fn the_access_log_and_the_application_log_name_a_request_alike() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("access.log");
     let log = AccessLog::new(access_log_config(path.clone())).unwrap();
-    let app = wrap(log.wrap(service()));
-    let (ids, events) = requests(app, &PATHS, directory.path()).await;
+    let (ids, events) = requests(service(Some(&log)), &PATHS, directory.path()).await;
     drop(log);
     let text = std::fs::read_to_string(path).unwrap();
     let records: Vec<AccessRecord> = text

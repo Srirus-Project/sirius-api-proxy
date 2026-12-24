@@ -24,7 +24,8 @@ use serde_json::{json, Value};
 use sirius_api::router;
 use sirius_core::region::Region;
 use sirius_master::fixtures::{
-    global_scope, master_fixture, registry_fixture, registry_scope, remote_master_manifest,
+    global_scope, import_directory, master_fixture, registry_fixture, registry_scope,
+    remote_master_manifest,
 };
 use sirius_master_pipeline::notify;
 #[cfg(unix)]
@@ -78,7 +79,7 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    sirius_master::import::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     install(&hub);
     tokio::time::timeout(Duration::from_secs(2), installed_for_notices(&hub))
         .await
@@ -215,7 +216,7 @@ async fn registry_notifications_wake_real_consumer_after_local_publication() {
         serde_json::to_vec(&next).unwrap(),
     )
     .unwrap();
-    sirius_master::import::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     let published = app
         .clone()
         .oneshot(
