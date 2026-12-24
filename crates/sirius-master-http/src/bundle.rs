@@ -71,7 +71,7 @@ where
     response(bundle, headers, &version, &content_hash)
 }
 /// The archive as a download, or 304 when `headers` name its entity tag. The body keeps the permit.
-pub fn response(
+pub(crate) fn response(
     bundle: Bundle,
     headers: &HeaderMap,
     version: &str,

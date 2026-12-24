@@ -20,7 +20,7 @@ const CHUNK: usize = 64 * 1024;
 
 /// A 200 carries the permit in its body and hands the body over in `CHUNK` copies; 304 and errors
 /// release the permit here.
-pub fn attach(admission: Admission, response: Response) -> Response {
+pub(crate) fn attach(admission: Admission, response: Response) -> Response {
     if response.status() != 200 {
         return response;
     }

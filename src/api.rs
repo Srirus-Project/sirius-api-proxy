@@ -5,6 +5,7 @@ use crate::{
 };
 use axum::{
     extract::{Path, Query, Request, State},
+    http::HeaderMap,
     middleware::{self, Next},
     response::Response,
     routing::{get, post},
@@ -20,6 +21,19 @@ use sirius_core::{
     rpc::{PLAYER_DATA, WHOAMI},
 };
 use sirius_http::compression;
+use sirius_master::{
+    error::MasterError,
+    history::{history_page, manifest_by_hash, valid_history_cursor},
+    published::{self, Document},
+    store::read_current_in,
+};
+use sirius_master_http::{
+    bundle,
+    document::{self, Freshness},
+    errors,
+    query::HistoryQuery,
+    store,
+};
 use std::sync::Arc;
 
 pub(crate) use sirius_http::bearer::authorize;
@@ -187,7 +201,7 @@ async fn protocol_reload(
 async fn master_document(
     c: Arc<RegionRuntime>,
     table: Option<String>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let directory = c
         .master_directory()
@@ -198,38 +212,32 @@ async fn master_document(
         Some(_) => Some(c.table_reads().admit().await?),
         None => None,
     };
-    let held = admission.clone();
-    let document = tokio::task::spawn_blocking(move || {
-        let _held = held;
-        crate::master::read_current_in(&directory, table.as_deref(), region)
+    let current = store::read(admission.clone(), move || {
+        read_current_in(&directory, table.as_deref(), region)
     })
-    .await
-    .map_err(|_| AppError::MasterUnavailable)?
-    .map_err(|err| match err {
-        crate::master::MasterError::NotFound => AppError::NotFound,
-        _ => AppError::MasterUnavailable,
-    })?;
-    let response = registry_document(
-        crate::master_registry::Document {
-            etag: format!("\"{}\"", document.sha256),
-            version: document.version,
-            bytes: document.bytes,
-        },
-        headers,
-        false,
-    )?;
-    Ok(crate::master_admission::attach(admission, response))
+    .await?;
+    let document = Document {
+        etag: format!("\"{}\"", current.sha256),
+        version: current.version,
+        bytes: current.bytes,
+    };
+    Ok(document::response(
+        document,
+        &headers,
+        Freshness::Revalidate,
+        admission,
+    )?)
 }
 async fn master_status(
     State(c): State<Arc<RegionRuntime>>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     master_document(c, None, headers).await
 }
 async fn master_table(
     State(c): State<Arc<RegionRuntime>>,
     Path(table): Path<String>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     master_document(c, Some(table), headers).await
 }
@@ -499,118 +507,60 @@ async fn registry_response(
     c: Arc<RegionRuntime>,
     snapshot: Option<String>,
     table: Option<(String, String)>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let root = c
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
     let scope = c.scope().clone();
-    let pinned = table.is_some();
-    let admission = match table {
-        Some(_) => Some(c.table_reads().admit().await?),
-        None => None,
+    let (freshness, admission) = match table {
+        Some(_) => (Freshness::Immutable, Some(c.table_reads().admit().await?)),
+        None => (Freshness::Revalidate, None),
     };
-    let held = admission.clone();
-    let document = tokio::task::spawn_blocking(move || {
-        let _held = held;
-        match table {
-            Some((table, hash)) => crate::master_registry::table(
-                &root,
-                scope.region,
-                snapshot
-                    .as_deref()
-                    .ok_or(crate::master::MasterError::Format)?,
-                &table,
-                &hash,
-            ),
-            None => crate::master_registry::manifest(&root, snapshot.as_deref(), scope),
-        }
+    let document = store::read(admission.clone(), move || match table {
+        Some((table, hash)) => published::table(
+            &root,
+            scope.region,
+            snapshot.as_deref().ok_or(MasterError::Format)?,
+            &table,
+            &hash,
+        ),
+        None => published::manifest(&root, snapshot.as_deref(), scope),
     })
-    .await
-    .map_err(|_| AppError::MasterUnavailable)?
-    .map_err(|e| match e {
-        crate::master::MasterError::NotFound => AppError::NotFound,
-        _ => AppError::MasterUnavailable,
-    })?;
-    let response = registry_document(document, headers, pinned)?;
-    Ok(crate::master_admission::attach(admission, response))
-}
-pub(crate) fn registry_document(
-    document: crate::master_registry::Document,
-    headers: axum::http::HeaderMap,
-    pinned: bool,
-) -> Result<Response, AppError> {
-    let unchanged = headers
-        .get("if-none-match")
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|value| {
-            value.split(',').any(|item| {
-                item.trim().strip_prefix("W/").unwrap_or(item.trim()) == document.etag
-                    || item.trim() == "*"
-            })
-        });
-    Response::builder()
-        .status(if unchanged { 304 } else { 200 })
-        .header("content-type", "application/json")
-        .header("etag", document.etag)
-        .header("x-master-version", document.version)
-        .header(
-            "cache-control",
-            if pinned {
-                "private, max-age=31536000, immutable"
-            } else {
-                "private, no-cache"
-            },
-        )
-        .body(if unchanged {
-            axum::body::Body::empty()
-        } else {
-            axum::body::Body::from(document.bytes)
-        })
-        .map_err(|_| AppError::MasterUnavailable)
+    .await?;
+    Ok(document::response(
+        document, &headers, freshness, admission,
+    )?)
 }
 async fn registry_current(
     State(c): State<Arc<RegionRuntime>>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     registry_response(c, None, None, headers).await
 }
 async fn registry_manifest(
     State(c): State<Arc<RegionRuntime>>,
     Path(snapshot): Path<String>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     registry_response(c, Some(snapshot), None, headers).await
 }
 async fn registry_table(
     State(c): State<Arc<RegionRuntime>>,
     Path((snapshot, table, hash)): Path<(String, String, String)>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     registry_response(c, Some(snapshot), Some((table, hash)), headers).await
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HistoryQuery {
-    before: Option<String>,
-    #[serde(default = "history_limit")]
-    limit: usize,
-}
-fn history_limit() -> usize {
-    20
-}
 async fn registry_history(
     State(c): State<Arc<RegionRuntime>>,
-    Query(query): Query<HistoryQuery>,
+    Query(query): Query<HistoryQuery<String>>,
 ) -> Result<Response, ApiError> {
-    if !(1..=100).contains(&query.limit)
-        || query
-            .before
-            .as_deref()
-            .is_some_and(|v| !crate::master_registry::valid_history_cursor(v))
-    {
+    let limit = query.limit(100)?;
+    let before = query.before;
+    if before.as_deref().is_some_and(|v| !valid_history_cursor(v)) {
         return Err(AppError::InvalidRequest.into());
     }
     let root = c
@@ -618,28 +568,17 @@ async fn registry_history(
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
     let scope = c.scope().clone();
-    let value = tokio::task::spawn_blocking(move || {
-        crate::master_registry::history_page(&root, scope, query.limit, query.before.as_deref())
+    let page = store::read(None, move || {
+        history_page(&root, scope, limit, before.as_deref())
     })
-    .await
-    .map_err(|_| AppError::MasterUnavailable)?
-    .map_err(|e| match e {
-        crate::master::MasterError::NotFound => AppError::NotFound,
-        _ => AppError::MasterUnavailable,
-    })?;
-    Response::builder()
-        .header("content-type", "application/json")
-        .header("cache-control", "private, no-store")
-        .body(axum::body::Body::from(
-            serde_json::to_vec(&value).map_err(|_| AppError::MasterUnavailable)?,
-        ))
-        .map_err(|_| AppError::MasterUnavailable.into())
+    .await?;
+    Ok(document::history(&page)?)
 }
 
 async fn registry_by_hash(
     State(c): State<Arc<RegionRuntime>>,
     Path(hash): Path<String>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if !hash_valid(&hash) {
         return Err(AppError::InvalidRequest.into());
@@ -649,16 +588,13 @@ async fn registry_by_hash(
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
     let scope = c.scope().clone();
-    let document = tokio::task::spawn_blocking(move || {
-        crate::master_registry::manifest_by_hash(&root, scope, &hash)
-    })
-    .await
-    .map_err(|_| AppError::MasterUnavailable)?
-    .map_err(|e| match e {
-        crate::master::MasterError::NotFound => AppError::NotFound,
-        _ => AppError::MasterUnavailable,
-    })?;
-    Ok(registry_document(document, headers, false)?)
+    let document = store::read(None, move || manifest_by_hash(&root, scope, &hash)).await?;
+    Ok(document::response(
+        document,
+        &headers,
+        Freshness::Revalidate,
+        None,
+    )?)
 }
 
 async fn master_database_status(State(c): State<Arc<RegionRuntime>>) -> Json<Value> {
@@ -668,18 +604,11 @@ async fn master_git_status(State(c): State<Arc<RegionRuntime>>) -> Json<Value> {
     Json(c.hub().git_status())
 }
 
-fn database_error(error: crate::master_database::Error) -> AppError {
-    match error {
-        crate::master_database::Error::NotFound => AppError::NotFound,
-        crate::master_database::Error::InvalidRequest => AppError::InvalidRequest,
-        _ => AppError::MasterUnavailable,
-    }
-}
 async fn database_response(
     c: Arc<RegionRuntime>,
     hash: Option<String>,
     table: Option<String>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if hash.as_deref().is_some_and(|h| !hash_valid(h))
         || table.as_deref().is_some_and(|t| !safe_component(t))
@@ -688,77 +617,66 @@ async fn database_response(
     }
     let reader = c.master_database().ok_or(AppError::MasterUnavailable)?;
     // The admission wait precedes the read deadline: worst case is both budgets in turn.
-    let admission = match table {
-        Some(_) => Some(c.table_reads().admit().await?),
-        None => None,
-    };
-    let doc = reader
-        .document(c.scope(), hash.as_deref(), table.as_deref())
-        .await
-        .map_err(database_error)?;
     // Manifests contain the first local snapshot UUID for retained content. Retention
     // may permit later re-publication with another UUID, so only exact tables are immutable.
-    let response = registry_document(doc, headers, table.is_some())?;
-    Ok(crate::master_admission::attach(admission, response))
+    let (freshness, admission) = match table {
+        Some(_) => (Freshness::Immutable, Some(c.table_reads().admit().await?)),
+        None => (Freshness::Revalidate, None),
+    };
+    let document = reader
+        .document(c.scope(), hash.as_deref(), table.as_deref())
+        .await
+        .map_err(errors::database)?;
+    Ok(document::response(
+        document, &headers, freshness, admission,
+    )?)
 }
 async fn database_current(
     State(c): State<Arc<RegionRuntime>>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     database_response(c, None, None, headers).await
 }
 async fn database_manifest(
     State(c): State<Arc<RegionRuntime>>,
     Path(hash): Path<String>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     database_response(c, Some(hash), None, headers).await
 }
 async fn database_table(
     State(c): State<Arc<RegionRuntime>>,
     Path((hash, table)): Path<(String, String)>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     database_response(c, Some(hash), Some(table), headers).await
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DatabaseHistoryQuery {
-    before: Option<i64>,
-    #[serde(default = "history_limit")]
-    limit: usize,
-}
 async fn database_history(
     State(c): State<Arc<RegionRuntime>>,
-    Query(q): Query<DatabaseHistoryQuery>,
+    Query(query): Query<HistoryQuery<i64>>,
 ) -> Result<Response, ApiError> {
-    if !(1..=200).contains(&q.limit) || q.before.is_some_and(|n| n <= 0) {
+    let limit = query.limit(200)?;
+    if query.before.is_some_and(|n| n <= 0) {
         return Err(AppError::InvalidRequest.into());
     }
     let reader = c.master_database().ok_or(AppError::MasterUnavailable)?;
     let page = reader
-        .history(c.scope(), q.limit, q.before)
+        .history(c.scope(), limit, query.before)
         .await
-        .map_err(database_error)?;
-    Response::builder()
-        .header("content-type", "application/json")
-        .header("cache-control", "private, no-store")
-        .body(axum::body::Body::from(
-            serde_json::to_vec(&page).map_err(|_| AppError::MasterUnavailable)?,
-        ))
-        .map_err(|_| AppError::MasterUnavailable.into())
+        .map_err(errors::database)?;
+    Ok(document::history(&page)?)
 }
 
 async fn registry_bundle_current(
     State(c): State<Arc<RegionRuntime>>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     registry_bundle(c, None, headers).await
 }
 async fn registry_bundle_hash(
     State(c): State<Arc<RegionRuntime>>,
     Path(hash): Path<String>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if !hash_valid(&hash) {
         return Err(AppError::InvalidRequest.into());
@@ -768,9 +686,9 @@ async fn registry_bundle_hash(
 async fn registry_bundle(
     c: Arc<RegionRuntime>,
     hash: Option<String>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let permit = crate::master_bundle::permit()?;
+    let permit = sirius_master::bundle::permit()?;
     let root = c
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
@@ -778,42 +696,24 @@ async fn registry_bundle(
     let scope = c.scope().clone();
     let region = scope.region;
     let source = root.clone();
-    let document = tokio::task::spawn_blocking(move || match hash {
-        Some(hash) => crate::master_registry::manifest_by_hash(&source, scope, &hash),
-        None => crate::master_registry::manifest(&source, None, scope),
+    let manifest = store::read(None, move || match hash {
+        Some(hash) => manifest_by_hash(&source, scope, &hash),
+        None => published::manifest(&source, None, scope),
     })
-    .await
-    .map_err(|_| AppError::MasterUnavailable)?
-    .map_err(|e| match e {
-        crate::master::MasterError::NotFound => AppError::NotFound,
-        _ => AppError::MasterUnavailable,
-    })?;
-    let manifest: crate::master_registry::PublishedManifest =
-        serde_json::from_slice(&document.bytes).map_err(|_| AppError::MasterUnavailable)?;
-    let snapshot = manifest.snapshot.clone();
-    let version = manifest.version.clone();
-    let hash = manifest.content_sha256.clone();
-    let bundle = crate::master_bundle::build(
-        manifest,
-        move |file| {
-            let root = root.clone();
-            let snapshot = snapshot.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let name = file
-                        .name
-                        .strip_suffix(".json")
-                        .ok_or(crate::master::MasterError::Format)?;
-                    crate::master_registry::table(&root, region, &snapshot, name, &file.sha256)
-                })
-                .await
-                .map_err(|_| AppError::MasterUnavailable)?
-                .map(|d| d.bytes)
-                .map_err(|_| AppError::MasterUnavailable)
-            }
-        },
-        permit,
-    )
     .await?;
-    Ok(bundle.response(headers, &version, &hash)?)
+    let load = move |table: bundle::Table| {
+        let root = root.clone();
+        async move {
+            let read = move || {
+                published::table(&root, region, &table.snapshot, &table.name, &table.sha256)
+            };
+            // The manifest names the table, so a missing one is a fault of the store and no 404. The
+            // registry answers 404.
+            match store::read(None, read).await {
+                Ok(document) => Ok(document.bytes),
+                Err(_) => Err(AppError::MasterUnavailable),
+            }
+        }
+    };
+    Ok(bundle::answer(permit, manifest, &headers, load).await?)
 }

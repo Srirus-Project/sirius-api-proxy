@@ -5,7 +5,7 @@
 //! The two services differ in details that their consumers rely on. Those are parameters here or
 //! stay in the handlers, never a question of which service is running.
 
-pub mod admission_body;
+mod admission_body;
 pub mod bundle;
 mod conditional;
 pub mod document;

@@ -19,13 +19,20 @@ use sirius_core::{
     scope::Scope,
     secret::secret,
 };
-use sirius_http::health;
+use sirius_http::{bearer, health};
 use sirius_internal::paths;
 use sirius_master::{
     admission::{Admission, Gate},
     error::MasterError,
     history::{history_page, manifest_by_hash, valid_history_cursor},
     published::{self, PublishedManifest},
+};
+use sirius_master_http::{
+    bundle,
+    document::{self, Freshness},
+    errors,
+    query::HistoryQuery,
+    store,
 };
 use std::{
     io::Read,
@@ -216,7 +223,7 @@ impl Config {
             .route("/history", get(history))
             .route_layer(middleware::from_fn_with_state(
                 Arc::<str>::from(secrets.token),
-                crate::api::authorize,
+                bearer::authorize,
             ))
             .with_state(state.clone());
         // `/health` and the internal owner routes below stay identity.
@@ -235,7 +242,7 @@ impl Config {
                 )
                 .route_layer(middleware::from_fn_with_state(
                     Arc::<str>::from(token),
-                    crate::api::authorize,
+                    bearer::authorize,
                 ))
                 .with_state(state);
             let internal_prefix = paths::internal(self.scope.region, self.regional_paths);
@@ -299,19 +306,6 @@ enum Selection {
     Snapshot(String),
     Hash(String),
 }
-fn file_error(e: MasterError) -> AppError {
-    match e {
-        MasterError::NotFound => AppError::NotFound,
-        _ => AppError::MasterUnavailable,
-    }
-}
-fn db_error(e: db::Error) -> AppError {
-    match e {
-        db::Error::NotFound => AppError::NotFound,
-        db::Error::InvalidRequest => AppError::InvalidRequest,
-        _ => AppError::MasterUnavailable,
-    }
-}
 fn invalid_table(snapshot: &str, name: &str, hash: &str) -> bool {
     !valid_history_cursor(snapshot) || !safe_component(name) || !hash_valid(hash)
 }
@@ -337,23 +331,16 @@ impl Service {
             Source::Files(root) => {
                 let root = root.clone();
                 let scope = self.scope.clone();
-                tokio::task::spawn_blocking(move || {
-                    let _hold = hold;
-                    match (selection, table) {
-                        (Selection::Snapshot(id), Some((name, hash))) => {
-                            published::table(&root, scope.region, &id, &name, &hash)
-                        }
-                        (Selection::Snapshot(id), None) => {
-                            published::manifest(&root, Some(&id), scope)
-                        }
-                        (Selection::Hash(hash), None) => manifest_by_hash(&root, scope, &hash),
-                        (Selection::Current, None) => published::manifest(&root, None, scope),
-                        _ => Err(MasterError::Format),
+                store::read(hold, move || match (selection, table) {
+                    (Selection::Snapshot(id), Some((name, hash))) => {
+                        published::table(&root, scope.region, &id, &name, &hash)
                     }
+                    (Selection::Snapshot(id), None) => published::manifest(&root, Some(&id), scope),
+                    (Selection::Hash(hash), None) => manifest_by_hash(&root, scope, &hash),
+                    (Selection::Current, None) => published::manifest(&root, None, scope),
+                    _ => Err(MasterError::Format),
                 })
                 .await
-                .map_err(|_| AppError::MasterUnavailable)?
-                .map_err(file_error)
             }
             Source::Postgres(reader) => {
                 // Stable virtual IDs make the standard snapshot/table contract independent
@@ -375,7 +362,7 @@ impl Service {
                         table.as_ref().map(|(n, _)| n.as_str()),
                     )
                     .await
-                    .map_err(db_error)?;
+                    .map_err(errors::database)?;
                 if let Some((_, expected)) = table {
                     if digest(&doc.bytes) != expected {
                         return Err(AppError::NotFound);
@@ -400,7 +387,12 @@ async fn respond(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let document = s.document(selection, None, None).await?;
-    Ok(crate::api::registry_document(document, headers, false)?)
+    Ok(document::response(
+        document,
+        &headers,
+        Freshness::Revalidate,
+        None,
+    )?)
 }
 async fn current(State(s): State<Arc<Service>>, headers: HeaderMap) -> Result<Response, ApiError> {
     respond(s, Selection::Current, headers).await
@@ -429,72 +421,51 @@ async fn table(
         return Err(AppError::InvalidRequest.into());
     }
     let admission = s.tables.admit().await?;
-    let doc = s
+    let document = s
         .document(
             Selection::Snapshot(snapshot),
             Some((table, hash)),
             Some(admission.clone()),
         )
         .await?;
-    let response = crate::api::registry_document(doc, headers, true)?;
-    Ok(sirius_master_http::admission_body::attach(
-        admission, response,
-    ))
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HistoryQuery {
-    before: Option<String>,
-    #[serde(default = "history_limit")]
-    limit: usize,
-}
-fn history_limit() -> usize {
-    20
+    Ok(document::response(
+        document,
+        &headers,
+        Freshness::Immutable,
+        Some(admission),
+    )?)
 }
 async fn history(
     State(s): State<Arc<Service>>,
-    Query(q): Query<HistoryQuery>,
+    Query(query): Query<HistoryQuery<String>>,
 ) -> Result<Response, ApiError> {
-    if !(1..=100).contains(&q.limit) {
-        return Err(AppError::InvalidRequest.into());
-    }
-    let value: Value = match &s.backend {
+    let limit = query.limit(100)?;
+    let before = query.before;
+    let page: Value = match &s.backend {
         Source::Files(root) => {
-            if q.before
-                .as_deref()
-                .is_some_and(|v| !valid_history_cursor(v))
-            {
+            if before.as_deref().is_some_and(|v| !valid_history_cursor(v)) {
                 return Err(AppError::InvalidRequest.into());
             }
             let root = root.clone();
             let scope = s.scope.clone();
-            let page = tokio::task::spawn_blocking(move || {
-                history_page(&root, scope, q.limit, q.before.as_deref())
+            let page = store::read(None, move || {
+                history_page(&root, scope, limit, before.as_deref())
             })
-            .await
-            .map_err(|_| AppError::MasterUnavailable)?
-            .map_err(file_error)?;
+            .await?;
             json!({"backend":"files","history":page})
         }
         Source::Postgres(reader) => {
-            let before = q
-                .before
+            let before = before
                 .map(|v| v.parse::<i64>().map_err(|_| AppError::InvalidRequest))
                 .transpose()?;
             let page = reader
-                .history(&s.scope, q.limit, before)
+                .history(&s.scope, limit, before)
                 .await
-                .map_err(db_error)?;
+                .map_err(errors::database)?;
             json!({"backend":"postgres","history":page})
         }
     };
-    Response::builder()
-        .header("content-type", "application/json")
-        .header("cache-control", "private, no-store")
-        .body(axum::body::Body::from(
-            serde_json::to_vec(&value).map_err(|_| AppError::MasterUnavailable)?,
-        ))
-        .map_err(|_| AppError::MasterUnavailable.into())
+    Ok(document::history(&page)?)
 }
 
 async fn bundle_current(
@@ -516,38 +487,17 @@ async fn bundle(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let permit = sirius_master::bundle::permit()?;
-    let document = s.document(selection, None, None).await?;
-    let manifest: PublishedManifest =
-        serde_json::from_slice(&document.bytes).map_err(|_| AppError::MasterUnavailable)?;
-    let snapshot = manifest.snapshot.clone();
-    let version = manifest.version.clone();
-    let hash = manifest.content_sha256.clone();
-    let bundle = sirius_master::bundle::build(
-        manifest,
-        move |file| {
-            let s = s.clone();
-            let snapshot = snapshot.clone();
-            async move {
-                let name = file
-                    .name
-                    .strip_suffix(".json")
-                    .ok_or(AppError::MasterUnavailable)?
-                    .to_owned();
-                s.document(
-                    Selection::Snapshot(snapshot),
-                    Some((name, file.sha256)),
-                    None,
-                )
-                .await
-                .map(|d| d.bytes)
-            }
-        },
-        permit,
-    )
-    .await?;
-    Ok(sirius_master_http::bundle::response(
-        bundle, &headers, &version, &hash,
-    )?)
+    let manifest = s.document(selection, None, None).await?;
+    let load = move |table: bundle::Table| {
+        let s = s.clone();
+        async move {
+            let snapshot = Selection::Snapshot(table.snapshot);
+            let pinned = Some((table.name, table.sha256));
+            // A table that is gone by now is a 404 here, and a 503 on the API.
+            Ok(s.document(snapshot, pinned, None).await?.bytes)
+        }
+    };
+    Ok(bundle::answer(permit, manifest, &headers, load).await?)
 }
 
 async fn owner_status(State(s): State<Arc<Service>>) -> Result<Json<Value>, ApiError> {
