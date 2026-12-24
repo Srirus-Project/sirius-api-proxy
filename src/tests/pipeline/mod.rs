@@ -7,3 +7,4 @@ mod notify_worker;
 mod sync;
 mod update;
 mod update_network;
+mod update_targets;

@@ -1,6 +1,7 @@
 //! Access to one game region: calls, versions, accounts, logins and snapshots.
 
 mod accounts;
+mod announced_master;
 mod calls;
 mod catalog;
 mod connector;
