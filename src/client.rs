@@ -1,6 +1,6 @@
 use crate::protocol::{self, ProtocolBundle, ProtocolStatus};
 use crate::{
-    config::Config,
+    config::{Config, USER_AGENT},
     error::AppError,
     global_sdk::OriginPolicy,
     resources::{self, ResourceSnapshot},
@@ -20,6 +20,7 @@ pub use sirius_core::rpc::*;
 use sirius_core::{
     digest::digest, names::safe_version, secret::secret, single_flight::SingleFlight,
 };
+use sirius_net::{authorization::CdnAuthorization, proxy::http_proxy};
 use std::{
     collections::BTreeMap,
     sync::{Arc, RwLock},
@@ -269,7 +270,7 @@ impl GameClient {
         let snapshot_http = config
             .resource_snapshot
             .as_ref()
-            .map(|c| c.network.client())
+            .map(|c| c.network.client(USER_AGENT))
             .transpose()
             .map_err(|_| AppError::Config("invalid resource snapshot network configuration"))?;
         let timeout = Duration::from_millis(config.upstream.timeout_ms);
@@ -523,7 +524,7 @@ impl GameClient {
             .config
             .master_update
             .as_ref()
-            .is_some_and(|u| u.cdn_authorization == crate::config::CdnAuthorization::None);
+            .is_some_and(|u| u.cdn_authorization == CdnAuthorization::None);
         let password = if anonymous {
             // Anonymous access applies only to the configured Global root without a
             // credential reference; a server-announced different root is never followed.
@@ -1820,10 +1821,7 @@ impl GameClient {
         frame.extend_from_slice(&encoded);
         let mut request = Request::post(format!("{}{route}", self.config.endpoint))
             .header("content-type", "application/grpc+proto")
-            .header(
-                "user-agent",
-                concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION")),
-            )
+            .header("user-agent", USER_AGENT)
             .header("te", "trailers")
             .header("grpc-accept-encoding", "identity")
             .header("grpc-timeout", grpc_timeout)
@@ -2074,7 +2072,6 @@ impl GameClient {
     /// `.hash` is fetched from exactly the configured root, outside the state lock, at most once
     /// per root/version per `catalog_hash_ttl_seconds`; concurrent builds share one request.
     async fn ensure_global_snapshot(&self) -> Result<(), AppError> {
-        use crate::config::CdnAuthorization;
         let (Some(config), Some(http)) = (&self.config.resource_snapshot, &self.snapshot_http)
         else {
             return Err(AppError::SnapshotUnavailable);
@@ -2303,15 +2300,11 @@ fn sdk_client(
     let proxy = match &config.upstream.proxy_url_env {
         None => None,
         Some(name) => {
-            let invalid = || AppError::Config("invalid upstream proxy configuration");
-            let uri = crate::transport::proxy_uri(&secret(name)?).map_err(|_| invalid())?;
-            let mut proxy = reqwest::Proxy::all(uri.to_string()).map_err(|_| invalid())?;
-            if let Some(name) = &config.upstream.proxy_authorization_env {
-                let mut value = reqwest::header::HeaderValue::from_str(&secret(name)?)
-                    .map_err(|_| invalid())?;
-                value.set_sensitive(true);
-                proxy = proxy.custom_http_auth(value);
-            }
+            let url = secret(name)?;
+            let authorization = config.upstream.proxy_authorization_env.as_ref();
+            let authorization = authorization.map(|name| secret(name)).transpose()?;
+            let proxy = http_proxy(&url, authorization.as_deref())
+                .map_err(|_| AppError::Config("invalid upstream proxy configuration"))?;
             Some(proxy)
         }
     };

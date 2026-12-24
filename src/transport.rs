@@ -4,6 +4,7 @@ use hyper::Uri;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder, MaybeHttpsStream};
 use hyper_util::{client::legacy::connect::HttpConnector, rt::TokioIo};
 use sirius_core::secret::secret;
+use sirius_net::proxy::proxy_uri;
 use std::{
     future::Future,
     io,
@@ -64,27 +65,6 @@ impl Connector {
             timeout: Duration::from_millis(config.connect_timeout_ms),
         })
     }
-}
-pub(crate) fn proxy_uri(value: &str) -> Result<Uri, AppError> {
-    let invalid = || AppError::Config("proxy URL must be an HTTP(S) origin without credentials");
-    let url = url::Url::parse(value).map_err(|_| invalid())?;
-    if value.len() > 4096
-        || value
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-        || !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || value.contains('@')
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || value.contains('\\')
-    {
-        return Err(invalid());
-    }
-    url.as_str().parse().map_err(|_| invalid())
 }
 impl Service<Uri> for Connector {
     type Response = Stream;

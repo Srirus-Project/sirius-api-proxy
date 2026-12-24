@@ -1,12 +1,14 @@
 //! Formal-client manifest download flow. No ZIP candidates or automatic registration.
 use crate::{
     client::GameClient,
-    config::Config,
+    config::{Config, USER_AGENT},
     master::{self, Manifest, MasterDecoder, MasterError},
 };
 use chrono::Utc;
 use serde_json::{json, Value};
 use sirius_core::secret::secret;
+pub use sirius_net::download::Network;
+use sirius_net::{authorization::CdnAuthorization, download::DownloadError};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
@@ -42,167 +44,14 @@ impl From<MasterError> for UpdateError {
         Self::Master
     }
 }
-/// HTTP policy for Master CDN traffic, independent of game RPC transport.
-///
-/// Omitted fields take the defaults of where the block appears: [`Network::master`] under
-/// `master_update`, [`Network::default`] elsewhere (see [`Network::deserialize_master`]).
-#[derive(Clone)]
-pub struct Network {
-    pub connect_timeout_ms: u64,
-    pub request_timeout_ms: u64,
-    pub update_timeout_seconds: u64,
-    pub attempts: usize,
-    pub retry_delay_ms: u64,
-    pub max_retry_delay_ms: u64,
-    pub proxy_url_env: Option<String>,
-    pub proxy_authorization_env: Option<String>,
-}
-impl Default for Network {
-    fn default() -> Self {
-        Self {
-            connect_timeout_ms: 10_000,
-            request_timeout_ms: 60_000,
-            update_timeout_seconds: 600,
-            attempts: 1,
-            retry_delay_ms: 250,
-            max_retry_delay_ms: 5_000,
-            proxy_url_env: None,
-            proxy_authorization_env: None,
+impl From<DownloadError> for UpdateError {
+    fn from(error: DownloadError) -> Self {
+        match error {
+            DownloadError::Policy => Self::Config,
+            DownloadError::Interrupted => Self::Download,
+            DownloadError::Http(status) => Self::Http(status),
+            DownloadError::TooLarge => Self::Master,
         }
-    }
-}
-/// The written fields of a `network` block; the rest come from the context's defaults.
-/// A written value must be present: `attempts: ~` is an error, not the default.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PartialNetwork {
-    #[serde(default, deserialize_with = "present")]
-    connect_timeout_ms: Option<u64>,
-    #[serde(default, deserialize_with = "present")]
-    request_timeout_ms: Option<u64>,
-    #[serde(default, deserialize_with = "present")]
-    update_timeout_seconds: Option<u64>,
-    #[serde(default, deserialize_with = "present")]
-    attempts: Option<usize>,
-    #[serde(default, deserialize_with = "present")]
-    retry_delay_ms: Option<u64>,
-    #[serde(default, deserialize_with = "present")]
-    max_retry_delay_ms: Option<u64>,
-    #[serde(default)]
-    proxy_url_env: Option<String>,
-    #[serde(default)]
-    proxy_authorization_env: Option<String>,
-}
-fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::Deserialize<'de>,
-{
-    T::deserialize(d).map(Some)
-}
-impl PartialNetwork {
-    fn over(self, base: Network) -> Network {
-        Network {
-            connect_timeout_ms: self.connect_timeout_ms.unwrap_or(base.connect_timeout_ms),
-            request_timeout_ms: self.request_timeout_ms.unwrap_or(base.request_timeout_ms),
-            update_timeout_seconds: self
-                .update_timeout_seconds
-                .unwrap_or(base.update_timeout_seconds),
-            attempts: self.attempts.unwrap_or(base.attempts),
-            retry_delay_ms: self.retry_delay_ms.unwrap_or(base.retry_delay_ms),
-            max_retry_delay_ms: self.max_retry_delay_ms.unwrap_or(base.max_retry_delay_ms),
-            proxy_url_env: self.proxy_url_env.or(base.proxy_url_env),
-            proxy_authorization_env: self
-                .proxy_authorization_env
-                .or(base.proxy_authorization_env),
-        }
-    }
-}
-impl<'de> serde::Deserialize<'de> for Network {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(PartialNetwork::deserialize(d)?.over(Self::default()))
-    }
-}
-impl Network {
-    /// Master CDN defaults. A Master update downloads every table, so like the original
-    /// updater (3 attempts, `Haruki-Sekai-API@9a53714:src/updater/master.rs:22-23`) a
-    /// transient failure is retried instead of discarding the whole pass. The delays stay
-    /// those of 1.2.3 so configs that only lower `max_retry_delay_ms` remain valid.
-    pub fn master() -> Self {
-        Self {
-            attempts: 3,
-            ..Self::default()
-        }
-    }
-    /// `deserialize_with` for `master_update.network`: omitted fields use [`Network::master`].
-    pub fn deserialize_master<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(<PartialNetwork as serde::Deserialize>::deserialize(d)?.over(Self::master()))
-    }
-    pub fn validate(&self) -> Result<(), UpdateError> {
-        if !(100..=300_000).contains(&self.connect_timeout_ms)
-            || !(100..=300_000).contains(&self.request_timeout_ms)
-            || !(1..=3600).contains(&self.update_timeout_seconds)
-            || !(1..=8).contains(&self.attempts)
-            || !(1..=10_000).contains(&self.retry_delay_ms)
-            || !(self.retry_delay_ms..=30_000).contains(&self.max_retry_delay_ms)
-            || (self.proxy_url_env.is_none() && self.proxy_authorization_env.is_some())
-        {
-            return Err(UpdateError::Config);
-        }
-        for name in self
-            .proxy_url_env
-            .iter()
-            .chain(self.proxy_authorization_env.iter())
-        {
-            if name.is_empty()
-                || name.len() > 256
-                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err(UpdateError::Config);
-            }
-        }
-        Ok(())
-    }
-    pub(crate) fn client(&self) -> Result<reqwest::Client, UpdateError> {
-        self.validate()?;
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .user_agent(concat!(
-                env!("CARGO_PKG_NAME"),
-                "/",
-                env!("CARGO_PKG_VERSION")
-            ))
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_millis(self.connect_timeout_ms))
-            .timeout(Duration::from_millis(self.request_timeout_ms));
-        if let Some(name) = &self.proxy_url_env {
-            let value = secret(name).map_err(|_| UpdateError::Config)?;
-            let uri = crate::transport::proxy_uri(&value).map_err(|_| UpdateError::Config)?;
-            let mut proxy =
-                reqwest::Proxy::all(uri.to_string()).map_err(|_| UpdateError::Config)?;
-            if let Some(name) = &self.proxy_authorization_env {
-                let value = secret(name).map_err(|_| UpdateError::Config)?;
-                if value.len() > 4096 || value.trim().is_empty() {
-                    return Err(UpdateError::Config);
-                }
-                let mut value = reqwest::header::HeaderValue::from_str(&value)
-                    .map_err(|_| UpdateError::Config)?;
-                value.set_sensitive(true);
-                proxy = proxy.custom_http_auth(value);
-            }
-            builder = builder.proxy(proxy);
-        }
-        builder.build().map_err(|_| UpdateError::Config)
-    }
-    pub(crate) fn retry(&self, error: &UpdateError, attempt: usize) -> bool {
-        attempt + 1 < self.attempts
-            && matches!(
-                error,
-                UpdateError::Download | UpdateError::Http(429 | 500..=599)
-            )
-    }
-    pub(crate) fn delay(&self, attempt: usize) -> Duration {
-        Duration::from_millis((self.retry_delay_ms * (1 << attempt)).min(self.max_retry_delay_ms))
     }
 }
 
@@ -231,7 +80,7 @@ impl MasterUpdater {
         let update = config.master_update.as_ref().ok_or(UpdateError::Config)?;
         let output = config.master_directory.clone().ok_or(UpdateError::Config)?;
         let username = match update.cdn_authorization {
-            crate::config::CdnAuthorization::Basic => {
+            CdnAuthorization::Basic => {
                 let name = update.username_env.as_ref().ok_or(UpdateError::Config)?;
                 let username = secret(name).map_err(|_| UpdateError::Config)?;
                 if username.contains(':') {
@@ -239,7 +88,7 @@ impl MasterUpdater {
                 }
                 Some(username)
             }
-            crate::config::CdnAuthorization::None => {
+            CdnAuthorization::None => {
                 if update.username_env.is_some()
                     || !config.region.master_supported()
                     || !config.region.family().allows_anonymous_cdn()
@@ -253,7 +102,7 @@ impl MasterUpdater {
             master::key_from_hex(&secret(&update.key_hex_env).map_err(|_| UpdateError::Config)?)?;
         let iv =
             master::key_from_hex(&secret(&update.iv_hex_env).map_err(|_| UpdateError::Config)?)?;
-        let http = update.network.client()?;
+        let http = update.network.client(USER_AGENT)?;
         Ok(Arc::new(Self {
             game,
             http,
@@ -274,46 +123,15 @@ impl MasterUpdater {
         name: &str,
         limit: u64,
     ) -> Result<Vec<u8>, UpdateError> {
-        for attempt in 0..self.network.attempts {
-            match self.download_once(target, name, limit).await {
-                Err(error) if self.network.retry(&error, attempt) => {
-                    tokio::time::sleep(self.network.delay(attempt)).await
-                }
-                result => return result,
-            }
-        }
-        Err(UpdateError::Download)
-    }
-    async fn download_once(
-        &self,
-        target: &MasterTarget,
-        name: &str,
-        limit: u64,
-    ) -> Result<Vec<u8>, UpdateError> {
         let url = format!("{}/master/{}/{}", target.root, target.version, name);
-        let request = match (&self.username, &target.password) {
-            (Some(username), Some(password)) => {
-                self.http.get(url).basic_auth(username, Some(password))
-            }
-            (None, None) => self.http.get(url),
+        let basic = match (&self.username, &target.password) {
+            (Some(username), Some(password)) => Some((username.as_str(), password.as_str())),
+            (None, None) => None,
             // Never mix an authenticated target with an anonymous updater or vice versa.
             _ => return Err(UpdateError::Target),
         };
-        let mut response = request.send().await.map_err(|_| UpdateError::Download)?;
-        if response.status() != reqwest::StatusCode::OK {
-            return Err(UpdateError::Http(response.status().as_u16()));
-        }
-        if response.content_length().is_some_and(|n| n > limit) {
-            return Err(UpdateError::Master);
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| UpdateError::Download)? {
-            if bytes.len() as u64 + chunk.len() as u64 > limit {
-                return Err(UpdateError::Master);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        let network = &self.network;
+        Ok(network.download(&self.http, &url, basic, limit).await?)
     }
     /// One bounded pass. Errors never echo URLs, credentials or upstream response bodies.
     pub async fn update_once(&self) -> Result<Value, UpdateError> {

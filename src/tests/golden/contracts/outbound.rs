@@ -257,7 +257,7 @@ async fn asset_job_requests_keep_their_bytes() {
 #[tokio::test]
 async fn cdn_downloads_keep_their_bytes() {
     let network = master_update::Network::default();
-    let http = network.client().unwrap();
+    let http = network.client(crate::config::USER_AGENT).unwrap();
     let agent = format!("user-agent: sirius-api-proxy/{}", env!("CARGO_PKG_VERSION"));
     for (basic, authorization) in [
         (None, None),

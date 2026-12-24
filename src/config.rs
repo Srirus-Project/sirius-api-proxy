@@ -4,7 +4,12 @@ use sirius_core::{
     family::Family,
     names::{cdn_root, https_root},
 };
+pub use sirius_net::authorization::CdnAuthorization;
+use sirius_net::download::Network;
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+
+/// How this program names itself to the game and to the CDN.
+pub(crate) const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,10 +218,10 @@ pub fn default_global_protocol_directory() -> std::path::PathBuf {
 #[serde(deny_unknown_fields)]
 pub struct MasterUpdateConfig {
     #[serde(
-        default = "crate::master_update::Network::master",
-        deserialize_with = "crate::master_update::Network::deserialize_master"
+        default = "Network::master",
+        deserialize_with = "Network::deserialize_master"
     )]
-    pub network: crate::master_update::Network,
+    pub network: Network,
     /// `basic` (default) sends HTTP Basic with `username_env` and the credential referenced for
     /// the effective CDN root. `none` sends no Authorization header; it is accepted only for
     /// HK/EN/KR and only when `cdn_credential_env` has no reference for `default_cdn_root`.
@@ -244,21 +249,10 @@ pub struct ResourceSnapshotConfig {
     pub catalog_hash_ttl_seconds: u64,
     /// Connect/request timeouts, attempts and optional proxy for the `.hash` request.
     #[serde(default)]
-    pub network: crate::master_update::Network,
+    pub network: Network,
 }
 fn default_catalog_hash_ttl() -> u64 {
     60
-}
-
-/// How the Master updater authenticates to the Master CDN.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CdnAuthorization {
-    /// HTTP Basic with a configured credential reference (required for JP).
-    #[default]
-    Basic,
-    /// No Authorization header. Global Master CDNs were verified not to require one.
-    None,
 }
 
 impl Config {

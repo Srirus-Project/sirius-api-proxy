@@ -2,6 +2,7 @@ use crate::error::AppError;
 use chrono::{DateTime, Utc};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use sirius_net::download::{DownloadError, Network};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
@@ -63,7 +64,7 @@ pub(crate) fn global_catalog_urls(
     )
 }
 /// Maximum accepted `.hash` body; the client's catalog hash is 32 hex digits.
-const MAX_CATALOG_HASH: usize = 256;
+const MAX_CATALOG_HASH: u64 = 256;
 /// Parses a catalog `.hash` body the way the client does (trimmed) and requires 32 hex digits.
 pub(crate) fn catalog_hash(body: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?.trim();
@@ -74,59 +75,27 @@ pub(crate) fn catalog_hash(body: &[u8]) -> Option<String> {
 /// [`MAX_CATALOG_HASH`] bytes. Errors never carry the URL, credential or response body.
 pub(crate) async fn fetch_catalog_hash(
     http: &reqwest::Client,
-    network: &crate::master_update::Network,
+    network: &Network,
     url: &str,
     basic: Option<(&str, &str)>,
 ) -> Result<String, AppError> {
-    use crate::master_update::UpdateError;
-    let once = || async {
-        let mut request = http.get(url);
-        if let Some((username, password)) = basic {
-            request = request.basic_auth(username, Some(password));
-        }
-        let mut response = request.send().await.map_err(|_| UpdateError::Download)?;
-        if response.status() != reqwest::StatusCode::OK {
-            return Err(UpdateError::Http(response.status().as_u16()));
-        }
-        if response
-            .content_length()
-            .is_some_and(|n| n > MAX_CATALOG_HASH as u64)
-        {
-            return Err(UpdateError::Master);
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| UpdateError::Download)? {
-            if bytes.len() + chunk.len() > MAX_CATALOG_HASH {
-                return Err(UpdateError::Master);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        catalog_hash(&bytes).ok_or(UpdateError::Master)
-    };
     // update_timeout_seconds bounds every attempt and retry delay together, as in Master
     // updates; request_timeout_ms still bounds each single request.
     let attempts = async {
-        for attempt in 0..network.attempts {
-            match once().await {
-                Err(error) if network.retry(&error, attempt) => {
-                    tokio::time::sleep(network.delay(attempt)).await
-                }
-                Ok(hash) => return Ok(hash),
-                Err(error) => {
-                    let status = match error {
-                        UpdateError::Http(code) => Some(code),
-                        _ => None,
-                    };
-                    tracing::warn!(
-                        error_code = "catalog_hash_unavailable",
-                        status,
-                        "Global catalog hash request failed; resource snapshot stays unavailable"
-                    );
-                    return Err(AppError::SnapshotUnavailable);
-                }
-            }
-        }
-        Err(AppError::SnapshotUnavailable)
+        let body = network.download(http, url, basic, MAX_CATALOG_HASH).await;
+        let status = match &body {
+            Err(DownloadError::Http(code)) => Some(*code),
+            _ => None,
+        };
+        let hash = body.ok().and_then(|bytes| catalog_hash(&bytes));
+        hash.ok_or_else(|| {
+            tracing::warn!(
+                error_code = "catalog_hash_unavailable",
+                status,
+                "Global catalog hash request failed; resource snapshot stays unavailable"
+            );
+            AppError::SnapshotUnavailable
+        })
     };
     match tokio::time::timeout(
         std::time::Duration::from_secs(network.update_timeout_seconds),

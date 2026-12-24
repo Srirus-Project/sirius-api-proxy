@@ -2650,9 +2650,12 @@ dependencies = [
 name = "sirius-net"
 version = "0.0.0"
 dependencies = [
+ "axum",
+ "futures",
  "http",
  "reqwest",
  "serde",
+ "serde_json",
  "sirius-core",
  "sirius-testkit",
  "thiserror",
