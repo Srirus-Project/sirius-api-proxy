@@ -1,9 +1,21 @@
 //! Plain and TLS listeners.
 
-use super::AccessRecord;
-use crate::tests::support::{access_log_config, listener_tls_config};
-use sirius_testkit::tls::{LISTENER_CERT, OTHER_LISTENER_CERT};
+use super::{access_log_config, AccessRecord};
+use sirius_http::{
+    access_log::AccessLog,
+    listener::{serve, TlsConfig},
+};
+use sirius_testkit::tls::{listener_files, LISTENER_CERT, OTHER_LISTENER_CERT};
 use std::time::Duration;
+
+fn listener_tls_config(root: &std::path::Path) -> TlsConfig {
+    let (certificate_file, private_key_file) = listener_files(root);
+    TlsConfig {
+        certificate_file,
+        private_key_file,
+        handshake_timeout_ms: 100,
+    }
+}
 
 #[test]
 fn listener_tls_rejects_invalid_mismatched_oversized_and_unsafe_key_files() {
@@ -89,10 +101,10 @@ async fn https_listener_preserves_auth_http2_peer_address_and_graceful_shutdown(
             ),
         );
     let log_path = root.path().join("listener-access.log");
-    let access = crate::access_log::AccessLog::new(access_log_config(log_path.clone())).unwrap();
+    let access = AccessLog::new(access_log_config(log_path.clone())).unwrap();
     let router = access.wrap(router);
     let (stop, signal) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(crate::server::serve(listener, router, Some(tls), async {
+    let task = tokio::spawn(serve(listener, router, Some(tls), async {
         let _ = signal.await;
     }));
     let certificate = reqwest::Certificate::from_pem(LISTENER_CERT).unwrap();
@@ -194,7 +206,7 @@ async fn plain_listener_remains_available_without_tls_configuration() {
     let address = listener.local_addr().unwrap();
     let (stop, signal) = tokio::sync::oneshot::channel();
     let router = axum::Router::new().route("/health", axum::routing::get(|| async { "ok" }));
-    let task = tokio::spawn(crate::server::serve(listener, router, None, async {
+    let task = tokio::spawn(serve(listener, router, None, async {
         let _ = signal.await;
     }));
     let client = reqwest::Client::builder()

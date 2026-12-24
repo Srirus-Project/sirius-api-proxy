@@ -2500,7 +2500,6 @@ dependencies = [
  "axum-server",
  "bytes",
  "chrono",
- "flate2",
  "futures",
  "http-body-util",
  "ipnet",
@@ -2508,7 +2507,6 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "sirius-core",
  "sirius-telemetry",
  "sirius-testkit",
@@ -2520,7 +2518,6 @@ dependencies = [
  "tracing-appender",
  "uuid",
  "yaml_serde",
- "zstd",
 ]
 
 [[package]]

@@ -1,8 +1,12 @@
 //! Response compression of the bare layer.
 
-use crate::tests::support::{compression_on, decoded, negotiated, varies_on_encoding};
 use bytes::Bytes;
 use serde_json::{json, Value};
+use sirius_http::{
+    compression::{wrap, Config},
+    error::json_client_errors,
+};
+use sirius_testkit::http::{decoded, negotiated, varies_on_encoding};
 
 /// A JSON string document of exactly `len` bytes.
 fn compression_json(len: usize) -> Vec<u8> {
@@ -89,7 +93,7 @@ fn compression_test_router() -> axum::Router {
 
 #[tokio::test]
 async fn http_compression_layer_negotiates_gzip_zstd_and_identity() {
-    let app = crate::http_compression::wrap(compression_test_router(), compression_on().as_ref());
+    let app = wrap(compression_test_router(), Some(&Config { enabled: true }));
     let original = compression_json(65536);
     for (accept, expected) in [
         (None, None),
@@ -135,7 +139,7 @@ async fn http_compression_layer_negotiates_gzip_zstd_and_identity() {
 
 #[tokio::test]
 async fn http_compression_skips_small_errors_non_json_and_conditional() {
-    let app = crate::http_compression::wrap(compression_test_router(), compression_on().as_ref());
+    let app = wrap(compression_test_router(), Some(&Config { enabled: true }));
     let gzip = [("accept-encoding", "gzip, zstd")];
     let (status, headers, bytes) = negotiated(&app, "GET", "/small", &gzip).await;
     assert_eq!(status, 200);
@@ -183,10 +187,10 @@ async fn http_compression_skips_small_errors_non_json_and_conditional() {
 #[tokio::test]
 async fn http_compression_disabled_is_byte_identical() {
     let plain = compression_test_router();
-    let off = crate::http_compression::Config { enabled: false };
+    let off = Config { enabled: false };
     for app in [
-        crate::http_compression::wrap(compression_test_router(), None),
-        crate::http_compression::wrap(compression_test_router(), Some(&off)),
+        wrap(compression_test_router(), None),
+        wrap(compression_test_router(), Some(&off)),
     ] {
         for path in COMPRESSION_PATHS {
             for accept in [vec![], vec![("accept-encoding", "gzip, zstd")]] {
@@ -201,7 +205,7 @@ async fn http_compression_disabled_is_byte_identical() {
 
 #[tokio::test]
 async fn json_client_errors_drops_content_encoding() {
-    let app = crate::error::json_client_errors(axum::Router::new().route(
+    let app = json_client_errors(axum::Router::new().route(
         "/encoded",
         canned(
             404,

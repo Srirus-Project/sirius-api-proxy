@@ -1,7 +1,8 @@
 //! Access records, forwarding headers and log outputs.
 
-use super::AccessRecord;
-use crate::tests::support::access_log_config;
+use super::{access_log_config, AccessRecord};
+use sirius_http::access_log::{AccessLog, ClientIp, Config};
+use sirius_telemetry::sink::Format;
 use std::time::Duration;
 
 #[tokio::test]
@@ -9,13 +10,13 @@ async fn access_log_redacts_identifiers_and_resolves_only_trusted_forwarding_cha
     use tower::ServiceExt;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("access.log");
-    let log = crate::access_log::AccessLog::new(access_log_config(path.clone())).unwrap();
+    let log = AccessLog::new(access_log_config(path.clone())).unwrap();
     let app = log.wrap(
         axum::Router::new()
             .route(
                 "/players/{id}",
                 axum::routing::get(
-                    |axum::Extension(ip): axum::Extension<crate::access_log::ClientIp>| async move {
+                    |axum::Extension(ip): axum::Extension<ClientIp>| async move {
                         ip.0.map(|p| p.to_string()).unwrap_or_default()
                     },
                 ),
@@ -122,8 +123,8 @@ async fn cancelled_access_request_is_recorded_and_text_files_append() {
     let path = root.path().join("access.log");
     std::fs::write(&path, "previous\n").unwrap();
     let mut config = access_log_config(path.clone());
-    config.format = crate::access_log::Format::Text;
-    let log = crate::access_log::AccessLog::new(config).unwrap();
+    config.format = Format::Text;
+    let log = AccessLog::new(config).unwrap();
     let entered = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     let signal = entered.clone();
     let app = log.wrap(axum::Router::new().route(
@@ -172,19 +173,16 @@ fn access_log_configuration_rejects_bad_trust_headers_and_unbounded_queues() {
         "output: {type: file, path: /, max_files: 7}",
         "output: {type: file, path: access.log, max_files: 0}",
     ] {
-        let config: crate::access_log::Config = yaml_serde::from_str(text).unwrap();
+        let config: Config = yaml_serde::from_str(text).unwrap();
         let error = config.validate().unwrap_err();
         assert_eq!(error.to_string(), REFUSED, "{text}");
-        let error = crate::access_log::AccessLog::new(config).err().unwrap();
+        let error = AccessLog::new(config).err().unwrap();
         assert_eq!(error.to_string(), REFUSED, "{text}");
     }
     let file = tempfile::NamedTempFile::new().unwrap();
     let config = access_log_config(file.path().join("access.log"));
     config.validate().unwrap();
-    let error = crate::access_log::AccessLog::new(config).err().unwrap();
+    let error = AccessLog::new(config).err().unwrap();
     assert_eq!(error.to_string(), REFUSED, "a file is not a directory");
-    assert!(yaml_serde::from_str::<crate::access_log::Config>(
-        "output: {type: stdout, path: ignored}"
-    )
-    .is_err());
+    assert!(yaml_serde::from_str::<Config>("output: {type: stdout, path: ignored}").is_err());
 }
