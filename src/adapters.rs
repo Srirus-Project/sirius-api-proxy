@@ -8,7 +8,7 @@ use sirius_master_pipeline::target::{MasterTarget, MasterTargetSource, TargetErr
 use std::sync::Arc;
 
 /// The Master data that the game of this client announces.
-pub struct GameMasterTargets(pub Arc<GameClient>);
+pub(crate) struct GameMasterTargets(pub(crate) Arc<GameClient>);
 impl MasterTargetSource for GameMasterTargets {
     fn current(&self) -> BoxFuture<'_, Result<MasterTarget, TargetError>> {
         Box::pin(async {

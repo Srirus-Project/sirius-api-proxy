@@ -18,7 +18,7 @@ use tower::ServiceExt;
 #[test]
 fn deployment_rejects_ambiguous_region_and_token_scope() {
     use crate::{
-        deployment::{DeploymentConfig, MultiConfig},
+        config::{DeploymentConfig, MultiConfig},
         region::Region,
     };
     let mut m = MultiConfig {
@@ -69,7 +69,7 @@ fn deployment_rejects_ambiguous_region_and_token_scope() {
 
 #[test]
 fn deployment_tls_is_top_level_and_invalid_material_fails_preparation() {
-    use crate::deployment::{DeploymentConfig, MultiConfig};
+    use crate::config::{DeploymentConfig, MultiConfig};
     let root = tempfile::tempdir().unwrap();
     let tls = listener_tls_config(root.path());
     let mut region = regional_config(crate::region::Region::Jp);
@@ -100,7 +100,7 @@ fn deployment_tls_is_top_level_and_invalid_material_fails_preparation() {
 
 #[tokio::test]
 async fn peer_deployment_is_opt_in_and_has_independent_region_credentials() {
-    use crate::{deployment::DeploymentConfig, region::Region};
+    use crate::{config::DeploymentConfig, region::Region};
     let mut cfg = regional_config(Region::Jp);
     let absent = DeploymentConfig::Single(Box::new(cfg.clone()))
         .prepare()
@@ -133,7 +133,7 @@ async fn peer_deployment_is_opt_in_and_has_independent_region_credentials() {
     assert_eq!(peer_send(app, "internal-jp", request).await.status(), 401);
     let mut hk = regional_config(Region::Hk);
     hk.peer_token_env = Some(name);
-    let multi = crate::deployment::MultiConfig {
+    let multi = crate::config::MultiConfig {
         logging: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         tls: None,
@@ -146,7 +146,7 @@ async fn peer_deployment_is_opt_in_and_has_independent_region_credentials() {
 
 #[tokio::test]
 async fn node_routing_configuration_and_admin_scope_are_enforced_at_deployment() {
-    use crate::{deployment::DeploymentConfig, node_routing, region::Region};
+    use crate::{config::DeploymentConfig, node_routing, region::Region};
     let mut cfg = regional_config(Region::Jp);
     let target = routing_target("remote", "https://node.example.invalid".into(), 10);
     let token_env = target.token_env.clone();
@@ -186,7 +186,7 @@ async fn node_routing_configuration_and_admin_scope_are_enforced_at_deployment()
     }
     let mut hk = regional_config(Region::Hk);
     hk.node_routing = cfg.node_routing.clone();
-    let deployment = crate::deployment::MultiConfig {
+    let deployment = crate::config::MultiConfig {
         logging: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         tls: None,
@@ -207,7 +207,7 @@ async fn node_routing_configuration_and_admin_scope_are_enforced_at_deployment()
 
 #[tokio::test]
 async fn master_sync_configuration_enforces_scope_policy_and_worker_assembly() {
-    use crate::{deployment::DeploymentConfig, region::Region};
+    use crate::{config::DeploymentConfig, region::Region};
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = regional_config(Region::Jp);
     cfg.master_directory = Some(dir.path().join("consumer"));
@@ -255,14 +255,14 @@ async fn master_sync_configuration_enforces_scope_policy_and_worker_assembly() {
     }
     std::env::set_var(&base.token_env, "public-jp");
     let prepared = DeploymentConfig::Single(Box::new(cfg)).prepare().unwrap();
-    assert_eq!(prepared.syncers.len(), 1);
-    assert!(prepared.updaters.is_empty());
+    assert_eq!(prepared.workers.syncers.len(), 1);
+    assert!(prepared.workers.updaters.is_empty());
     assert!(!dir.path().join("consumer/CURRENT").exists());
 }
 
 #[test]
 fn master_notification_configuration_and_deployment_separate_credentials() {
-    use crate::{deployment::DeploymentConfig, region::Region};
+    use crate::{config::DeploymentConfig, region::Region};
     let root = tempfile::tempdir().unwrap();
     let mut cfg = regional_config(Region::Jp);
     cfg.master_directory = Some(root.path().join("master"));
@@ -311,7 +311,7 @@ fn master_notification_configuration_and_deployment_separate_credentials() {
     assert!(credentials::notifications(&[&cfg, &other]).is_err());
     std::env::set_var(&base.targets[0].token_env, "consumer-admin");
     let prepared = DeploymentConfig::Single(Box::new(cfg)).prepare().unwrap();
-    assert_eq!(prepared.notifiers.len(), 1);
+    assert_eq!(prepared.workers.notifiers.len(), 1);
     assert!(!root.path().join("master/CURRENT").exists());
 }
 
@@ -376,16 +376,16 @@ fn master_database_worker_config_and_credentials_are_scoped() {
     );
     proxy.upstream.proxy_authorization_env = Some(proxy_env);
     assert!(credentials::databases(&[&cfg, &proxy]).is_err());
-    let prepared = crate::deployment::DeploymentConfig::Single(Box::new(cfg))
+    let prepared = crate::config::DeploymentConfig::Single(Box::new(cfg))
         .prepare()
         .unwrap();
-    assert_eq!(prepared.database_publishers.len(), 1);
+    assert_eq!(prepared.workers.database_publishers.len(), 1);
 }
 
 /// Git reads them only when it pushes, long after the start.
 #[test]
 fn a_deployment_is_refused_early_for_a_variable_of_its_git_remote() {
-    use crate::deployment::DeploymentConfig;
+    use crate::config::DeploymentConfig;
     let root = tempfile::tempdir().unwrap();
     let variable = TempEnv::new(
         "SIRIUS_GIT_EARLY",
@@ -415,7 +415,7 @@ fn a_deployment_is_refused_early_for_a_variable_of_its_git_remote() {
 
 #[test]
 fn multi_region_master_publishers_validate_with_distinct_state() {
-    use crate::deployment::DeploymentConfig;
+    use crate::config::DeploymentConfig;
     let source = include_str!("../../../docs/examples/master-publisher.yaml");
     for (name, value) in [
         ("SIRIUS_JP_API_TOKEN", "publisher-public-jp"),
@@ -475,10 +475,10 @@ fn multi_region_master_publishers_validate_with_distinct_state() {
         );
     }
     let prepared = deployment.prepare().unwrap();
-    assert_eq!(prepared.updaters.len(), 4);
-    assert_eq!(prepared.git_publishers.len(), 4);
+    assert_eq!(prepared.workers.updaters.len(), 4);
+    assert_eq!(prepared.workers.git_publishers.len(), 4);
     // Shared directories, remotes or Git credentials across regions are rejected.
-    let mutate = |edit: &dyn Fn(&mut crate::deployment::MultiConfig)| {
+    let mutate = |edit: &dyn Fn(&mut crate::config::MultiConfig)| {
         let mut changed = multi.as_ref().clone();
         edit(&mut changed);
         DeploymentConfig::Multi(Box::new(changed))
@@ -585,7 +585,7 @@ fn hk_is_canonical_and_the_deprecated_alias_is_configuration_input_only() {
     let example = include_str!("../../../docs/examples/hk.yaml");
     let legacy = example.replacen("\"region\": \"hk\"", "\"region\": \"tw\"", 1);
     assert_ne!(legacy, example);
-    let parsed = crate::deployment::DeploymentConfig::parse(&legacy).unwrap();
+    let parsed = crate::config::DeploymentConfig::parse(&legacy).unwrap();
     assert_eq!(parsed.single().unwrap().region, Region::Hk);
     let standalone: crate::registry_service::Config = yaml_serde::from_str(
         "listen: 127.0.0.1:0\ntoken_env: SIRIUS_UNUSED\nscope: {region: tw, environment: release, platform: Android}\nbackend: {kind: files, directory: data/hk/master}\n",
@@ -633,7 +633,7 @@ fn hk_is_canonical_and_the_deprecated_alias_is_configuration_input_only() {
 
 #[test]
 fn multi_region_alias_key_maps_to_hk_and_both_keys_are_rejected() {
-    use crate::{deployment::DeploymentConfig, region::Region};
+    use crate::{config::DeploymentConfig, region::Region};
     let source = include_str!("../../../sirius-multi-region-config.example.yaml");
     let example: yaml_serde::Value = yaml_serde::from_str(source).unwrap();
     // Rename the hk entry's key (and optionally its region) to the deprecated alias.
@@ -670,7 +670,7 @@ fn multi_region_alias_key_maps_to_hk_and_both_keys_are_rejected() {
 
 #[test]
 fn http_compression_config_is_strict() {
-    use crate::deployment::DeploymentConfig;
+    use crate::config::DeploymentConfig;
     let single = lf(include_str!("../../../sirius-api-config.example.yaml"));
     let multi = lf(include_str!(
         "../../../sirius-multi-region-config.example.yaml"

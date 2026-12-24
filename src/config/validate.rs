@@ -80,7 +80,7 @@ impl Config {
     }
 }
 /// The sections that a process has once, also when it serves several regions.
-pub(crate) fn process_sections(
+pub(super) fn process_sections(
     logging: Option<&application_log::Config>,
     tls: Option<&server::TlsConfig>,
     access_log: Option<&access_log::Config>,

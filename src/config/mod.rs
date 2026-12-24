@@ -1,4 +1,7 @@
-//! The YAML configuration of a region, and what every component gets of it.
+//! The YAML configuration of the service and of a region, and what every component gets of it.
+//!
+//! [`DeploymentConfig`] is the whole file, `load` finds and reads it. Building the parts is the work
+//! of `assembly`, which knows this module and is unknown to it.
 //!
 //! The keys of a region are one flat mapping, [`Config`]. No component sees it: each one has a
 //! settings type of its own beside its code, and `Config` builds that. The parts have three rules:
@@ -10,11 +13,19 @@
 //! - Which credentials may be the same is decided in `credentials` and nowhere else.
 
 pub(crate) mod credentials;
+mod deployment;
+mod load;
 mod region;
 mod validate;
 
-pub use region::{default_global_protocol_directory, default_protocol_directory, Config};
-pub(crate) use validate::process_sections;
+pub use deployment::DeploymentConfig;
+#[cfg(test)]
+pub(crate) use deployment::MultiConfig;
+pub(crate) use deployment::Process;
+pub use load::{config_path, read};
+pub use region::Config;
+#[cfg(test)]
+pub(crate) use region::{default_global_protocol_directory, default_protocol_directory};
 
 /// The version of this program. The crates of this workspace have none of their own.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,8 +1,6 @@
 use sirius_api_proxy::{
-    adapters::GameMasterTargets,
-    client::GameClient,
-    deployment::{prepare_registry, DeploymentConfig},
-    region_runtime::RegionRuntime,
+    assembly::{for_command, master_updater, prepare_registry},
+    config::{self, DeploymentConfig},
 };
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -43,9 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let path = if args.is_empty() || (args == ["master-update"] || args == ["master-sync"]) {
-        Some(std::path::PathBuf::from(
-            std::env::var("SIRIUS_CONFIG_PATH").unwrap_or_else(|_| "sirius-api-config.yaml".into()),
-        ))
+        Some(config::config_path())
     } else {
         None
     };
@@ -59,19 +55,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     result
 }
-/// The configuration of the service, as far as it can be judged before anything is built.
-fn read_deployment() -> Result<DeploymentConfig, Box<dyn std::error::Error>> {
-    let path =
-        std::env::var("SIRIUS_CONFIG_PATH").unwrap_or_else(|_| "sirius-api-config.yaml".into());
-    let deployment = DeploymentConfig::parse(&std::fs::read_to_string(path)?)?;
-    deployment.check_environment()?;
-    sirius_api_proxy::region::warn_deprecated_alias();
-    Ok(deployment)
-}
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--version"] {
-        println!("sirius-api-proxy {}", sirius_api_proxy::config::VERSION);
+        println!("sirius-api-proxy {}", config::VERSION);
         return Ok(());
     }
     if args.first().is_some_and(|a| a == "global-account") {
@@ -184,7 +171,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         if args.len() != if push || adopt { 3 } else { 2 } {
             return Err("usage: sirius-api-proxy master-git-commit GIT_STATE_DIRECTORY | master-git-push GIT_STATE_DIRECTORY REMOTE_URL | master-git-adopt GIT_STATE_DIRECTORY REMOTE_URL".into());
         }
-        let deployment = read_deployment()?;
+        let deployment = config::read()?;
         let config = deployment.single()?;
         let scope = config.scope();
         let policy = config
@@ -287,12 +274,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string(&receipt)?);
         return Ok(());
     }
-    let deployment = read_deployment()?;
+    let deployment = config::read()?;
     if args == ["master-update"] || args == ["master-sync"] {
         let config = deployment.single()?;
-        let client = GameClient::new(config.game_settings())?;
-        // Refuses what the service would refuse, also in the parts that the command does not use.
-        let region = RegionRuntime::new(config.runtime_settings()?, client.clone())?;
+        let (client, region) = for_command(config)?;
         let hub = region.hub().clone();
         if args == ["master-sync"] {
             let syncer =
@@ -303,12 +288,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         if config.master_update.is_none() {
             return Err("master_update configuration is required".into());
         }
-        let targets = Box::new(GameMasterTargets(client));
-        let updater = sirius_api_proxy::master_update::MasterUpdater::new(
-            config.update_settings()?,
-            targets,
-            hub,
-        )?;
+        let updater = master_updater(config, client, hub)?;
         println!("{}", updater.update_once().await?);
         return Ok(());
     }
@@ -318,47 +298,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let tls = prepared.tls;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
-    let mut workers: Vec<_> = prepared
-        .updaters
-        .into_iter()
-        .map(|u| tokio::spawn(u.run(receiver.clone())))
-        .collect();
-    workers.extend(
-        prepared
-            .syncers
-            .into_iter()
-            .map(|syncer| tokio::spawn(syncer.run(receiver.clone()))),
-    );
-    workers.extend(
-        prepared
-            .asset_dispatchers
-            .into_iter()
-            .map(|worker| tokio::spawn(worker.run(receiver.clone()))),
-    );
-    workers.extend(
-        prepared
-            .notifiers
-            .into_iter()
-            .map(|worker| tokio::spawn(worker.run(receiver.clone()))),
-    );
-    workers.extend(
-        prepared
-            .git_publishers
-            .into_iter()
-            .map(|worker| tokio::spawn(worker.run(receiver.clone()))),
-    );
-    workers.extend(
-        prepared
-            .sdk_keepalives
-            .into_iter()
-            .map(|worker| tokio::spawn(worker.run(receiver.clone()))),
-    );
-    workers.extend(
-        prepared
-            .database_publishers
-            .into_iter()
-            .map(|worker| tokio::spawn(worker.run(receiver.clone()))),
-    );
+    let workers = prepared.workers.spawn(&receiver);
     let signal_shutdown = shutdown.clone();
     tracing::info!(%listen,"Sirius API Proxy listening");
     let result = sirius_api_proxy::server::serve(listener, router, tls, async move {
@@ -454,7 +394,7 @@ async fn global_account(args: &[String]) -> Result<(), Box<dyn std::error::Error
                 return Err(GLOBAL_ACCOUNT_USAGE.into());
             }
             let account = values.get("--account").ok_or(GLOBAL_ACCOUNT_USAGE)?;
-            let deployment = read_deployment()?;
+            let deployment = config::read()?;
             let config = match (&deployment, values.get("--region")) {
                 (DeploymentConfig::Single(config), None) => config.as_ref(),
                 (DeploymentConfig::Single(config), Some(region))
@@ -476,9 +416,7 @@ async fn global_account(args: &[String]) -> Result<(), Box<dyn std::error::Error
                 }
                 _ => return Err("--region does not match the configuration".into()),
             };
-            let client = GameClient::new(config.game_settings())?;
-            // As for the Master commands: the whole region has to be usable.
-            RegionRuntime::new(config.runtime_settings()?, client.clone())?;
+            let (client, _region) = for_command(config)?;
             let summary = client
                 .verify_global_account(account, flags.contains("--show-player-id"))
                 .await?;

@@ -8,10 +8,7 @@ use super::{
     },
     config_sections::{self as sections, fields},
 };
-use crate::{
-    config::Config,
-    deployment::{DeploymentConfig, MultiConfig},
-};
+use crate::config::{Config, DeploymentConfig, MultiConfig};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 

@@ -40,10 +40,10 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
         timeout_seconds: 120,
         remote: None,
     });
-    let prepared = crate::deployment::DeploymentConfig::Single(Box::new(cfg.clone()))
+    let prepared = crate::config::DeploymentConfig::Single(Box::new(cfg.clone()))
         .prepare()
         .unwrap();
-    assert_eq!(prepared.git_publishers.len(), 1);
+    assert_eq!(prepared.workers.git_publishers.len(), 1);
     let region = idle_region(&cfg);
     let hub = region.hub().clone();
     let worker = region_git_worker(&cfg, hub.clone());

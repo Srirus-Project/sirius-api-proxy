@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 #[tokio::test]
 async fn public_api_compression_routing_and_conditional_revalidation() {
-    use crate::{deployment::DeploymentConfig, region::Region};
+    use crate::{config::DeploymentConfig, region::Region};
     let (_root, output, receipt, table) = large_registry_fixture();
     let sha = sirius_core::digest::digest(&table);
     let mut cfg = regional_config(Region::Jp);
@@ -133,7 +133,7 @@ async fn public_api_compression_routing_and_conditional_revalidation() {
 #[tokio::test]
 async fn multi_region_compression_is_root_only_and_peer_stays_identity() {
     use crate::{
-        deployment::{DeploymentConfig, MultiConfig},
+        config::{DeploymentConfig, MultiConfig},
         error::AppError,
         region::Region,
     };

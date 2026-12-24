@@ -17,7 +17,7 @@ use sirius_core::rpc::{PLAYER_DATA, PLAYER_LOGIN, VERSION as V, WHOAMI};
 
 #[tokio::test]
 async fn multi_region_jp_hk_en_kr_keep_accounts_and_sessions_isolated() {
-    use crate::deployment::DeploymentConfig;
+    use crate::config::DeploymentConfig;
     let dir = tempfile::tempdir().unwrap();
     // One SDK identity, one independent player per Global server.
     let identity = identity_file(dir.path(), json!({}));

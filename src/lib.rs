@@ -15,7 +15,7 @@ mod tests;
 pub mod region;
 
 pub mod adapters;
-pub mod deployment;
+pub mod assembly;
 pub mod region_runtime;
 
 pub mod accounts;

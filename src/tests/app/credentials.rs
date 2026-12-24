@@ -17,7 +17,7 @@ use crate::{
     },
 };
 #[cfg(unix)]
-use crate::{deployment::DeploymentConfig, tests::support::registry_fixture};
+use crate::{config::DeploymentConfig, tests::support::registry_fixture};
 use sirius_net::download::Network;
 use sirius_routing::fixtures::FakeExecutor;
 use sirius_testkit::env::TempEnv;

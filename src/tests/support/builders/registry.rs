@@ -9,7 +9,7 @@ use serde_json::Value;
 use sirius_testkit::env::TempEnv;
 
 /// As `registry-serve` does it.
-pub(crate) use crate::deployment::prepare_registry;
+pub(crate) use crate::assembly::prepare_registry;
 
 /// The same with a gate that the test holds.
 pub(crate) fn prepare_registry_with(

@@ -26,7 +26,7 @@ fn uncomment_blocks(source: &str, header: &str, occurrence: Option<usize>) -> St
 
 #[test]
 fn every_shipped_example_parses_including_documented_optional_blocks() {
-    use crate::deployment::DeploymentConfig;
+    use crate::config::DeploymentConfig;
     let multi = &lf(include_str!(
         "../../../sirius-multi-region-config.example.yaml"
     ));

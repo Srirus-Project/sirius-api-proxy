@@ -1,0 +1,81 @@
+//! Builds the parts of a service from its configuration and joins them. Nothing here listens or runs:
+//! `cli` takes the port first and starts the workers then.
+//!
+//! The regions share the listener, the SDK sessions and the limits of the process. Each has its own
+//! protocol, accounts, observations and workers.
+
+mod region;
+mod workers;
+
+pub use region::for_command;
+pub use workers::{master_updater, WorkerSet};
+
+use crate::{
+    config::{credentials, DeploymentConfig, VERSION},
+    error::AppError,
+    registry_service,
+};
+use axum::Router;
+use sirius_global_sdk::SdkSessions;
+use sirius_http::{
+    access_log::AccessLog,
+    health,
+    listener::{LoadedTls, TlsConfig},
+};
+use sirius_master::admission::Gate;
+use std::{error::Error, net::SocketAddr};
+
+/// The service with everything that it needs to start.
+pub struct Prepared {
+    pub tls: Option<LoadedTls>,
+    pub listen: SocketAddr,
+    pub router: Router,
+    pub workers: WorkerSet,
+}
+
+impl DeploymentConfig {
+    /// Judges the configuration again, together with everything that it names, and builds the parts.
+    pub fn prepare(&self) -> Result<Prepared, Box<dyn Error>> {
+        self.validate()?;
+        self.check_environment()?;
+        let process = self.process();
+        let tls = process.tls.map(TlsConfig::load).transpose()?;
+        let configs = self.regions();
+        let inbound = credentials::separate(&configs)?;
+        // One SDK session per Global identity for the whole deployment (validated: every
+        // region names the same state directory).
+        let sdk_sessions = SdkSessions::open(
+            configs
+                .iter()
+                .find_map(|c| c.global_login.as_ref())
+                .and_then(|l| l.state_directory.as_deref()),
+        )?;
+        let mut router = health::router("sirius-api-proxy", VERSION);
+        let mut workers = WorkerSet::default();
+        for (config, tokens) in configs.into_iter().zip(inbound) {
+            let region = region::build(config, tokens, &sdk_sessions, &process)?;
+            router = router.merge(region.router);
+            workers.append(region.workers);
+        }
+        if let Some(config) = process.access_log {
+            router = AccessLog::new(config.clone())?.wrap(router);
+        }
+        Ok(Prepared {
+            tls,
+            listen: process.listen,
+            router,
+            workers,
+        })
+    }
+}
+
+/// The standalone registry instead of the regions, from its own configuration in the same steps:
+/// the text, the secrets, their separation, and then the parts.
+pub fn prepare_registry(
+    config: &registry_service::Config,
+) -> Result<registry_service::Prepared, AppError> {
+    config.validate()?;
+    let secrets = config.secrets()?;
+    credentials::registry(config, &secrets)?;
+    config.prepare(secrets, VERSION, Gate::tables())
+}
