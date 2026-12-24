@@ -33,6 +33,5 @@ uuid.workspace = true
 [dev-dependencies]
 sirius-testkit.workspace = true
 axum.workspace = true
-sha2.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
 tracing-subscriber.workspace = true

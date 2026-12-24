@@ -1,7 +1,9 @@
 //! Shared, deterministic source snapshot compiler used by build.rs and at run time.
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use sirius_core::family::Family;
+use sirius_core::{
+    digest::{hex, Hasher},
+    family::Family,
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -194,17 +196,17 @@ pub fn compile(directory: &Path) -> Result<Compiled, SourceError> {
         .open_files(&names)
         .map_err(SourceError::Compile)?;
     let encoded = compiler.encode_file_descriptor_set();
-    let mut hash = Sha256::new();
-    hash.update(manifest.family.name());
-    hash.update([0]);
+    let mut hash = Hasher::default();
+    hash.update(manifest.family.name().as_bytes());
+    hash.update(&[0]);
     hash.update(manifest.version.as_bytes());
-    hash.update([0]);
+    hash.update(&[0]);
     hash.update(&encoded);
     Ok(Compiled {
         family: manifest.family,
         version: manifest.version,
         encoded,
-        sha256: format!("{:x}", hash.finalize()),
+        sha256: hex(&hash.finish()),
         files: names.len(),
     })
 }

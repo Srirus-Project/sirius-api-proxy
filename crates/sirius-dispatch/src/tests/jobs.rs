@@ -1,19 +1,18 @@
 //! The client of the asset updater.
 
-use sirius_core::region::Region;
+use sirius_core::{digest::digest, region::Region};
 
 #[tokio::test]
 async fn asset_job_transport_validates_identity_auth_and_bounded_responses() {
     use crate::jobs::{Client, Error, Operation, Request, Status};
     use axum::{extract::State, http::HeaderMap, response::IntoResponse, routing::any, Router};
-    use sha2::{Digest, Sha256};
     let id = uuid::Uuid::new_v4().to_string();
     let request = Request {
         region: Region::Jp,
         profile: "full".into(),
         operation: Operation::Update,
     };
-    let queued = serde_json::json!({"id":id,"request":request,"status":"queued","idempotency_sha256":format!("{:x}",Sha256::digest(b"key-1"))});
+    let queued = serde_json::json!({"id":id,"request":request,"status":"queued","idempotency_sha256":digest(b"key-1")});
     let state = std::sync::Arc::new(std::sync::Mutex::new((
         axum::http::StatusCode::ACCEPTED,
         queued.clone(),

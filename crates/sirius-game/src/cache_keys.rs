@@ -2,8 +2,10 @@
 //! never enter a key as they are.
 use crate::{accounts::Account, client::GameClient};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use sirius_core::{digest::digest, error::AppError};
+use sirius_core::{
+    digest::{digest, sha256},
+    error::AppError,
+};
 use sirius_protocol::ProtocolBundle;
 
 impl GameClient {
@@ -15,7 +17,7 @@ impl GameClient {
         input: &Value,
         expected_protocol: Option<&str>,
     ) -> Result<[u8; 32], AppError> {
-        let (sha256, generation) = {
+        let (bundle, generation) = {
             let protocol = self
                 .protocol
                 .read()
@@ -24,10 +26,10 @@ impl GameClient {
         };
         let scope = json!({"schema":1,"region":self.settings.region,"environment":self.settings.environment,
             "endpoint":self.settings.endpoint,"platform":self.settings.platform,"client":self.settings.client_version,
-            "protocol":sha256,"protocol_generation":generation,"expected_protocol":expected_protocol,
+            "protocol":bundle,"protocol_generation":generation,"expected_protocol":expected_protocol,
             "route":route,"input":input});
         let bytes = serde_json::to_vec(&scope).map_err(|_| AppError::Protocol)?;
-        Ok(Sha256::digest(bytes).into())
+        Ok(sha256(&bytes))
     }
     pub(crate) async fn response_cache_key(
         &self,

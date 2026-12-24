@@ -4,6 +4,7 @@
 use super::{settings, snapshot};
 use crate::{fixtures::NoSnapshots, worker::Worker};
 use axum::{http::StatusCode, routing::get, Router};
+use sirius_core::digest::digest;
 use sirius_testkit::{capture::Capture, http::peer_http_server, updater::Updater};
 use tracing::{instrument::WithSubscriber, Dispatch};
 
@@ -29,7 +30,6 @@ fn log(origins: &[&str]) -> String {
 
 #[test]
 fn a_repaired_updater_origin_is_accepted_with_one_warning() {
-    use sha2::{Digest, Sha256};
     assert_eq!(
         log(&["https://updater.example", "https://other.example/"]),
         ""
@@ -39,7 +39,7 @@ fn a_repaired_updater_origin_is_accepted_with_one_warning() {
     assert_eq!(warnings.len(), 1, "{log}");
     assert!(warnings[0].contains("asset_dispatch_origin_spelling"));
     // The target is named like everywhere: by the hash of the repaired address.
-    let digest = format!("{:x}", Sha256::digest("https://other.example/"));
+    let digest = digest(b"https://other.example/");
     assert!(warnings[0].contains(&digest[..12]), "{log}");
     assert!(!log.contains(".example") && !log.contains("updater-token"));
 }
@@ -47,7 +47,6 @@ fn a_repaired_updater_origin_is_accepted_with_one_warning() {
 /// Alerts select these events by `error_code`, `stage` and `target`.
 #[tokio::test]
 async fn every_refused_or_failed_request_is_logged_with_its_stage_and_code() {
-    use sha2::{Digest, Sha256};
     let logs = Capture::default();
     let _second = Dispatch::new(tracing_subscriber::registry());
     let updater = Updater::answering([429, 500, 401, 202]).router();
@@ -74,7 +73,7 @@ async fn every_refused_or_failed_request_is_logged_with_its_stage_and_code() {
     .with_subscriber(subscriber(&logs))
     .await;
     server.abort();
-    let digest = format!("{:x}", Sha256::digest(format!("{origin}/")));
+    let digest = digest(format!("{origin}/").as_bytes());
     let common = format!(r#"region="jp" profile="full" target="{}""#, &digest[..12]);
     let (busy, failed, given_up) = (
         "submit: Asset updater is busy; the job will be submitted again",

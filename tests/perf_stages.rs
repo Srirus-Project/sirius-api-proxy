@@ -161,7 +161,7 @@ fn perf_stages() {
     let decoder = MasterDecoder::new(&key, iv);
     assert_eq!(decoder.decode(&entry, &encrypted).unwrap(), large);
     perf_measure("master.sha256", encrypted.len(), 20, none, |_| {
-        <sha2::Sha256 as sha2::Digest>::digest(black_box(&encrypted))
+        digest::sha256(black_box(&encrypted))
     });
     // Paid once per MasterDecoder: the key schedule rebuilds the S-boxes each time.
     perf_measure("master.rijndael_key_schedule", 0, 20, none, |_| {

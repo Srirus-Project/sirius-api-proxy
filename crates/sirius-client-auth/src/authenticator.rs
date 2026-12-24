@@ -4,8 +4,8 @@ use crate::{
     store::Store,
     token::verify,
 };
-use sha2::{Digest, Sha256};
 use sirius_core::{
+    digest::sha256,
     error::AppError,
     region::Region,
     secret::{secret, token_matches},
@@ -51,8 +51,7 @@ impl Authenticator {
     /// 503 when the user store cannot answer. Nothing is cached on failure.
     pub async fn authorize(&self, token: &str) -> Result<(), AppError> {
         let claims = verify(token, &self.key, now()).ok_or(AppError::Unauthorized)?;
-        let digest: [u8; 32] = Sha256::digest(claims.credential.as_bytes()).into();
-        let key = (claims.uid.clone(), digest);
+        let key = (claims.uid.clone(), sha256(claims.credential.as_bytes()));
         if self.decisions.contains(&key) {
             return Ok(());
         }

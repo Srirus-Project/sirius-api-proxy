@@ -1,7 +1,9 @@
 //! Build a verified pinned archive before sending any successful response bytes.
 use crate::{json_shape::validate_json, published::PublishedManifest, tables::File};
-use sha2::{Digest, Sha256};
-use sirius_core::{digest::digest, error::AppError};
+use sirius_core::{
+    digest::{digest, hex, Hasher},
+    error::AppError,
+};
 use std::{
     future::Future,
     io::{self, Seek, Write},
@@ -20,7 +22,7 @@ pub fn permit() -> Result<OwnedSemaphorePermit, AppError> {
 }
 struct Writer {
     file: std::fs::File,
-    hash: Sha256,
+    hash: Hasher,
     len: u64,
 }
 impl Write for Writer {
@@ -46,7 +48,7 @@ impl Archive {
         Ok(Self {
             tar: tar::Builder::new(Writer {
                 file: tempfile::tempfile()?,
-                hash: Sha256::new(),
+                hash: Hasher::default(),
                 len: 0,
             }),
             permit,
@@ -69,7 +71,7 @@ impl Archive {
         writer.file.rewind()?;
         Ok(Bundle {
             file: writer.file,
-            etag: format!("\"{:x}\"", writer.hash.finalize()),
+            etag: format!("\"{}\"", hex(&writer.hash.finish())),
             len: writer.len,
             permit: self.permit,
         })

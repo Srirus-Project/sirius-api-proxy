@@ -7,7 +7,7 @@ use crate::{
 use http_body_util::BodyExt;
 use hyper::Request;
 use serde_json::{json, Value};
-use sirius_core::region::Region;
+use sirius_core::{digest::digest, region::Region};
 use sirius_dispatch::{failure::FailureCode, outbox};
 use sirius_testkit::{
     game_server::{fixture, Reply},
@@ -32,7 +32,6 @@ impl Drop for DispatchStatusHarness {
 }
 
 async fn dispatch_status_harness(updater: axum::Router, capacity: usize) -> DispatchStatusHarness {
-    use sha2::{Digest, Sha256};
     use sirius_dispatch::config::{Config as DispatchConfig, Target};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
@@ -42,10 +41,7 @@ async fn dispatch_status_harness(updater: axum::Router, capacity: usize) -> Disp
     let token_env = format!("SIRIUS_DISPATCH_STATUS_{}", uuid::Uuid::new_v4().simple());
     let token = format!("status-secret-{}", uuid::Uuid::new_v4().simple());
     std::env::set_var(&token_env, &token);
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(url::Url::parse(&origin).unwrap().as_str().as_bytes())
-    );
+    let digest = digest(url::Url::parse(&origin).unwrap().as_str().as_bytes());
     let mut cfg = config();
     cfg.asset_dispatch = Some(DispatchConfig {
         state_directory: directory.path().join("outbox"),

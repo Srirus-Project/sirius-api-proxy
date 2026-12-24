@@ -113,11 +113,13 @@ async fn answer(
         return (status, "updater detail must-not-leak").into_response();
     }
     let request: Value = serde_json::from_slice(&body).unwrap();
+    let digest = Sha256::digest(key(&headers));
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let job = json!({
         "id": uuid::Uuid::new_v4().to_string(),
         "request": request,
         "status": "queued",
-        "idempotency_sha256": format!("{:x}", Sha256::digest(key(&headers))),
+        "idempotency_sha256": digest,
     });
     state.job = Some(job.clone());
     (StatusCode::ACCEPTED, Json(job)).into_response()

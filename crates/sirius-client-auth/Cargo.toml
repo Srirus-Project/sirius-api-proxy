@@ -21,7 +21,6 @@ sirius-postgres.workspace = true
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 

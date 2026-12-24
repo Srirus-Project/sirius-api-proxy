@@ -1,6 +1,5 @@
 //! Secrets: configuration names environment variables, never the values themselves.
-use crate::error::AppError;
-use sha2::{Digest, Sha256};
+use crate::{digest::sha256, error::AppError};
 
 /// The secret in the environment variable `name`. It must be usable as a header value; the error
 /// never names the variable or its content.
@@ -17,9 +16,9 @@ pub fn secret(name: &str) -> Result<String, AppError> {
 /// Whether a presented token is the configured one. Both sides are hashed first, so the time
 /// taken tells neither the content nor the length. An empty configured token matches nothing.
 pub fn token_matches(presented: &str, configured: &str) -> bool {
-    let difference = Sha256::digest(presented)
+    let difference = sha256(presented.as_bytes())
         .iter()
-        .zip(Sha256::digest(configured))
+        .zip(sha256(configured.as_bytes()))
         .fold(0u8, |difference, (a, b)| difference | (a ^ b));
     !configured.is_empty() && difference == 0
 }

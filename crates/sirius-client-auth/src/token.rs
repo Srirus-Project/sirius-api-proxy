@@ -1,7 +1,7 @@
 //! Compact HS256 tokens.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use sirius_core::digest::{sha256, Hasher};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Claims {
@@ -55,24 +55,22 @@ pub(crate) fn verify(token: &str, key: &[u8], now: u64) -> Option<Claims> {
         credential: payload.credential,
     })
 }
-/// RFC 2104 HMAC over SHA-256 using the already-present `sha2` crate.
+/// RFC 2104 HMAC over SHA-256 with the hash of `sirius-core`.
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > 64 {
-        block[..32].copy_from_slice(&Sha256::digest(key));
+        block[..32].copy_from_slice(&sha256(key));
     } else {
         block[..key.len()].copy_from_slice(key);
     }
     let pad = |byte: u8| block.map(|b| b ^ byte);
-    let inner = Sha256::new()
-        .chain_update(pad(0x36))
-        .chain_update(message)
-        .finalize();
-    Sha256::new()
-        .chain_update(pad(0x5c))
-        .chain_update(inner)
-        .finalize()
-        .into()
+    let hash = |byte: u8, message: &[u8]| {
+        let mut hash = Hasher::default();
+        hash.update(&pad(byte));
+        hash.update(message);
+        hash.finish()
+    };
+    hash(0x5c, &hash(0x36, message))
 }
 /// For signatures: their length is no secret.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

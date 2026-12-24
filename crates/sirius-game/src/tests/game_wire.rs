@@ -27,8 +27,8 @@ use hyper::{
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use prost_reflect::{DynamicMessage, SerializeOptions};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sirius_core::{
+    digest::digest,
     family::Family,
     region::Region,
     rpc::{contract_for_family, PLAYER_DATA, PLAYER_LOGIN, PROFILE, VERSION, WHOAMI},
@@ -408,9 +408,9 @@ fn describe(sent: &Sent, request_ids: &mut HashSet<String>) -> String {
     // Stable: the values of a repeated header keep their order.
     lines.sort_by_key(|(name, _)| *name);
     let lines = lines.into_iter().map(|(_, line)| line);
-    let digest = Sha256::digest(without_time(&sent.body));
+    let digest = digest(&without_time(&sent.body));
     format!(
-        "{method} {uri} {version:?}\n{}  body: {} bytes, SHA-256 {digest:x}\n",
+        "{method} {uri} {version:?}\n{}  body: {} bytes, SHA-256 {digest}\n",
         lines.collect::<String>(),
         sent.body.len()
     )

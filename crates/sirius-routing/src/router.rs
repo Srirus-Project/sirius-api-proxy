@@ -6,8 +6,7 @@ use crate::{
     node::Node,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use sirius_core::{error::AppError, rpc, single_flight::SingleFlight};
+use sirius_core::{digest::sha256, error::AppError, rpc, single_flight::SingleFlight};
 use sirius_internal::{
     executor::LocalExecutor,
     peer::{Identity, Operation, Request},
@@ -211,5 +210,5 @@ fn flight_key(
     let scope = json!({"schema":1,"identity":identity,
         "protocol_generation":local.protocol_generation()?,"operation":operation});
     let bytes = serde_json::to_vec(&scope).map_err(|_| AppError::Protocol)?;
-    Ok(Sha256::digest(bytes).into())
+    Ok(sha256(&bytes))
 }
