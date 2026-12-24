@@ -1,5 +1,4 @@
 //! Optional HTTPS for the local service listener; unrelated to outbound game TLS.
-use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use serde::Deserialize;
 use std::{
@@ -9,6 +8,8 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_rustls::{server::TlsStream, TlsAcceptor};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,19 +53,22 @@ impl TlsConfig {
         .map_err(|_| invalid_tls())?;
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Ok(LoadedTls {
-            config: RustlsConfig::from_config(Arc::new(config)),
+            acceptor: Arc::new(config).into(),
             handshake_timeout: Duration::from_millis(self.handshake_timeout_ms),
         })
     }
 }
 #[derive(Clone)]
 pub struct LoadedTls {
-    config: RustlsConfig,
+    acceptor: TlsAcceptor,
     handshake_timeout: Duration,
 }
 impl LoadedTls {
-    pub(super) fn acceptor(self) -> RustlsAcceptor {
-        RustlsAcceptor::new(self.config).handshake_timeout(self.handshake_timeout)
+    pub(super) async fn handshake<S>(&self, stream: S) -> io::Result<TlsStream<S>>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        tokio::time::timeout(self.handshake_timeout, self.acceptor.accept(stream)).await?
     }
 }
 fn invalid_tls() -> io::Error {

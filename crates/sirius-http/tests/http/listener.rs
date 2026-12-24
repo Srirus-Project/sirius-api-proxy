@@ -175,11 +175,12 @@ async fn https_listener_preserves_auth_http2_peer_address_and_graceful_shutdown(
     stop.send(()).unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(!task.is_finished(), "shutdown must drain an active request");
+    let refused = tokio::net::TcpStream::connect(address).await;
+    assert!(refused.is_err(), "nobody else gets in meanwhile");
     release.add_permits(1);
     assert_eq!(pending.await.unwrap(), "drained");
     tokio::time::timeout(Duration::from_secs(3), task)
         .await
-        .unwrap()
         .unwrap()
         .unwrap();
     assert!(tokio::net::TcpStream::connect(address).await.is_err());
@@ -226,5 +227,33 @@ async fn plain_listener_remains_available_without_tls_configuration() {
         "ok"
     );
     stop.send(()).unwrap();
-    task.await.unwrap().unwrap();
+    task.await.unwrap();
+}
+
+/// HTTP/2 without TLS works for a client that knows of it, for example a proxy beside the service.
+#[tokio::test]
+async fn plain_listener_speaks_http2_with_prior_knowledge() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let route = |peer: axum::extract::ConnectInfo<std::net::SocketAddr>| async move {
+        peer.ip().to_string()
+    };
+    let router = axum::Router::new().route("/peer", axum::routing::get(route));
+    let (stop, signal) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(serve(listener, router, None, async {
+        let _ = signal.await;
+    }));
+    for http2 in [true, false] {
+        let mut client = reqwest::Client::builder().no_proxy();
+        if http2 {
+            client = client.http2_prior_knowledge();
+        }
+        let client = client.timeout(Duration::from_secs(2)).build().unwrap();
+        let response = client.get(format!("http://{address}/peer")).send().await;
+        let response = response.unwrap();
+        assert_eq!(response.version() == reqwest::Version::HTTP_2, http2);
+        assert_eq!(response.text().await.unwrap(), "127.0.0.1");
+    }
+    stop.send(()).unwrap();
+    task.await.unwrap();
 }

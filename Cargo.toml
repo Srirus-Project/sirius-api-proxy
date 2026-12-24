@@ -99,7 +99,6 @@ sirius-api = { path = "crates/sirius-api" }
 sirius-testkit = { path = "crates/sirius-testkit" }
 
 axum = "0.8"
-axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
 base64 = "0.22"
 bytes = "1"
 chrono = "0.4"

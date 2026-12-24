@@ -26,17 +26,14 @@ impl Service {
         let (shutdown, stopping) = watch::channel(false);
         let workers = start(stopping);
         tracing::info!(listen = %self.listen, "{} listening", self.name);
-        let result = serve(listener, self.router, self.tls, async {
+        serve(listener, self.router, self.tls, async {
             stop.await;
             let _ = shutdown.send(true);
         })
         .await;
-        // The listener can also end by itself.
-        let _ = shutdown.send(true);
         for worker in workers {
             worker.await?;
         }
-        result?;
         Ok(())
     }
 }

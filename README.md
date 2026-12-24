@@ -222,7 +222,7 @@ measurement is the ignored `perf_stages` test; see
 Release archives include the runtime protocol bundle, examples, documentation and licenses. See [release preparation](docs/RELEASING.md).
 Repository visibility and workflow activation are separate from preparing a release.
 
-For optional HTTPS listening, see [listener TLS](docs/LISTENER_TLS.md).
+For optional HTTPS listening, and for what ends a connection, see [listener TLS](docs/LISTENER_TLS.md).
 
 Configure optional [access logs and trusted proxies](docs/ACCESS_LOG.md) at the service root.
 

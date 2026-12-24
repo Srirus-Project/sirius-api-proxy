@@ -15,19 +15,19 @@ workspace = true
 sirius-core.workspace = true
 sirius-telemetry.workspace = true
 axum.workspace = true
-axum-server.workspace = true
 chrono.workspace = true
-hyper-util = { workspace = true, features = ["server-auto", "http1", "http2", "service", "tokio"] } # declared ahead
+hyper-util = { workspace = true, features = ["server-auto", "http1", "http2", "service", "tokio"] }
 ipnet.workspace = true
 metrics.workspace = true # declared ahead
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-socket2.workspace = true # declared ahead
+socket2 = { workspace = true, features = ["all"] }
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
-tokio-rustls.workspace = true # declared ahead
+tokio-rustls.workspace = true
+tower.workspace = true
 tower-http.workspace = true
-tracing.workspace = true # declared ahead
+tracing.workspace = true
 tracing-appender.workspace = true
 uuid.workspace = true
 
@@ -36,10 +36,9 @@ sirius-testkit.workspace = true
 bytes.workspace = true
 futures.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["client", "http1", "http2"] } # declared ahead
-hyper-util = { workspace = true, features = ["client-legacy"] } # declared ahead
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
 reqwest = { workspace = true, features = ["http2"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
-tower.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+tracing-subscriber.workspace = true
 yaml_serde.workspace = true

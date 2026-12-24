@@ -1,30 +1,33 @@
 //! Serves the routes of a service until it is asked to stop.
-use super::LoadedTls;
+use super::{accept::next_client, connection::Connections, LoadedTls};
 use axum::Router;
-use std::{future::Future, io, net::SocketAddr};
+use std::{future::Future, pin::pin, sync::Arc};
+use tokio::{net::TcpListener, sync::watch};
 
+/// Answers clients until `shutdown` ends. Then the port is closed at once, and the function returns
+/// when every request that has begun is answered, however long that takes.
+///
 /// The caller validates/loads TLS before binding and before starting background work.
 pub async fn serve(
-    listener: tokio::net::TcpListener,
+    listener: TcpListener,
     router: Router,
     tls: Option<LoadedTls>,
     shutdown: impl Future<Output = ()> + Send,
-) -> io::Result<()> {
-    let handle = axum_server::Handle::new();
-    let server_handle = handle.clone();
-    let listener = listener.into_std()?;
-    let server = async move {
-        let service = crate::error::json_client_errors(router)
-            .into_make_service_with_connect_info::<SocketAddr>();
-        let server = axum_server::from_tcp(listener)?.handle(server_handle);
-        match tls {
-            Some(tls) => server.acceptor(tls.acceptor()).serve(service).await,
-            None => server.serve(service).await,
-        }
-    };
-    tokio::pin!(server);
-    tokio::select! {
-        result = &mut server => result,
-        _ = shutdown => { handle.graceful_shutdown(None); server.await }
+) {
+    let connections = Arc::new(Connections::new(router, tls));
+    // Every open connection has a receiver: it learns from it that the service stops, and the sender
+    // knows from it who is left.
+    let (stopping, stop) = watch::channel(false);
+    let mut shutdown = pin!(shutdown);
+    loop {
+        let (stream, peer) = tokio::select! {
+            client = next_client(&listener) => client,
+            () = &mut shutdown => break,
+        };
+        let (connections, stop) = (connections.clone(), stop.clone());
+        tokio::spawn(async move { connections.serve(stream, peer, stop).await });
     }
+    drop((listener, stop));
+    stopping.send_replace(true);
+    stopping.closed().await;
 }
