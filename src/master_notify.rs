@@ -1,8 +1,9 @@
 //! Bounded owner-to-consumer wakeup delivery. Acceptance is not synchronization success.
-use crate::master_sync::UpdateHint;
 use reqwest::{header, StatusCode};
 use serde::Deserialize;
 use sirius_core::scope::Scope;
+use sirius_internal::{hint::UpdateHint, paths};
+use sirius_net::{client::http_client, origin::Origin, response::read_body, token::ServiceToken};
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
@@ -18,7 +19,7 @@ pub enum Error {
 pub struct Target {
     http: reqwest::Client,
     url: reqwest::Url,
-    authorization: header::HeaderValue,
+    token: ServiceToken,
     scope: Scope,
     accepted: Option<String>,
 }
@@ -34,41 +35,17 @@ impl Target {
         if !scope.region.master_supported() || !(100..=30_000).contains(&timeout_ms) {
             return Err(Error::Config);
         }
-        // Use the same strict origin/token rules as the peer transport.
-        crate::peer_transport::Client::new(
-            origin,
-            token,
-            scope.region,
-            regional_paths,
-            allow_http,
-            crate::peer_transport::Policy {
-                connect_timeout_ms: timeout_ms.min(5_000),
-                request_timeout_ms: timeout_ms,
-                ..Default::default()
-            },
+        let origin = Origin::parse(origin, allow_http).map_err(|_| Error::Config)?;
+        let token = ServiceToken::new(token).map_err(|_| Error::Config)?;
+        let http = http_client(
+            Duration::from_millis(timeout_ms.min(5_000)),
+            Duration::from_millis(timeout_ms),
         )
         .map_err(|_| Error::Config)?;
-        let mut url = reqwest::Url::parse(origin).map_err(|_| Error::Config)?;
-        url.set_path(&if regional_paths {
-            format!("/internal/v1/{}/master-data/sync", scope.region.name())
-        } else {
-            "/internal/v1/master-data/sync".into()
-        });
-        let mut authorization =
-            header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::Config)?;
-        authorization.set_sensitive(true);
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_millis(timeout_ms.min(5_000)))
-            .timeout(Duration::from_millis(timeout_ms))
-            .build()
-            .map_err(|_| Error::Config)?;
         Ok(Self {
             http,
-            url,
-            authorization,
+            url: origin.at(&paths::master_sync(scope.region, regional_paths)),
+            token,
             scope,
             accepted: None,
         })
@@ -86,27 +63,20 @@ impl Target {
             scope: self.scope.clone(),
             content_sha256: content_sha256.into(),
         };
-        let mut response = self
-            .http
-            .post(self.url.clone())
-            .header(header::AUTHORIZATION, self.authorization.clone())
+        let response = self
+            .token
+            .authorize(self.http.post(self.url.clone()))
             .header(header::CONTENT_TYPE, "application/json")
             .body(serde_json::to_vec(&hint).map_err(|_| Error::Config)?)
             .send()
             .await
             .map_err(|_| Error::Delivery)?;
-        if response.status() != StatusCode::ACCEPTED
-            || response.content_length().is_some_and(|n| n > 1024)
-        {
+        if response.status() != StatusCode::ACCEPTED {
             return Err(Error::Delivery);
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Delivery)? {
-            if bytes.len().saturating_add(chunk.len()) > 1024 {
-                return Err(Error::Delivery);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = read_body(response, 1024)
+            .await
+            .map_err(|_| Error::Delivery)?;
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Reply {

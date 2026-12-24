@@ -9,6 +9,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sirius_core::{scope::Scope, secret::secret};
 pub use sirius_internal::hint::UpdateHint;
+use sirius_internal::paths;
+use sirius_net::{
+    client::http_client,
+    origin::Origin,
+    response::{is_json, read_body, BodyError},
+    token::ServiceToken,
+};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 #[derive(Clone, Deserialize)]
@@ -46,19 +53,8 @@ impl Config {
         {
             return Err(AppError::Config("invalid Master sync policy"));
         }
-        crate::peer_transport::Client::new(
-            &self.origin,
-            "validation",
-            crate::region::Region::Jp,
-            false,
-            self.allow_http,
-            crate::peer_transport::Policy {
-                connect_timeout_ms: self.request_timeout_ms.min(10_000),
-                request_timeout_ms: self.request_timeout_ms,
-                ..Default::default()
-            },
-        )
-        .map_err(|_| AppError::Config("invalid Master owner origin"))?;
+        Origin::parse(&self.origin, self.allow_http)
+            .map_err(|_| AppError::Config("invalid Master owner origin"))?;
         Ok(())
     }
 }
@@ -83,7 +79,7 @@ impl From<MasterError> for Error {
 pub struct Syncer {
     config: Config,
     http: reqwest::Client,
-    authorization: reqwest::header::HeaderValue,
+    token: ServiceToken,
     root: reqwest::Url,
     scope: Scope,
     output: PathBuf,
@@ -148,32 +144,20 @@ impl Syncer {
         {
             return Err(AppError::Config("invalid Master sync scope or output"));
         }
-        let token = secret(&policy.token_env)?;
-        if token.len() > 4096 || !token.bytes().all(|b| (33..=126).contains(&b)) {
-            return Err(AppError::Config("invalid Master owner token"));
-        }
-        let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+        let token = ServiceToken::new(&secret(&policy.token_env)?)
             .map_err(|_| AppError::Config("invalid Master owner token"))?;
-        authorization.set_sensitive(true);
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_millis(policy.request_timeout_ms.min(10_000)))
-            .timeout(Duration::from_millis(policy.request_timeout_ms))
-            .build()
-            .map_err(|_| AppError::Config("Master sync HTTP initialization failed"))?;
-        let mut root = reqwest::Url::parse(&policy.origin)
-            .map_err(|_| AppError::Config("invalid Master owner origin"))?;
-        root.set_path(&if policy.regional_paths {
-            format!("/api/v1/{}/master-data/", scope.region.name())
-        } else {
-            "/api/v1/master-data/".into()
-        });
+        let http = http_client(
+            Duration::from_millis(policy.request_timeout_ms.min(10_000)),
+            Duration::from_millis(policy.request_timeout_ms),
+        )
+        .map_err(|_| AppError::Config("Master sync HTTP initialization failed"))?;
+        let root = Origin::parse(&policy.origin, policy.allow_http)
+            .map_err(|_| AppError::Config("invalid Master owner origin"))?
+            .at(&paths::master_data(scope.region, policy.regional_paths));
         Ok(Arc::new(Self {
             config: policy,
             http,
-            authorization,
+            token,
             root,
             scope,
             output,
@@ -184,36 +168,27 @@ impl Syncer {
     }
     async fn download(&self, path: &str, limit: u64) -> Result<Vec<u8>, Error> {
         let url = self.root.join(path).map_err(|_| Error::Integrity)?;
-        let mut response = self
-            .http
-            .get(url)
-            .header(reqwest::header::AUTHORIZATION, self.authorization.clone())
+        let response = self
+            .token
+            .authorize(self.http.get(url))
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
             .map_err(|_| Error::Download)?;
+        // The status document tells these apart: too large an announced length is a failed request,
+        // too large a body contradicts the manifest.
         if response.status() != reqwest::StatusCode::OK
             || response.content_length().is_some_and(|n| n > limit)
-            || !response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|h| h.to_str().ok())
-                .is_some_and(|h| {
-                    h.split(';')
-                        .next()
-                        .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
-                })
+            || !is_json(&response)
         {
             return Err(Error::Download);
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Download)? {
-            if chunk.len() as u64 > limit.saturating_sub(bytes.len() as u64) {
-                return Err(Error::Integrity);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        read_body(response, limit)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge => Error::Integrity,
+                BodyError::Incomplete(_) => Error::Download,
+            })
     }
     async fn manifest(&self) -> Result<PublishedManifest, Error> {
         let bytes = self.download("manifest", 4 * 1024 * 1024).await?;

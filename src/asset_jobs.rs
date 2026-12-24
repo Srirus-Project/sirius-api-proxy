@@ -1,9 +1,15 @@
 //! Bounded transport for the Sirius asset updater job contract.
 //! Dispatch scheduling and durable owner reconciliation are separate from HTTP acceptance.
 use crate::region::Region;
-use reqwest::{header, StatusCode, Url};
+use reqwest::{header, StatusCode};
 use serde::{Deserialize, Serialize};
 use sirius_core::digest::digest;
+use sirius_net::{
+    client::http_client,
+    origin::Origin,
+    response::{read_body, BodyError},
+    token::ServiceToken,
+};
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
@@ -73,45 +79,32 @@ pub struct Export {
     pub bytes: u64,
 }
 
+const JOBS: &str = "/api/v1/jobs";
+
 pub struct Client {
     http: reqwest::Client,
-    root: Url,
-    authorization: header::HeaderValue,
+    origin: Origin,
+    token: ServiceToken,
     user_agent: Option<header::HeaderValue>,
 }
 impl Client {
     /// Credentials are scoped to this exact configured origin, with no redirects or ambient proxies.
     /// Plain HTTP requires explicit opt-in for private-network deployments.
     pub fn new(root: &str, token: &str, allow_http: bool, timeout_ms: u64) -> Result<Self, Error> {
-        let root = Url::parse(root).map_err(|_| Error::Config)?;
-        if root.host_str().is_none()
-            || !root.username().is_empty()
-            || root.password().is_some()
-            || root.query().is_some()
-            || root.fragment().is_some()
-            || root.path() != "/"
-            || !(root.scheme() == "https" || (allow_http && root.scheme() == "http"))
-            || !(100..=300_000).contains(&timeout_ms)
-            || token.is_empty()
-            || token.len() > 4096
-            || !token.bytes().all(|b| (33..=126).contains(&b))
-        {
+        if !(100..=300_000).contains(&timeout_ms) {
             return Err(Error::Config);
         }
-        let mut authorization =
-            header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::Config)?;
-        authorization.set_sensitive(true);
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_millis(timeout_ms.min(10_000)))
-            .timeout(Duration::from_millis(timeout_ms))
-            .build()
-            .map_err(|_| Error::Config)?;
+        let origin = Origin::parse_lenient(root, allow_http).map_err(|_| Error::Config)?;
+        let token = ServiceToken::new(token).map_err(|_| Error::Config)?;
+        let http = http_client(
+            Duration::from_millis(timeout_ms.min(10_000)),
+            Duration::from_millis(timeout_ms),
+        )
+        .map_err(|_| Error::Config)?;
         Ok(Self {
             http,
-            root,
-            authorization,
+            origin,
+            token,
             user_agent: None,
         })
     }
@@ -139,10 +132,9 @@ impl Client {
         {
             return Err(Error::Config);
         }
-        let url = self.root.join("api/v1/jobs").map_err(|_| Error::Config)?;
         let builder = self
             .http
-            .post(url)
+            .post(self.origin.at(JOBS))
             .header(header::CONTENT_TYPE, "application/json")
             .header("Idempotency-Key", key)
             .body(serde_json::to_vec(request).map_err(|_| Error::Config)?);
@@ -158,10 +150,7 @@ impl Client {
         if parsed.to_string() != id {
             return Err(Error::Config);
         }
-        let url = self
-            .root
-            .join(&format!("api/v1/jobs/{id}"))
-            .map_err(|_| Error::Config)?;
+        let url = self.origin.at(&format!("{JOBS}/{id}"));
         let job = self
             .send(self.http.get(url), StatusCode::OK, request)
             .await?;
@@ -181,25 +170,21 @@ impl Client {
         } else {
             builder
         };
-        let mut response = builder
-            .header(header::AUTHORIZATION, self.authorization.clone())
+        let response = self
+            .token
+            .authorize(builder)
             .send()
             .await
             .map_err(|_| Error::Transport)?;
         if response.status() != expected {
             return Err(Error::Status(response.status().as_u16()));
         }
-        const LIMIT: usize = 64 * 1024;
-        if response.content_length().is_some_and(|v| v > LIMIT as u64) {
-            return Err(Error::Protocol);
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
-            if chunk.len() > LIMIT - bytes.len() {
-                return Err(Error::Protocol);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = read_body(response, 64 * 1024)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge => Error::Protocol,
+                BodyError::Incomplete(_) => Error::Transport,
+            })?;
         let job: Job = serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
         if job.request != *request
             || uuid::Uuid::parse_str(&job.id).is_err()
