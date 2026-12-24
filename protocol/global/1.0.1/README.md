@@ -1,11 +1,11 @@
 # Global Android 1.0.1 proxy protocol subset
 
-Shared by TW/HK/MO (`hk`), EN Region (`en`) and Korea (`kr`). Every message is copied unchanged
-from the descriptors embedded in the Global 1.0.1 client (field names, numbers, types, labels and
-presence). Like `protocol/sirius/1.0.3`, only the RPCs in `src/routes.rs` for the Global family
-and their transitive message/enum dependencies are kept, and only the `skip_authentication`
-method option is retained. File-level C# options are omitted. There are 47 files: 46 game schema
-files and the standard `google/protobuf/descriptor.proto` dependency.
+Shared by TW/HK/MO (`hk`), EN Region (`en`) and Korea (`kr`). Every message is copied unchanged from
+the descriptors embedded in the Global 1.0.1 client (field names, numbers, types, labels and
+presence). Like `protocol/sirius/1.0.3`, only the RPCs in `crates/sirius-core/src/rpc.rs` for the
+Global family and their transitive message/enum dependencies are kept, and only the
+`skip_authentication` method option is retained. File-level C# options are omitted. There are 47
+files: 46 game schema files and the standard `google/protobuf/descriptor.proto` dependency.
 
 RPCs:
 

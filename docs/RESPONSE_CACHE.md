@@ -154,7 +154,7 @@ Redis. Cache hits do not wait for the account session lock; actual upstream refr
 session serialization, global request admission, request deadlines, retry and account-health rules.
 
 The refresh pins the originating account by name and rechecks its complete cache scope after
-admission and session-lock acquisition. Changed credentials, protocol/Master generations or
+admission and session-lock acquisition. Changed credentials, protocol or Master generations or
 maintenance invalidate the scheduled work instead of refreshing another scope. Ranking-relative
 fields are stripped on stale reads as well as writes. No private/profile/deck caching is enabled.
 Successful refresh replaces the entry with a new TTL/window; failures leave its original hard

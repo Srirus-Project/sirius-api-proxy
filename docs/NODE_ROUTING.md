@@ -109,5 +109,6 @@ public boundary. Schema reload changes the identity used for subsequent peer req
 identity queued at the executor is rejected before dispatch.
 
 Service routing is covered by local integration tests; multi-node failover has not been exercised
-in a production deployment. Library callers using `GameClient::call` deliberately
-retain local execution; public route handlers go through `node_routing::QueryService`.
+in a production deployment. Only the public route handlers go through the router, `QueryService` in
+`crates/sirius-routing/src/service.rs`. Everything that calls `GameClient` directly, such as the
+routes for accounts and the workers of a region, deliberately stays on this node.

@@ -14,7 +14,7 @@ No downloaded game content is included.
 # Proxy protocol baseline
 
 `proxy-descriptors.pb` is an independently retained descriptor subset for the ten
-RPCs listed in `src/routes.rs`, their transitive message/enum dependencies, and the
+JP RPCs in `crates/sirius-core/src/rpc.rs`, their transitive message/enum dependencies, and the
 `skip_authentication` annotation. It contains no additional game methods or types.
 It is compared with the checked-in proto sources and native codecs in tests and
 is never loaded by the server. Do not replace it with a full game descriptor set.

@@ -2,10 +2,11 @@
 
 ## Native and dynamic codecs
 
-The build script and runtime share the source snapshot compiler in `src/proto_source.rs`.
-protox compiles the bundle, prost-build generates concrete Rust messages and pbjson-build
-generates Protobuf JSON codecs. Allowlisted dispatch is compiled into the executable;
-generated files stay in Cargo OUT_DIR. No external protoc is required.
+The build script of `sirius-protocol` and the running program share the source snapshot compiler
+in `crates/sirius-protocol/src/source.rs`. protox compiles the bundle, prost-build generates
+concrete Rust messages and pbjson-build generates Protobuf JSON codecs. Allowlisted dispatch is
+compiled into the executable; generated files stay in Cargo OUT_DIR. No external protoc is
+required.
 
 At startup and reload, an exact semantic fingerprint match selects `native`; otherwise
 compatible definitions select `dynamic` through prost-reflect. The fingerprint includes the
@@ -21,12 +22,11 @@ promise that every input avoids reflection.
 
 ### Measuring codec cost
 
-The ignored `perf_stages` test (`src/tests.rs`) decodes the same payload for every exposed
-JP and Global route with the native bundle and with a dynamic twin of the same pool, after
-checking that both produce equal JSON. Top-level lists are widened to 100 entries, so rankings
-and announcements carry realistic list lengths. It also times encoding, Master import stages,
-Master and registry reads and memory response-cache serialization. It prints min, median and p90
-per stage and never asserts timings:
+The ignored `perf_stages` test decodes the same payload for every exposed JP and Global route with
+the native bundle and with a dynamic twin of the same pool, after checking that both produce equal
+JSON. Top-level lists are widened to 100 entries, so rankings and announcements carry realistic list
+lengths. It also times encoding, Master import stages, Master and registry reads and memory
+response-cache serialization. It prints min, median and p90 per stage and never asserts timings:
 
 ```sh
 cargo test --release --locked perf_stages -- --ignored --nocapture --test-threads=1

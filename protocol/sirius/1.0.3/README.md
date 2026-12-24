@@ -1,7 +1,7 @@
 # JP iOS 1.0.3 proxy protocol subset
 
-This bundle contains the ten RPCs in `src/routes.rs`, six services and their transitive
-request/response message and enum dependencies. There are 46 proto files: 45 game schema
+This bundle contains the ten JP RPCs in `crates/sirius-core/src/rpc.rs`, six services and their
+transitive request/response message and enum dependencies. There are 46 proto files: 45 game schema
 files and the standard `google/protobuf/descriptor.proto` dependency for method annotations.
 Only the `skip_authentication` custom option is retained.
 

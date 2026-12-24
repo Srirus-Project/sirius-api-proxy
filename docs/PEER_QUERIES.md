@@ -117,14 +117,14 @@ acceptance in production and release gates remain pending.
 
 ## Outbound transport foundation
 
-`peer_transport::Client` executes one request against one configured origin. It builds only the
-single-region or selected-region peer path, never a caller-supplied path. HTTPS and certificate
-validation are mandatory unless the constructor explicitly permits HTTP for a private network.
-The token is attached only to that origin; redirects, ambient proxies and HTTP-library retries
-are disabled. A successful HTTP status alone is insufficient: JSON content type, response UUID,
-all identity fields, tagged outcome and body size are checked. Unknown response fields, malformed
-outcomes and impossible failure gRPC statuses are rejected. Protobuf JSON int64 strings remain
-strings.
+The peer client (`crates/sirius-internal/src/peer/client.rs`) executes one request against one
+configured origin. It builds only the single-region or selected-region peer path, never a
+caller-supplied path. HTTPS and certificate validation are mandatory unless the constructor
+explicitly permits HTTP for a private network. The token is attached only to that origin; redirects,
+ambient proxies and HTTP-library retries are disabled. A successful HTTP status alone is
+insufficient: JSON content type, response UUID, all identity fields, tagged outcome and body size
+are checked. Unknown response fields, malformed outcomes and impossible failure gRPC statuses are
+rejected. Protobuf JSON int64 strings remain strings.
 
 The transport policy defaults to a 5-second connect timeout, 20-second request timeout and
 16 MiB response bound. Timeouts are bounded to 100..300000 ms, connection timeout cannot exceed

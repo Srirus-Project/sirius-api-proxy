@@ -7,11 +7,11 @@ updater's snapshot refresh from recursively scheduling another export.
 
 ## Implemented transport
 
-`asset_jobs::Client` submits configured region/profile/operation requests with an idempotency
-key to `/api/v1/jobs` and polls `/api/v1/jobs/{id}`. It validates the updater's typed result:
-request identity, job UUID, submission key digest, terminal outcome state, region, catalog
-SHA-256 and publication identifier. Legacy completed jobs without an outcome can be read,
-but do not prove successful catalog reconciliation. Extra response fields permit additive
+The job client (`crates/sirius-dispatch/src/jobs.rs`) submits configured region/profile/operation
+requests with an idempotency key to `/api/v1/jobs` and polls `/api/v1/jobs/{id}`. It validates the
+updater's typed result: request identity, job UUID, submission key digest, terminal outcome state,
+region, catalog SHA-256 and publication identifier. Legacy completed jobs without an outcome can be
+read, but do not prove successful catalog reconciliation. Extra response fields permit additive
 updater contract evolution. Unknown statuses fail explicitly.
 
 The caller supplies one configured origin and its dedicated updater token. HTTPS uses normal
