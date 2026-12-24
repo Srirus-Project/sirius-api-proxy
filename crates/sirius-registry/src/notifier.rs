@@ -4,15 +4,18 @@ use crate::{
     owner::Owner,
     source::{Selection, Source},
 };
-use serde_json::{json, Value};
+use chrono::Utc;
+use serde_json::json;
 use sirius_core::error::AppError;
 use sirius_master::published::PublishedManifest;
-use sirius_master_pipeline::notify::{Config, Targets};
+use sirius_master_pipeline::{
+    metrics::Meter,
+    notify::{Config, Targets},
+    reconciler::{reconcile, PublicationStage},
+    status::{Cause, Outcome, Progress, StatusDocument, Step},
+};
 use std::{sync::Arc, time::Duration};
-use tokio::sync::{watch, RwLock};
-
-/// The document that an internal route shows about the notifier.
-pub(crate) type Status = Arc<RwLock<Value>>;
+use tokio::sync::watch;
 
 /// Announces the content this process currently serves: CURRENT for files, the
 /// committed database state for PostgreSQL. A staged snapshot whose database
@@ -24,7 +27,8 @@ pub struct Notifier {
     source: Arc<Source>,
     /// Wakes the notifier when it has published.
     owner: Option<Arc<Owner>>,
-    status: Status,
+    progress: Progress,
+    status: Arc<StatusDocument>,
 }
 impl Notifier {
     /// `tokens` has one for every target of `policy`.
@@ -37,14 +41,15 @@ impl Notifier {
         Ok(Self {
             targets: Targets::new(policy, tokens, source.scope().clone()).map_err(|_| invalid())?,
             interval: Duration::from_secs(policy.interval_seconds),
+            progress: Progress::of(Meter::new(source.scope().region, "registry_notify")),
             source,
             owner,
-            status: Arc::new(RwLock::new(
+            status: Arc::new(StatusDocument::new(
                 json!({"status":"pending","content_sha256":null,"targets":[]}),
             )),
         })
     }
-    pub(crate) fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> Arc<StatusDocument> {
         self.status.clone()
     }
     async fn served_hash(&self) -> Result<String, AppError> {
@@ -55,43 +60,58 @@ impl Notifier {
     }
     /// Deliver the served hash to every target that has not accepted it.
     pub async fn reconcile(&mut self) -> Result<usize, &'static str> {
-        let hash = match self.served_hash().await {
-            Ok(hash) => hash,
+        self.progress.begin();
+        let (mut document, result) = match self.served_hash().await {
+            Ok(hash) => {
+                let result = self.targets.deliver(&hash).await;
+                let status = if result.is_ok() { "ready" } else { "retrying" };
+                (
+                    json!({"status":status,"content_sha256":hash,"checked_at":Utc::now()}),
+                    result.map_err(|_| (Step::Publish, "delivery_incomplete")),
+                )
+            }
             Err(_) => {
-                *self.status.write().await = json!({"status":"unavailable","error_code":"served_state_unavailable","content_sha256":null,"targets":self.targets.status()});
-                return Err("served_state_unavailable");
+                let code = "served_state_unavailable";
+                (
+                    json!({"status":"unavailable","error_code":code,"content_sha256":null}),
+                    Err((Step::Manifest, code)),
+                )
             }
         };
-        let result = self.targets.deliver(&hash).await;
-        let status = if result.is_ok() { "ready" } else { "retrying" };
-        *self.status.write().await = json!({"status":status,"content_sha256":hash,"checked_at":chrono::Utc::now(),"targets":self.targets.status()});
-        result.map_err(|_| "delivery_incomplete")
+        let outcome = match result {
+            Ok(accepted) => Outcome::success(accepted > 0),
+            Err((step, code)) => Outcome::Failure(Cause { step, code }),
+        };
+        self.progress.settle(Utc::now(), outcome);
+        document["targets"] = json!(self.targets.status());
+        self.status.set(self.progress.describe(document));
+        result.map_err(|(_, code)| code)
     }
-    pub async fn run(mut self, mut shutdown: watch::Receiver<bool>) {
-        loop {
-            if *shutdown.borrow() {
-                break;
-            }
-            tokio::select! {biased;
-                _ = shutdown.changed() => break,
-                result = self.reconcile() => {
-                    if let Err(code) = result {
-                        tracing::warn!(error_code = code, "Registry notification incomplete; retrying on next interval");
-                    }
-                }
-            }
-            tokio::select! {biased;
-                _ = shutdown.changed() => break,
-                _ = async {
-                    match &self.owner {
-                        Some(owner) => owner.publication_notified().await,
-                        None => std::future::pending().await,
-                    }
-                } => {},
-                _ = tokio::time::sleep(self.interval) => {},
-            }
+    pub async fn run(self, shutdown: watch::Receiver<bool>) {
+        reconcile(self, shutdown).await;
+    }
+}
+impl PublicationStage for Notifier {
+    async fn pass(&mut self) {
+        if let Err(code) = self.reconcile().await {
+            tracing::warn!(
+                error_code = code,
+                "Registry notification incomplete; retrying on next interval"
+            );
         }
-        let mut status = self.status.write().await;
-        status["status"] = json!("stopped");
+    }
+    fn pause(&self) -> Duration {
+        self.interval
+    }
+    async fn woken(&mut self) {
+        match &self.owner {
+            Some(owner) => owner.publication_notified().await,
+            None => std::future::pending().await,
+        }
+    }
+    fn stopped(&mut self) {
+        let mut document = self.status.get();
+        document["status"] = json!("stopped");
+        self.status.set(document);
     }
 }

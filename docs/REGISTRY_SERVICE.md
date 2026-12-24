@@ -29,7 +29,8 @@ All Master reads require exactly one `Authorization: Bearer ...` header. Missing
 and duplicate headers return 401. `/health` is public and reports process liveness, version and
 `uptime_secs` (whole seconds since process start) only; it does not assert that Master data or the database is ready. Game and internal proxy
 routes are absent. The optional root section `metrics` adds [`GET /metrics`](METRICS.md) with a token of
-its own, which must differ from every other credential here.
+its own, which must differ from every other credential here. The owner and the notifier are in it with
+their passes, failures, last success and the installed version.
 
 | Route under `/api/v1/master-data` | Meaning |
 | --- | --- |
@@ -131,6 +132,7 @@ owner:
 File backends synchronize into their configured serving directory and reject `staging_directory`
 to avoid ambiguous ownership. PostgreSQL backends require that directory: first the worker
 installs a fully verified local snapshot, then it transactionally publishes to the database.
+The second step does not need the first one: see [when something fails](#when-something-fails).
 With this worker enabled, the database role needs the writer's schema/publication permissions;
 a SELECT-only role is suitable only for a registry without an owner worker.
 
@@ -148,7 +150,7 @@ account, game server access or runtime proto bundle is needed. Restart to rotate
 
 | Internal route under `/internal/v1` (or `/internal/v1/{region}`) | Behavior |
 | --- | --- |
-| `GET /master-data/updater` | Pending/running/ready/failed/stopped and process-local last success |
+| `GET /master-data/updater` | Pending/running/ready/failed/stopped, process-local last success and the [failures](#when-something-fails) |
 | `POST /master-data/refresh` | Queue a coalesced source reconciliation; return 202 |
 | `POST /master-data/publish` | Queue local verification/database publication without contacting the source; return 202 |
 | `POST /master-data/sync` | Validate a bounded scoped `{scope, content_sha256}` hint, queue reconciliation; return 202 |
@@ -160,16 +162,43 @@ authoritative. Acceptance means a wakeup was queued, not that publication finish
 active transfer coalesce into a subsequent reconciliation. Wakes are process-local; startup reconciliation
 and polling recover after restarts or lost notifications.
 
-Each worker serializes its transfers. Failed source download/integrity checks preserve local CURRENT
-and published database state. Failed database publication may leave a newer verified local snapshot,
-while the served database and last-success status remain at their previous version. Retry reuses local
-verified tables and reconciles the database by content identity. There is no file fallback for database
-reads. Errors expose fixed codes without credentials, URLs or paths. Shutdown cancels in-flight owner
-requests/database work; the normal snapshot and transaction cancellation protections remain in force.
+Each worker serializes its transfers. Failed source download/integrity checks preserve local CURRENT.
+Failed database publication may leave a newer verified local snapshot, while the served database and
+last-success status remain at their previous version. Retry reuses local verified tables and reconciles
+the database by content identity. There is no file fallback for database reads. Errors expose fixed codes
+without credentials, URLs or paths. Shutdown cancels in-flight owner requests/database work; the normal
+snapshot and transaction cancellation protections remain in force.
 
 Tests exercise a real HTTP owner, startup, authorization, scoped hints, source failure/recovery,
 stalled-request shutdown, actual PostgreSQL insertion failure/retry, observed advisory-lock blocking
-at shutdown, restart deduplication, and a separately executed real 60-second periodic retry without hints.
+at shutdown, restart deduplication, a database that is repaired after the source has gone, and a
+separately executed real 60-second periodic retry without hints.
+
+### When something fails
+
+Every pass has two halves: the synchronization with the source, and the verification and publication of
+the installed snapshot. The second one follows also when the first one has failed. A snapshot that
+PostgreSQL has refused, or that somebody has installed by hand, therefore goes out while the source is
+unreachable, and consumers are notified as usual. Such a pass is still `failed` with `owner_sync_failed`.
+
+| `error_code` | What failed |
+| --- | --- |
+| `owner_sync_failed` | The synchronization, whatever became of the publication |
+| `local_verification_failed` | The verification of the snapshot that is served from files, also when there is none |
+| `database_publish_failed` | The verification of the staged snapshot or its publication to PostgreSQL |
+
+After a failed publication the next pass, with both halves, comes after 60 seconds. The wait doubles with
+every further failure in a row, up to 30 minutes, and is never longer than the interval. A failed
+synchronization alone is repeated in the interval as before. A refresh, a hint and a local publication
+start a pass at once, whatever the wait.
+
+`GET /master-data/updater` has the keys `last_checked_at`, `last_success_at`, `consecutive_failures` and
+`last_error` with the meaning, the steps and the codes of
+[every Master worker](MASTER_NETWORK.md#status-of-the-master-workers). `publication` has the same four for the
+second half alone, and `content_sha256`, the content that it published or verified last. So `last_success`
+and `last_success_at` can be old because the source is down while `publication` is up to date. The step
+of a failed publication is `publish`, and its code is `snapshot` (the snapshot is missing, broken or for
+another scope), `database_operation`, `timeout`, `integrity`, `configuration` or `secret_unavailable`.
 
 
 ### Local publication without a source
@@ -218,8 +247,8 @@ notify:
 
 The announced hash is always the state this process serves: CURRENT for files and the committed
 current document for PostgreSQL. A snapshot staged locally whose database publication failed is
-therefore never announced. The notifier runs at startup, after each successful owner reconciliation
-or local publication, and at the retry interval. Every target is attempted independently; a target
+therefore never announced. The notifier runs at startup, after each successful publication of the owner,
+also in a pass whose synchronization failed, and at the retry interval. Every target is attempted independently; a target
 that accepted a hash is not sent it again, while failed targets retry. Without an `owner` the
 notifier still announces externally written state on its interval. Notification never modifies
 publication state.
@@ -233,8 +262,10 @@ or hidden retries, and bounded replies; `allow_http` is an explicit testing opt-
 Notification tokens must differ from the registry read token, internal token, source token and
 database password. With an owner, `GET /internal/v1[/{region}]/master-data/notifications` (internal token)
 reports `pending`, `ready`, `retrying`, `unavailable` or `stopped`, the served content hash and each
-target's name and accepted hash, without origins, credentials or paths. Shutdown cancels an
-in-flight delivery.
+target's name and accepted hash, without origins, credentials or paths. It has the same
+`last_checked_at`, `last_success_at`, `consecutive_failures` and `last_error` as the owner. The step is
+`manifest` with the code `served_state_unavailable`, or `publish` with `delivery_incomplete`. Shutdown
+cancels an in-flight delivery.
 
 Tests cover a real consumer woken by a local publication with 86400 s consumer polling and 3600 s
 notifier retry, partial failure retry without resending, missing served state, stalled delivery

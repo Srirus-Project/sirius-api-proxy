@@ -229,7 +229,7 @@ async fn registry_notifications_never_announce_unpublished_database_content() {
     worker.refresh();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let status = worker.status().await;
+            let status = worker.status();
             if status["status"] == "ready"
                 && status["last_success"]["receipt"]["database"]["content_sha256"]
                     == staged.as_str()

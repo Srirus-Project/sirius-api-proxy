@@ -92,8 +92,10 @@ before `CURRENT` points to it, and readers pin the one that they started with.
 `sirius-master-pipeline` installs snapshots with `update` (from the CDN of the game) or `sync` (from
 another Sirius service) and passes them on with `git_stage`, `database_stage` and `notify`. Each is a
 `PublicationStage` with a task of its own in the one loop of `reconciler`: a pass at the start, after a
-wake-up and in its interval. The workers meet only in the hub, which wakes them and holds their status
-documents. A failed stage never changes the installed snapshot and does not stop the others.
+wake-up and after the pause that it chooses, normally its interval. The workers meet only in the hub,
+which wakes them and holds their status documents. A failed stage never changes the installed snapshot
+and does not stop the others. The owner and the notifier of the registry are such stages, too, and
+report with the same `status` and `metrics`.
 
 The API and the registry serve the same documents with some differences that consumers rely on. What is
 equal is in `sirius-master-http`; `tests/fixtures/contracts` records the rest.

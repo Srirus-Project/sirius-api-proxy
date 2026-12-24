@@ -99,7 +99,7 @@ pub(super) fn served_hash(directory: &Path) -> String {
 pub(super) async fn registry_owner_wait(owner: &Owner, status: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let value = owner.status().await;
+            let value = owner.status();
             if value["status"] == status {
                 return value;
             }

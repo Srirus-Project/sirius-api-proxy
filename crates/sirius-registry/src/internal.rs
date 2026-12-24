@@ -1,6 +1,6 @@
 //! The routes for operators and for the service that the owner reads from, behind the token of the
 //! owner. A registry without an owner has none of them.
-use crate::{notifier::Status, owner::Owner};
+use crate::owner::Owner;
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
@@ -12,10 +12,15 @@ use serde_json::{json, Value};
 use sirius_core::error::AppError;
 use sirius_http::{bearer, error::ApiError};
 use sirius_internal::hint::UpdateHint;
+use sirius_master_pipeline::status::StatusDocument;
 use std::sync::Arc;
 
 /// `notices` is the status of the notifier, if there is one.
-pub(crate) fn router(owner: Arc<Owner>, notices: Option<Status>, token: String) -> Router {
+pub(crate) fn router(
+    owner: Arc<Owner>,
+    notices: Option<Arc<StatusDocument>>,
+    token: String,
+) -> Router {
     let notices = Router::new()
         .route("/master-data/notifications", get(notification_status))
         .with_state(notices);
@@ -42,7 +47,7 @@ fn accepted() -> Accepted {
 }
 
 async fn owner_status(State(owner): State<Arc<Owner>>) -> Json<Value> {
-    Json(owner.status().await)
+    Json(owner.status())
 }
 async fn owner_refresh(State(owner): State<Arc<Owner>>) -> Result<Accepted, ApiError> {
     if !owner.has_source() {
@@ -63,9 +68,8 @@ async fn owner_publish(State(owner): State<Arc<Owner>>) -> Accepted {
     accepted()
 }
 async fn notification_status(
-    State(notices): State<Option<Status>>,
+    State(notices): State<Option<Arc<StatusDocument>>>,
 ) -> Result<Json<Value>, ApiError> {
     let status = notices.ok_or(AppError::NotFound)?;
-    let document = status.read().await.clone();
-    Ok(Json(document))
+    Ok(Json(status.get()))
 }

@@ -172,7 +172,7 @@ async fn standalone_registry_owner_start_hint_recovery_auth_and_shutdown() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(worker.status().await["status"], "stopped");
+    assert_eq!(worker.status()["status"], "stopped");
     server.abort();
     let mut bad = cfg.clone();
     bad.owner.as_mut().unwrap().staging_directory = Some(output);
@@ -310,7 +310,7 @@ async fn standalone_registry_owner_periodic_retry_without_hint() {
     deny.store(false, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(70), async {
         loop {
-            if owner.status().await["status"] == "ready" {
+            if owner.status()["status"] == "ready" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -382,7 +382,7 @@ async fn registry_local_publication_requires_admin_and_verifies_without_installi
     );
     let good = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let value = worker.status().await;
+            let value = worker.status();
             if value["status"] == "ready"
                 && value["last_success"]["receipt"]["local"]["content_sha256"] != old_hash
             {
@@ -476,7 +476,7 @@ async fn registry_local_publication_database_without_source_deduplicates() {
     worker.publish_local();
     let ready = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let status = worker.status().await;
+            let status = worker.status();
             if status["status"] == "ready" && status["last_success"] != first["last_success"] {
                 break status;
             }
@@ -492,7 +492,7 @@ async fn registry_local_publication_database_without_source_deduplicates() {
     worker.publish_local();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if worker.status().await["last_success"]["receipt"]["database"]["changed"] == false {
+            if worker.status()["last_success"]["receipt"]["database"]["changed"] == false {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

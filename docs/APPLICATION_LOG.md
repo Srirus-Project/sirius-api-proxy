@@ -70,7 +70,7 @@ the fields `event` and `error_code`, or match every target that begins with `sir
 | `wire_type` | How an unknown field was encoded, for example `length_delimited` |
 | `profile` | The profile of an asset dispatch |
 | `target` | The start of the digest of a dispatch destination, or the name of a notification target |
-| `stage` | The step of an asset dispatch, or of a Master update or synchronization |
+| `stage` | The step of an asset dispatch, of a Master update or synchronization, or of the owner of a registry |
 | `listen` | The address that the service listens on |
 | `total` | A number of things, such as the configured nodes |
 | `operation` | Permitted, not written at present |

@@ -6,6 +6,7 @@ mod consumer;
 mod documents;
 mod notifications;
 mod owner;
+mod publication;
 mod routes;
 mod service;
 mod support;

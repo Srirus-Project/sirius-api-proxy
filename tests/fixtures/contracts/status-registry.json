@@ -1,5 +1,8 @@
 {
   "local_owner": {
+    "consecutive_failures": 0,
+    "last_checked_at": "<time>",
+    "last_error": null,
     "last_success": {
       "completed_at": "<time>",
       "receipt": {
@@ -13,6 +16,14 @@
         "sync": null
       }
     },
+    "last_success_at": "<time>",
+    "publication": {
+      "consecutive_failures": 0,
+      "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+      "last_checked_at": "<time>",
+      "last_error": null,
+      "last_success_at": "<time>"
+    },
     "status": "ready"
   },
   "notifications": {
@@ -23,7 +34,15 @@
     },
     "ready": {
       "checked_at": "<time>",
+      "consecutive_failures": 0,
       "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "served_state_unavailable",
+        "step": "manifest"
+      },
+      "last_success_at": "<time>",
       "status": "ready",
       "targets": [
         {
@@ -34,7 +53,15 @@
     },
     "retrying": {
       "checked_at": "<time>",
+      "consecutive_failures": 1,
       "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "delivery_incomplete",
+        "step": "publish"
+      },
+      "last_success_at": null,
       "status": "retrying",
       "targets": [
         {
@@ -49,7 +76,15 @@
     },
     "stopped": {
       "checked_at": "<time>",
+      "consecutive_failures": 0,
       "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "served_state_unavailable",
+        "step": "manifest"
+      },
+      "last_success_at": "<time>",
       "status": "stopped",
       "targets": [
         {
@@ -59,8 +94,16 @@
       ]
     },
     "unavailable": {
+      "consecutive_failures": 1,
       "content_sha256": null,
       "error_code": "served_state_unavailable",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "served_state_unavailable",
+        "step": "manifest"
+      },
+      "last_success_at": null,
       "status": "unavailable",
       "targets": [
         {
@@ -72,7 +115,14 @@
   },
   "owner": {
     "failed": {
+      "consecutive_failures": 1,
       "error_code": "owner_sync_failed",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "request_failed",
+        "step": "manifest"
+      },
       "last_success": {
         "completed_at": "<time>",
         "receipt": {
@@ -99,6 +149,14 @@
             "reused_files": 0
           }
         }
+      },
+      "last_success_at": "<time>",
+      "publication": {
+        "consecutive_failures": 0,
+        "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+        "last_checked_at": "<time>",
+        "last_error": null,
+        "last_success_at": "<time>"
       },
       "status": "failed"
     },
@@ -107,6 +165,9 @@
       "status": "pending"
     },
     "ready": {
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": null,
       "last_success": {
         "completed_at": "<time>",
         "receipt": {
@@ -134,9 +195,24 @@
           }
         }
       },
+      "last_success_at": "<time>",
+      "publication": {
+        "consecutive_failures": 0,
+        "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+        "last_checked_at": "<time>",
+        "last_error": null,
+        "last_success_at": "<time>"
+      },
       "status": "ready"
     },
     "stopped": {
+      "consecutive_failures": 1,
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "request_failed",
+        "step": "manifest"
+      },
       "last_success": {
         "completed_at": "<time>",
         "receipt": {
@@ -163,6 +239,14 @@
             "reused_files": 0
           }
         }
+      },
+      "last_success_at": "<time>",
+      "publication": {
+        "consecutive_failures": 0,
+        "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
+        "last_checked_at": "<time>",
+        "last_error": null,
+        "last_success_at": "<time>"
       },
       "status": "stopped"
     }
