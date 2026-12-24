@@ -6,7 +6,9 @@ use crate::{commit, Error};
 use serde_json::{json, Value};
 use sirius_core::{digest::digest, region::Region};
 use sirius_master::{
-    fixtures::{global_scope, master_fixture, registry_fixture, registry_scope},
+    fixtures::{
+        global_scope, install_plain_master, master_fixture, registry_fixture, registry_scope,
+    },
     import::{import_directory, import_directory_for_region},
     published::{manifest, PublishedManifest},
     store::read_current_in,
@@ -112,6 +114,34 @@ async fn master_git_commits_verified_content_reuses_identical_imports_and_preser
         commit(&source, &state, wrong_scope).await,
         Err(Error::Ownership)
     ));
+}
+
+/// The files are hashed in groups, whose hashes and names must stay together.
+#[tokio::test]
+async fn master_git_keeps_names_and_contents_together_in_a_large_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, state) = (root.path().join("master"), root.path().join("git"));
+    let tables: Vec<_> = (0..130)
+        .map(|index| (format!("Master{index:03}"), format!("[{index}]")))
+        .collect();
+    let borrowed: Vec<_> = tables
+        .iter()
+        .map(|(name, content)| (name.as_str(), content.as_bytes()))
+        .collect();
+    install_plain_master(&source, "1.0.0", None, &borrowed);
+    let receipt = commit(&source, &state, registry_scope()).await.unwrap();
+    let repository = state.join("repository.git");
+    let files = git_output(&repository, &["ls-tree", "--name-only", &receipt.commit]).unwrap();
+    let mut expected: Vec<_> = tables
+        .iter()
+        .map(|(name, _)| format!("{name}.json"))
+        .collect();
+    expected.push("sirius-publication.json".into());
+    assert_eq!(files.lines().collect::<Vec<_>>(), expected);
+    for (name, content) in &tables {
+        let file = format!("{}:{name}.json", receipt.commit);
+        assert_eq!(&git_output(&repository, &["show", &file]).unwrap(), content);
+    }
 }
 
 #[cfg(unix)]
