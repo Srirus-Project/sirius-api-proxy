@@ -21,6 +21,7 @@ pub mod peer;
 pub mod postgres;
 pub mod protocol;
 pub mod proxy;
+pub mod redis;
 pub mod relay;
 pub mod replies;
 pub mod sdk;

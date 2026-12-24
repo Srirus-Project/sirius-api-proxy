@@ -35,3 +35,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
 zstd.workspace = true
+
+[dev-dependencies]
+# The client of the program checks the fake server.
+redis.workspace = true

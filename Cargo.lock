@@ -2777,6 +2777,7 @@ dependencies = [
  "prost",
  "prost-reflect",
  "protox",
+ "redis",
  "rustls",
  "serde_json",
  "sha2 0.10.9",
