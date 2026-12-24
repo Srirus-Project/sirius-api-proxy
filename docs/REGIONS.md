@@ -28,7 +28,8 @@ never paste the whole list into an endpoint. No automatic endpoint switching is 
 Omitting `region` preserves JP behavior. `platform` accepts exactly `iOS` or `Android`; when
 omitted it follows the table. A Global instance selects `protocol/global/1.0.3` by default (since 1.3.6;
 `protocol/global/1.0.1` stays in the repository and image for a restart-based rollback);
-an explicit protocol path must have the matching family. The existing JP default path remains
+an explicit protocol path must have the matching family. The exception is the JP default path: a Global
+instance that names it uses its own default and logs `protocol_directory_replaced`. That path remains
 `protocol/sirius/1.0.4` (since 1.3.2; `protocol/sirius/1.0.3` stays in the repository and image for a
 restart-based rollback). Both bundles generate native prost/pbjson codecs at build time. Exact
 fingerprints select native codecs; compatible changed definitions use dynamic startup/reload.
@@ -97,7 +98,8 @@ Notes:
 - `GetPlayerData` responses include the Global-only fields `chatReportUsedToday` and `roomIds`.
 - Upgrading from the earlier two-RPC Global bundle changes field names and file names, so a
   running instance cannot hot-reload across that change, and a 1.2.1 binary refuses to start on
-  the old bundle (`Error: ProtocolDefinition`). Replace a Global `protocol_directory` kept outside
+  the old bundle (`Error: ProtocolDefinition`; after 1.3.7 the text names the region, the file and the
+  reason). Replace a Global `protocol_directory` kept outside
   the release package with the package's `protocol/global/1.0.1`, then restart.
 
 ## Master data

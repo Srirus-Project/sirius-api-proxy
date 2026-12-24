@@ -578,6 +578,8 @@ never consulted either: it comes from the remote and proves nothing.
 | Diverged | `RemoteChanged`; nothing changes |
 | Remote branch absent, no recognizable publication, or another region, scope or layout | `NotAdoptable`; nothing changes |
 
+On standard error the text of a refusal starts with that name.
+
 The command prints a JSON receipt with `commit` (local branch after the call), `previous`,
 `adopted`, `publication` (the recognized Sirius commit) and `version`, never a path or URL. It
 never pushes, force-updates or rewrites a commit, and does not read Master data; the local
