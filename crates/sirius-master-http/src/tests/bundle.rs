@@ -1,7 +1,10 @@
 //! Snapshot archives as downloads.
 
-use crate::bundle::response;
-use axum::body::to_bytes;
+use crate::bundle::{answer, response, Table};
+use axum::{
+    body::to_bytes,
+    http::{header::IF_NONE_MATCH, HeaderMap},
+};
 use sirius_core::{digest::digest, error::AppError, region::Region};
 use sirius_master::{
     bundle,
@@ -11,7 +14,95 @@ use sirius_master::{
     store::current_snapshot,
 };
 use sirius_testkit::{http::unpack_master_bundle, locks::BUNDLE_TEST_LOCK};
-use std::{sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+fn read(root: &Path, table: &Table) -> Result<Vec<u8>, AppError> {
+    published::table(
+        root,
+        Region::Jp,
+        &table.snapshot,
+        &table.name,
+        &table.sha256,
+    )
+    .map(|document| document.bytes)
+    .map_err(|_| AppError::MasterUnavailable)
+}
+
+#[tokio::test]
+async fn an_archive_asks_for_the_tables_of_its_manifest_and_revalidates() {
+    let _guard = BUNDLE_TEST_LOCK.lock().await;
+    let (_root, _input, source, receipt) = registry_fixture();
+    let manifest = || published::manifest(&source, None, registry_scope()).unwrap();
+    let expected: PublishedManifest = serde_json::from_slice(&manifest().bytes).unwrap();
+    let asked = Mutex::new(Vec::new());
+    let load = |table: Table| {
+        let bytes = read(&source, &table);
+        asked.lock().unwrap().push(table);
+        async move { bytes }
+    };
+    let permit = bundle::permit().unwrap();
+    let full = answer(permit, manifest(), &HeaderMap::new(), load)
+        .await
+        .unwrap();
+    {
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].snapshot, receipt.snapshot);
+        assert_eq!(asked[0].name, "MasterFixture");
+        assert_eq!(asked[0].sha256, expected.files[0].sha256);
+    }
+    assert_eq!(full.status(), 200);
+    let headers = full.headers().clone();
+    assert_eq!(headers["content-type"], "application/x-tar");
+    assert_eq!(headers["cache-control"], "private, no-cache");
+    assert_eq!(headers["x-master-version"], expected.version);
+    assert_eq!(headers["x-master-content-sha256"], expected.content_sha256);
+    assert_eq!(
+        headers["content-disposition"],
+        format!(
+            "attachment; filename=\"master-{}.tar\"",
+            expected.content_sha256
+        )
+    );
+    let bytes = to_bytes(full.into_body(), 1024 * 1024).await.unwrap();
+    let files = unpack_master_bundle(&bytes);
+    assert_eq!(
+        digest(&files["tables/MasterFixture.json"]),
+        asked.lock().unwrap()[0].sha256
+    );
+
+    let known = HeaderMap::from_iter([(IF_NONE_MATCH, headers["etag"].clone())]);
+    let permit = bundle::permit().unwrap();
+    let unchanged = answer(permit, manifest(), &known, load).await.unwrap();
+    assert_eq!(unchanged.status(), 304);
+    assert_eq!(unchanged.headers()["etag"], headers["etag"]);
+    assert!(unchanged.headers().get("content-length").is_none());
+    // Both permits are free again although this answer still exists.
+    let _both = (bundle::permit().unwrap(), bundle::permit().unwrap());
+    assert!(to_bytes(unchanged.into_body(), 1).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_archive_passes_on_the_error_of_a_read() {
+    let _guard = BUNDLE_TEST_LOCK.lock().await;
+    let (_root, _input, source, _) = registry_fixture();
+    let mut manifest = published::manifest(&source, None, registry_scope()).unwrap();
+    let headers = HeaderMap::new();
+    let gone = |_: Table| async { Err(AppError::NotFound) };
+    let permit = bundle::permit().unwrap();
+    let missing = published::manifest(&source, None, registry_scope()).unwrap();
+    let missing = answer(permit, missing, &headers, gone).await;
+    assert!(matches!(missing, Err(AppError::NotFound)));
+    manifest.bytes.truncate(10);
+    let permit = bundle::permit().unwrap();
+    let damaged = answer(permit, manifest, &headers, gone).await;
+    assert!(matches!(damaged, Err(AppError::MasterUnavailable)));
+    let _both = (bundle::permit().unwrap(), bundle::permit().unwrap());
+}
 
 #[tokio::test]
 async fn master_bundle_pins_verifies_limits_admission_and_cleans_cancellation() {

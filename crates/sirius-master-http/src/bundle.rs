@@ -1,8 +1,13 @@
 //! The answer that carries a verified archive.
+use crate::conditional::not_modified;
 use axum::{body::Body, http::HeaderMap, response::Response};
 use sirius_core::error::AppError;
-use sirius_master::bundle::Bundle;
+use sirius_master::{
+    bundle::{build, Bundle},
+    published::{Document, PublishedManifest},
+};
 use std::{
+    future::Future,
     io,
     pin::Pin,
     task::{Context, Poll},
@@ -25,6 +30,46 @@ impl AsyncRead for Reader {
         Pin::new(&mut self.get_mut().file).poll_read(cx, buf)
     }
 }
+/// One table of an archive. It must be read from this snapshot, never from CURRENT.
+pub struct Table {
+    pub snapshot: String,
+    pub name: String,
+    pub sha256: String,
+}
+/// Packs `manifest` with every table that it names, and answers with the archive or with 304 when
+/// `headers` name its entity tag. Errors of `load` are passed on unchanged. The caller takes `permit`
+/// before it reads the manifest.
+pub async fn answer<F, Fut>(
+    permit: OwnedSemaphorePermit,
+    manifest: Document,
+    headers: &HeaderMap,
+    mut load: F,
+) -> Result<Response, AppError>
+where
+    F: FnMut(Table) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, AppError>>,
+{
+    let manifest: PublishedManifest =
+        serde_json::from_slice(&manifest.bytes).map_err(|_| AppError::MasterUnavailable)?;
+    let snapshot = manifest.snapshot.clone();
+    let version = manifest.version.clone();
+    let content_hash = manifest.content_sha256.clone();
+    let bundle = build(
+        manifest,
+        |file| {
+            let table = file.name.strip_suffix(".json").map(|name| Table {
+                snapshot: snapshot.clone(),
+                name: name.to_owned(),
+                sha256: file.sha256,
+            });
+            let bytes = table.map(&mut load);
+            async move { bytes.ok_or(AppError::MasterUnavailable)?.await }
+        },
+        permit,
+    )
+    .await?;
+    response(bundle, headers, &version, &content_hash)
+}
 /// The archive as a download, or 304 when `headers` name its entity tag. The body keeps the permit.
 pub fn response(
     bundle: Bundle,
@@ -32,15 +77,7 @@ pub fn response(
     version: &str,
     content_hash: &str,
 ) -> Result<Response, AppError> {
-    let unchanged = headers
-        .get("if-none-match")
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|v| {
-            v.split(',').any(|s| {
-                let s = s.trim();
-                s == "*" || s.strip_prefix("W/").unwrap_or(s) == bundle.etag
-            })
-        });
+    let unchanged = not_modified(headers, &bundle.etag);
     let mut response = Response::builder()
         .status(if unchanged { 304 } else { 200 })
         .header("content-type", "application/x-tar")
