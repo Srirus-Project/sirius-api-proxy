@@ -33,22 +33,3 @@ pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), MasterError>
     file.sync_all()?;
     Ok(())
 }
-// Unix supports fsync on directory handles. Windows File::open cannot open a
-// directory as a normal file. Every data file and CURRENT is still synced
-// through its writable handle before atomic publication on all platforms.
-pub(crate) fn sync_directory(path: &Path) -> Result<(), MasterError> {
-    #[cfg(unix)]
-    fs::File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-/// Exchange a small file beside the snapshots, so that a reader sees the old or the new one.
-pub(crate) fn replace(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), MasterError> {
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    file.persist(directory.join(name))
-        .map_err(|err| MasterError::Io(err.error))?;
-    sync_directory(directory)
-}

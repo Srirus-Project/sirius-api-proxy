@@ -6,6 +6,7 @@
 use crate::{
     id_token,
     identity::{header_safe, SdkAccount},
+    private::private_options,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,11 +14,10 @@ use sirius_core::{
     digest::digest,
     error::AppError,
     file_lock::Exclusive,
-    files::{private_options, read_private_file},
+    files::{read_private_file, replace},
 };
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -199,31 +199,14 @@ impl SessionFile {
             validated_at,
             refusal,
         };
-        if self.replace(&persisted).is_err() {
+        let written = serde_json::to_vec(&persisted)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| replace(&self.path, &bytes));
+        if written.is_err() {
             tracing::warn!(
                 error_code = "sdk_session_persist_failed",
                 "Global SDK session state could not be written; it stays in memory"
             );
         }
-    }
-    fn replace(&self, persisted: &Persisted) -> std::io::Result<()> {
-        use std::io::Write;
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let bytes = serde_json::to_vec(persisted).map_err(std::io::Error::other)?;
-        let temporary = self.beside(&format!(
-            ".tmp-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let result = private_options()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .and_then(|mut f| f.write_all(&bytes).and_then(|_| f.sync_all()))
-            .and_then(|_| std::fs::rename(&temporary, &self.path));
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        result
     }
 }

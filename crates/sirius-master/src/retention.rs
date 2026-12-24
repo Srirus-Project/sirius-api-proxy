@@ -2,12 +2,14 @@
 use crate::{
     chain::{publication, retention_boundary, write_retention},
     error::MasterError,
-    files::sync_directory,
     snapshot::snapshot_directory,
     store::{predecessor, WriterLock},
 };
 use serde::Deserialize;
-use sirius_core::problems::{collect, Problems};
+use sirius_core::{
+    files::sync_directory,
+    problems::{collect, Problems},
+};
 use std::{collections::BTreeSet, fs, path::Path};
 
 /// Optional file snapshot retention. The newest `keep_snapshots` installations along the

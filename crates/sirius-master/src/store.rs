@@ -2,7 +2,7 @@
 use crate::{
     chain::Publication,
     error::MasterError,
-    files::{read_bounded, read_regular, replace, sync_directory, write_synced},
+    files::{read_bounded, read_regular, write_synced},
     json_shape::validate_json,
     limits::{MAX_JSON, MAX_MANIFEST},
     manifest::Manifest,
@@ -12,7 +12,13 @@ use crate::{
     },
     tables::verify_indexed_digest,
 };
-use sirius_core::{digest::digest, file_lock::Exclusive, names::safe_component, region::Region};
+use sirius_core::{
+    digest::digest,
+    file_lock::Exclusive,
+    files::{replace, sync_directory},
+    names::safe_component,
+    region::Region,
+};
 use std::{fs, path::Path};
 
 /// Whoever holds it is the only one that installs or removes snapshots of the directory.
@@ -62,7 +68,7 @@ impl PreparedImport {
         sync_directory(self.staging.path())?;
         fs::rename(self.staging.path(), output.join(snapshot))?;
         sync_directory(output)?;
-        replace(output, "CURRENT", snapshot.as_bytes())?;
+        replace(&output.join("CURRENT"), snapshot.as_bytes())?;
         Ok(self.receipt)
     }
 }

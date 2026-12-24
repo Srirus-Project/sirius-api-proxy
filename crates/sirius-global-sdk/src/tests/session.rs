@@ -4,9 +4,9 @@ use crate::{SdkAccount, SdkSession, SdkSessions};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
-use sirius_core::{error::AppError, files::private_options};
+use sirius_core::{error::AppError, files::create};
 use sirius_testkit::contracts::vector;
-use std::{io::Write, path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 /// The identity of `sdk_session` in `tests/fixtures/contracts/vectors.json`, where an independent
 /// script computed the name of the file and the fingerprint of the access key.
@@ -36,12 +36,7 @@ fn restarted(directory: &Path) -> Arc<SdkSession> {
 fn write(directory: &Path, content: &str) {
     let path = directory.join(FILE);
     let _ = std::fs::remove_file(&path);
-    let mut file = private_options()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .unwrap();
-    file.write_all(content.as_bytes()).unwrap();
+    create(&path, content.as_bytes()).unwrap();
 }
 
 /// The service reads the files of earlier versions after an upgrade, and they read its files after

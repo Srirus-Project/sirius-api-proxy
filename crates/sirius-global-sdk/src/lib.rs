@@ -11,6 +11,7 @@ mod error;
 mod id_token;
 mod identity;
 mod origin;
+mod private;
 mod session;
 mod session_file;
 mod session_store;

@@ -3,8 +3,8 @@ use super::{identity::Identity, Error};
 use crate::names::canonical_uuid;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sirius_core::digest::hash_valid;
-use std::{collections::BTreeMap, fs, io::Write, path::Path};
+use sirius_core::{digest::hash_valid, files};
+use std::{collections::BTreeMap, fs, path::Path};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
@@ -99,12 +99,7 @@ impl Ledger {
     /// Replaces the file in one step.
     pub(super) fn write(&self, directory: &Path) -> Result<(), Error> {
         let bytes = serde_json::to_vec(self).map_err(|_| Error::Storage)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|_| Error::Storage)?;
-        file.write_all(&bytes).map_err(|_| Error::Storage)?;
-        file.as_file().sync_all().map_err(|_| Error::Storage)?;
-        file.persist(directory.join("outbox.json"))
-            .map_err(|_| Error::Storage)?;
-        Ok(())
+        files::replace(&directory.join("outbox.json"), &bytes).map_err(|_| Error::Storage)
     }
     /// Drops an entry, and the cursor with it when it points there.
     pub(super) fn remove(&mut self, key: &str) {

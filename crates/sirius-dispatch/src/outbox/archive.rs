@@ -1,9 +1,10 @@
 //! The directory `completed`: one file for every completed delivery that left the ledger. It keeps
 //! their identities for good, so that nothing is delivered twice.
 use super::{identity::valid_key, ledger::Entry, Error, State};
+use sirius_core::files;
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -58,22 +59,13 @@ impl Archive<'_> {
             return Err(Error::Storage);
         }
         let bytes = serde_json::to_vec(entry).map_err(|_| Error::Storage)?;
-        let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(|_| Error::Storage)?;
-        file.write_all(&bytes).map_err(|_| Error::Storage)?;
-        file.as_file().sync_all().map_err(|_| Error::Storage)?;
-        file.persist_noclobber(self.path(key))
-            .map_err(|_| Error::Storage)?;
-        Ok(())
+        files::create(&self.path(key), &bytes).map_err(|_| Error::Storage)
     }
     /// Makes the file of `key` durable, with the directories that lead to it.
     pub(super) fn sync(&self, key: &str) -> Result<(), Error> {
-        sirius_core::files::sync_existing_file(&self.path(key)).map_err(|_| Error::Storage)?;
-        #[cfg(unix)]
-        for directory in [self.directory().as_path(), self.0] {
-            File::open(directory)
-                .and_then(|directory| directory.sync_all())
-                .map_err(|_| Error::Storage)?;
-        }
-        Ok(())
+        files::sync_existing_file(&self.path(key))
+            .and_then(|()| files::sync_directory(&self.directory()))
+            .and_then(|()| files::sync_directory(self.0))
+            .map_err(|_| Error::Storage)
     }
 }

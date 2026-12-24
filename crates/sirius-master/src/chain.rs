@@ -1,11 +1,8 @@
 //! The records that link the installations of a directory: `publication.json` in a snapshot names
 //! its predecessor, `retention.json` beside CURRENT names the oldest snapshot that was kept.
-use crate::{
-    error::MasterError,
-    files::{read_regular, replace},
-    snapshot::snapshot_name,
-};
+use crate::{error::MasterError, files::read_regular, snapshot::snapshot_name};
 use serde::{Deserialize, Serialize};
+use sirius_core::files::replace;
 use std::{collections::BTreeSet, path::Path};
 
 /// Installed with the snapshot before CURRENT changes. The predecessor is the last
@@ -74,5 +71,5 @@ pub(crate) fn write_retention(root: &Path, boundary: &str) -> Result<(), MasterE
         boundary: boundary.to_owned(),
     };
     let bytes = serde_json::to_vec(&record).map_err(|_| MasterError::Format)?;
-    replace(root, "retention.json", &bytes)
+    Ok(replace(&root.join("retention.json"), &bytes)?)
 }

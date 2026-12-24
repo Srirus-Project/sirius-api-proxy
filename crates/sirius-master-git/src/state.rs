@@ -4,12 +4,12 @@ use crate::error::Error;
 use serde_json::{json, Value};
 use sirius_core::{
     file_lock::Exclusive,
+    files,
     region::{is_deprecated_alias, Region},
     scope::Scope,
 };
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -71,7 +71,7 @@ impl StateDirectory {
                 return Err(Error::Ownership);
             }
             if legacy {
-                self.write_marker(&marker, &expected)?;
+                Self::write_marker(&marker, &expected)?;
             }
         } else {
             let only_the_lock = fs::read_dir(&self.path)
@@ -80,17 +80,13 @@ impl StateDirectory {
             if !only_the_lock {
                 return Err(Error::Ownership);
             }
-            self.write_marker(&marker, &expected)?;
+            Self::write_marker(&marker, &expected)?;
         }
         Ok(())
     }
-    fn write_marker(&self, marker: &Path, expected: &Value) -> Result<(), Error> {
-        let mut file = tempfile::NamedTempFile::new_in(&self.path).map_err(|_| Error::Snapshot)?;
-        file.write_all(&serde_json::to_vec(expected).map_err(|_| Error::Snapshot)?)
-            .map_err(|_| Error::Snapshot)?;
-        file.as_file().sync_all().map_err(|_| Error::Snapshot)?;
-        file.persist(marker).map_err(|_| Error::Snapshot)?;
-        Ok(())
+    fn write_marker(marker: &Path, expected: &Value) -> Result<(), Error> {
+        let bytes = serde_json::to_vec(expected).map_err(|_| Error::Snapshot)?;
+        files::replace(marker, &bytes).map_err(|_| Error::Snapshot)
     }
 }
 fn lock(directory: &Path) -> Result<Exclusive, Error> {

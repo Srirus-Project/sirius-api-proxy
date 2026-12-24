@@ -2,7 +2,7 @@
 use crate::{
     decoder::MasterDecoder,
     error::MasterError,
-    files::{read_bounded, sync_directory, write_synced},
+    files::{read_bounded, write_synced},
     json_shape::validate_json,
     limits::{MAX_ENCRYPTED, MAX_MANIFEST, MAX_TOTAL},
     manifest::Manifest,
@@ -11,7 +11,12 @@ use crate::{
     store::{PreparedImport, WriterLock},
     tables::{file, Inventory},
 };
-use sirius_core::{digest::digest, files::sync_existing_file, names::safe_version, region::Region};
+use sirius_core::{
+    digest::digest,
+    files::{sync_directory, sync_existing_file},
+    names::safe_version,
+    region::Region,
+};
 use std::{fs, path::Path};
 
 /// Import the client bundled/encrypted directory. Publish only after every table

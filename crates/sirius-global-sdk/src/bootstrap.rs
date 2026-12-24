@@ -5,13 +5,11 @@ use crate::{
     error::SdkError,
     identity::{IDENTITY_SCHEMA, MAX_IDENTITY_BYTES},
     origin::OriginPolicy,
+    private::private_options,
 };
 use chrono::Utc;
 use serde_json::{json, Value};
-use sirius_core::{
-    files::{private_options, read_private_file},
-    secret::secret,
-};
+use sirius_core::{files::read_private_file, secret::secret};
 use std::{
     path::{Path, PathBuf},
     time::Duration,

@@ -196,6 +196,9 @@ labels, and an unknown error code of the game is `other`.
   whose `origin` has spaces around it, tabs, line breaks, a backslash or more than 2,048 characters. It
   is still accepted and keeps its delivery identities. Peers, the Master owner and notification
   targets refuse such a spelling, as before.
+- A state of the ledger that the dispatcher has written also survives a power failure. Before, only its
+  content was made durable, not its place in the directory. The same holds for the SDK session files and
+  the marker of the Git state directory. Each write waits for the disk once more on Linux and macOS.
 
 ### Configuration and credentials
 
