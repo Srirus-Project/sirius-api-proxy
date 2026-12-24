@@ -10,7 +10,7 @@ use sirius_internal::{
 use std::sync::Arc;
 
 impl GameClient {
-    pub fn supported_routes(&self) -> &'static [&'static str] {
+    pub(crate) fn supported_routes(&self) -> &'static [&'static str] {
         for_family(self.settings.region.family())
     }
 }
