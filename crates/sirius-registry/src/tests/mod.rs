@@ -3,6 +3,7 @@
 
 mod config;
 mod consumer;
+mod documents;
 mod notifications;
 mod owner;
 mod routes;

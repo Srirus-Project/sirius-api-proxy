@@ -72,6 +72,14 @@ pub fn registry_scope() -> Scope {
     }
 }
 
+/// The scope of the store in `tests/fixtures/contracts`.
+pub fn contract_scope() -> Scope {
+    Scope {
+        environment: "contract".into(),
+        ..registry_scope()
+    }
+}
+
 /// Builds an encrypted Master file whose decrypted, gunzipped body is `body`. The first
 /// plaintext block is the skipped header, so CBC can be built backwards from decryption.
 pub fn encrypted_master_body(body: &[u8]) -> Vec<u8> {

@@ -1,7 +1,12 @@
-//! Upstream policy defaults and bounds.
+//! Upstream policy defaults and bounds, and the default bundles.
 
-use crate::tests::support::config;
-use std::time::Duration;
+use crate::{protocol_directory, tests::support::config, DEFAULT_PROTOCOL_DIRECTORY};
+use sirius_core::region::Region;
+use sirius_testkit::{
+    contracts::vector,
+    paths::{self, workspace_root},
+};
+use std::{path::Path, time::Duration};
 
 #[test]
 fn upstream_policy_defaults_and_bounds_are_validated() {
@@ -102,4 +107,38 @@ fn upstream_version_max_age_is_bounded() {
     let old = parse("timeout_ms: 20000\nanonymous_attempts: 1").unwrap();
     assert!(old.validate().is_ok());
     assert_eq!(old.version_max_age_seconds, 600);
+}
+
+/// The testkit cannot ask this crate for the defaults, so it repeats them.
+#[test]
+fn testkit_finds_the_default_protocol_bundles() {
+    for (family, region) in [("jp", Region::Jp), ("global", Region::Hk)] {
+        let default = protocol_directory(region, Path::new(DEFAULT_PROTOCOL_DIRECTORY));
+        assert_eq!(
+            paths::protocol_directory(family),
+            workspace_root().join(default)
+        );
+    }
+}
+
+/// Peers compare this fingerprint before a call, and the native codecs are selected by it.
+#[test]
+fn default_bundle_fingerprints_match_the_independent_vectors() {
+    let bundles = vector("protocol_bundles");
+    let defaults = [Region::Jp, Region::En]
+        .map(|region| protocol_directory(region, Path::new(DEFAULT_PROTOCOL_DIRECTORY)));
+    assert_eq!(bundles.as_array().unwrap().len(), defaults.len());
+    for (bundle, default) in bundles.as_array().unwrap().iter().zip(defaults) {
+        assert_eq!(default, Path::new(bundle["directory"].as_str().unwrap()));
+        let status = sirius_protocol::ProtocolBundle::load(&workspace_root().join(default))
+            .unwrap()
+            .status;
+        assert_eq!(status.family.name(), bundle["family"].as_str().unwrap());
+        assert_eq!(status.version, bundle["version"].as_str().unwrap());
+        assert_eq!(status.sha256, bundle["sha256"].as_str().unwrap());
+        assert_eq!(
+            sirius_protocol::native_fingerprint(status.family),
+            bundle["sha256"].as_str()
+        );
+    }
 }

@@ -1,5 +1,6 @@
 //! The client, the ledger, the worker and its control. No test needs a game or the program.
 
+mod contracts;
 mod control;
 mod cycle;
 mod failure;

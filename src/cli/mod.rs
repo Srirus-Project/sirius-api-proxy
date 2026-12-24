@@ -8,7 +8,9 @@ pub mod git;
 pub mod master;
 pub mod registry;
 pub mod serve;
-pub(crate) mod service;
+mod service;
+#[cfg(test)]
+mod tests;
 
 use serde::Serialize;
 use sirius_telemetry::Config as Logging;

@@ -487,3 +487,11 @@ fn the_released_program_contains_nothing_that_is_only_for_tests() {
         "{tested:?}"
     );
 }
+
+/// Entity tags, status documents and the values in peer replies depend on this order. The
+/// feature `preserve_order` of serde_json, which any dependency can switch on, would change it.
+#[test]
+fn json_objects_are_written_in_key_order() {
+    let value: serde_json::Value = serde_json::from_str(r#"{"b":1,"a":{"d":2,"c":3}}"#).unwrap();
+    assert_eq!(value.to_string(), r#"{"a":{"c":3,"d":2},"b":1}"#);
+}

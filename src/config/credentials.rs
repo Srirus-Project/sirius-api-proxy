@@ -7,8 +7,7 @@
 //! A rule compares the contents of the variables. Of the credentials that belong to somebody else
 //! an unset one is passed over: whoever needs it reports it.
 use super::Config;
-use crate::{client_auth, error::AppError, region::Region};
-use sirius_core::secret::secret;
+use sirius_core::{error::AppError, region::Region, secret::secret};
 
 /// The tokens that callers of one region present.
 pub(crate) struct Inbound {
@@ -32,7 +31,7 @@ pub(super) fn peer_reference(config: &Config) -> Result<(), AppError> {
 /// So do the secrets of the client authorization.
 pub(super) fn client_references(
     config: &Config,
-    auth: &client_auth::Config,
+    auth: &sirius_client_auth::Config,
 ) -> Result<(), AppError> {
     if [&config.api_token_env, &config.internal_token_env]
         .into_iter()

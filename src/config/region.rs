@@ -1,55 +1,61 @@
 //! The keys of one region and the settings that its components are built from.
 use super::{credentials, USER_AGENT};
-use crate::{
-    asset_dispatch,
-    error::AppError,
-    game_settings::{GameSettings, ResourceSnapshotConfig, UpstreamConfig},
-    master_database_worker, master_git_worker, master_notify, master_sync,
-    master_update::{self, MasterUpdateConfig, UpdateError},
-    node_routing,
-};
 use serde::Deserialize;
-use sirius_core::{family::Family, scope::Scope};
-use sirius_master_pipeline::hub::Workers;
+use sirius_core::{
+    error::AppError,
+    region::{config_region, Platform, Region},
+    scope::Scope,
+};
+use sirius_game::{
+    AccountConfig, GameSettings, LoginConfig, PoolPolicy, ResourceSnapshotConfig, UpstreamConfig,
+};
+use sirius_http::{access_log, compression, listener::TlsConfig};
+use sirius_master::retention::Retention;
+use sirius_master_pipeline::{
+    database_stage, git_stage,
+    hub::Workers,
+    notify, sync,
+    update::{self, MasterUpdateConfig, UpdateError},
+};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
-    pub master_database: Option<crate::master_database_worker::Config>,
+    pub master_database: Option<database_stage::Config>,
     #[serde(default)]
-    pub master_git: Option<crate::master_git_worker::Config>,
+    pub master_git: Option<git_stage::Config>,
     #[serde(default)]
-    pub master_notify: Option<crate::master_notify::Config>,
+    pub master_notify: Option<notify::Config>,
     #[serde(default)]
-    pub master_sync: Option<crate::master_sync::Config>,
+    pub master_sync: Option<sync::Config>,
     #[serde(default)]
-    pub node_routing: Option<crate::node_routing::Config>,
+    pub node_routing: Option<sirius_routing::Config>,
     /// Independent read-only node credential; absent disables peer HTTP routes.
     #[serde(default)]
     pub peer_token_env: Option<String>,
     #[serde(default)]
-    pub asset_dispatch: Option<crate::asset_dispatch::Config>,
+    pub asset_dispatch: Option<sirius_dispatch::config::Config>,
     /// Optional per-client JWT credentials accepted on public API routes.
     #[serde(default)]
-    pub client_auth: Option<crate::client_auth::Config>,
+    pub client_auth: Option<sirius_client_auth::Config>,
     #[serde(default)]
-    pub logging: Option<crate::application_log::Config>,
-    #[serde(default, deserialize_with = "crate::region::config_region")]
-    pub region: crate::region::Region,
+    pub logging: Option<sirius_telemetry::Config>,
+    #[serde(default, deserialize_with = "config_region")]
+    pub region: Region,
     #[serde(default)]
-    pub platform: Option<crate::region::Platform>,
+    pub platform: Option<Platform>,
     #[serde(default = "default_protocol_directory")]
     pub protocol_directory: PathBuf,
     pub listen: Option<SocketAddr>,
     #[serde(default)]
-    pub tls: Option<crate::server::TlsConfig>,
+    pub tls: Option<TlsConfig>,
     #[serde(default)]
-    pub access_log: Option<crate::access_log::Config>,
+    pub access_log: Option<access_log::Config>,
     /// Opt-in negotiated gzip/zstd for public API JSON; absent or `enabled: false` is identity.
     #[serde(default)]
-    pub http_compression: Option<crate::http_compression::Config>,
+    pub http_compression: Option<compression::Config>,
     pub environment: String,
     pub endpoint: String,
     pub client_version: String,
@@ -59,16 +65,16 @@ pub struct Config {
     #[serde(default)]
     pub upstream: UpstreamConfig,
     #[serde(default)]
-    pub response_cache: crate::response_cache::Config,
+    pub response_cache: sirius_cache::Config,
     pub api_token_env: String,
     pub internal_token_env: String,
     #[serde(default)]
-    pub accounts: Vec<crate::accounts::AccountConfig>,
+    pub accounts: Vec<AccountConfig>,
     #[serde(default)]
-    pub account_pool: crate::accounts::PoolPolicy,
+    pub account_pool: PoolPolicy,
     /// HK/EN/KR only: SDK and login policy for accounts with `global_identity_file`.
     #[serde(default)]
-    pub global_login: Option<crate::global_account::LoginConfig>,
+    pub global_login: Option<LoginConfig>,
     pub player_id_env: Option<String>,
     pub player_credential_env: Option<String>,
     /// Optional immutable Master JSON snapshot store written by master-import.
@@ -77,7 +83,7 @@ pub struct Config {
     /// Optional retention of `master_directory` snapshots along the committed chain, applied
     /// by this process's writer (`master_update` or `master_sync`). Absent keeps everything.
     #[serde(default)]
-    pub master_retention: Option<crate::master_registry::Retention>,
+    pub master_retention: Option<Retention>,
     /// Global (HK/EN/KR) resource snapshots built from the VERSION body `resourceVersion` and the
     /// base catalog `.hash` on the configured CDN root. JP snapshots come from `x-asset-version`.
     #[serde(default)]
@@ -91,16 +97,12 @@ fn default_session_lock() -> bool {
     true
 }
 
-pub fn default_protocol_directory() -> PathBuf {
-    "protocol/sirius/1.0.4".into()
-}
-
-pub fn default_global_protocol_directory() -> PathBuf {
-    "protocol/global/1.0.3".into()
+fn default_protocol_directory() -> PathBuf {
+    sirius_game::DEFAULT_PROTOCOL_DIRECTORY.into()
 }
 
 impl Config {
-    pub fn platform(&self) -> crate::region::Platform {
+    pub fn platform(&self) -> Platform {
         self.platform.unwrap_or(self.region.default_platform())
     }
     /// What the Master data of this region belongs to.
@@ -112,12 +114,7 @@ impl Config {
         }
     }
     pub fn protocol_path(&self) -> PathBuf {
-        match self.region.family() {
-            Family::Global if self.protocol_directory == default_protocol_directory() => {
-                default_global_protocol_directory()
-            }
-            Family::Jp | Family::Global | Family::Cn => self.protocol_directory.clone(),
-        }
+        sirius_game::protocol_directory(self.region, &self.protocol_directory)
     }
     /// The game itself. Its client reads the credentials, now and with every reload.
     pub fn game_settings(&self) -> GameSettings {
@@ -146,7 +143,7 @@ impl Config {
     /// also the credentials that its own must differ from.
     pub fn api_settings(&self) -> Result<sirius_api::Settings, AppError> {
         let routing = match &self.node_routing {
-            Some(policy) => Some(node_routing::Settings {
+            Some(policy) => Some(sirius_routing::Settings {
                 region: self.region,
                 tokens: policy.tokens()?,
                 policy: policy.clone(),
@@ -178,9 +175,9 @@ impl Config {
         }
     }
     /// Fails without `master_update`. Reads the CDN user, the key and the IV.
-    pub fn update_settings(&self) -> Result<master_update::Settings, UpdateError> {
+    pub fn update_settings(&self) -> Result<update::Settings, UpdateError> {
         let policy = self.master_update.clone().ok_or(UpdateError::Config)?;
-        Ok(master_update::Settings {
+        Ok(update::Settings {
             region: self.region,
             directory: self.master_directory.clone().ok_or(UpdateError::Config)?,
             secrets: policy.secrets()?,
@@ -192,9 +189,9 @@ impl Config {
         })
     }
     /// Fails without `master_sync`. Reads the token for the owner.
-    pub fn sync_settings(&self) -> Result<master_sync::Settings, AppError> {
+    pub fn sync_settings(&self) -> Result<sync::Settings, AppError> {
         let policy = section(&self.master_sync, "Master sync is not configured")?;
-        Ok(master_sync::Settings {
+        Ok(sync::Settings {
             scope: self.scope(),
             directory: section(&self.master_directory, "Master sync output is required")?,
             token: policy.token()?,
@@ -203,28 +200,28 @@ impl Config {
         })
     }
     /// Fails without `master_git`. Git reads its credentials itself.
-    pub fn git_settings(&self) -> Result<master_git_worker::Settings, AppError> {
-        Ok(master_git_worker::Settings {
+    pub fn git_settings(&self) -> Result<git_stage::Settings, AppError> {
+        Ok(git_stage::Settings {
             policy: section(&self.master_git, "Master Git is not configured")?,
             scope: self.scope(),
             directory: self.published_directory()?,
         })
     }
     /// Fails without `master_database`. The password is read for every connection.
-    pub fn database_settings(&self) -> Result<master_database_worker::Settings, AppError> {
-        Ok(master_database_worker::Settings {
+    pub fn database_settings(&self) -> Result<database_stage::Settings, AppError> {
+        Ok(database_stage::Settings {
             policy: section(&self.master_database, "Master database is not configured")?,
             scope: self.scope(),
             directory: self.published_directory()?,
         })
     }
     /// Fails without `master_notify`. Reads the tokens for the consumers.
-    pub fn notify_settings(&self) -> Result<master_notify::Settings, AppError> {
+    pub fn notify_settings(&self) -> Result<notify::Settings, AppError> {
         let policy = section(
             &self.master_notify,
             "Master notifications are not configured",
         )?;
-        Ok(master_notify::Settings {
+        Ok(notify::Settings {
             scope: self.scope(),
             directory: self.published_directory()?,
             tokens: policy.tokens()?,
@@ -232,9 +229,9 @@ impl Config {
         })
     }
     /// Fails without `asset_dispatch`. Reads the tokens for the updaters.
-    pub fn dispatch_settings(&self) -> Result<asset_dispatch::Settings, AppError> {
+    pub fn dispatch_settings(&self) -> Result<sirius_dispatch::config::Settings, AppError> {
         let policy = section(&self.asset_dispatch, "missing asset dispatch config")?;
-        Ok(asset_dispatch::Settings {
+        Ok(sirius_dispatch::config::Settings {
             scope: self.scope(),
             tokens: policy.tokens()?,
             policy,

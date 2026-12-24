@@ -1,15 +1,17 @@
 //! What a service does beside answering requests.
 use crate::{
     adapters::{GameMasterTargets, GameSnapshots},
-    asset_dispatch,
-    client::GameClient,
     config::Config,
-    master_database_worker, master_git_worker, master_notify,
-    master_sync::Syncer,
-    master_update::{MasterUpdater, UpdateError},
-    sdk_keepalive,
 };
-use sirius_master_pipeline::hub::PublicationHub;
+use sirius_dispatch::worker as dispatch;
+use sirius_game::{keepalive, GameClient};
+use sirius_master_pipeline::{
+    database_stage, git_stage,
+    hub::PublicationHub,
+    notify,
+    sync::Syncer,
+    update::{MasterUpdater, UpdateError},
+};
 use std::{error::Error, future::Future, sync::Arc};
 use tokio::{sync::watch, task::JoinHandle};
 
@@ -18,11 +20,11 @@ use tokio::{sync::watch, task::JoinHandle};
 pub(crate) struct WorkerSet {
     pub updaters: Vec<Arc<MasterUpdater>>,
     pub syncers: Vec<Arc<Syncer>>,
-    pub asset_dispatchers: Vec<asset_dispatch::Worker>,
-    pub notifiers: Vec<master_notify::Worker>,
-    pub git_publishers: Vec<master_git_worker::Worker>,
-    pub sdk_keepalives: Vec<sdk_keepalive::Worker>,
-    pub database_publishers: Vec<master_database_worker::Worker>,
+    pub asset_dispatchers: Vec<dispatch::Worker>,
+    pub notifiers: Vec<notify::Worker>,
+    pub git_publishers: Vec<git_stage::Worker>,
+    pub sdk_keepalives: Vec<keepalive::Worker>,
+    pub database_publishers: Vec<database_stage::Worker>,
 }
 impl WorkerSet {
     /// Those that the configuration of one region asks for. `client` is the one of its game, and
@@ -36,10 +38,10 @@ impl WorkerSet {
         let mut workers = Self::default();
         workers
             .sdk_keepalives
-            .extend(sdk_keepalive::Worker::for_client(client.clone()));
+            .extend(keepalive::Worker::for_client(client.clone()));
         if config.asset_dispatch.is_some() {
             let snapshots = Box::new(GameSnapshots(client.clone()));
-            workers.asset_dispatchers.push(asset_dispatch::Worker::new(
+            workers.asset_dispatchers.push(dispatch::Worker::new(
                 config.dispatch_settings()?,
                 snapshots,
             )?);
@@ -47,22 +49,20 @@ impl WorkerSet {
         if config.master_database.is_some() {
             workers
                 .database_publishers
-                .push(master_database_worker::Worker::new(
+                .push(database_stage::Worker::new(
                     config.database_settings()?,
                     hub.clone(),
                 )?);
         }
         if config.master_git.is_some() {
-            workers.git_publishers.push(master_git_worker::Worker::new(
-                config.git_settings()?,
-                hub.clone(),
-            )?);
+            workers
+                .git_publishers
+                .push(git_stage::Worker::new(config.git_settings()?, hub.clone())?);
         }
         if config.master_notify.is_some() {
-            workers.notifiers.push(master_notify::Worker::new(
-                config.notify_settings()?,
-                hub.clone(),
-            )?);
+            workers
+                .notifiers
+                .push(notify::Worker::new(config.notify_settings()?, hub.clone())?);
         }
         if config.master_sync.is_some() {
             workers

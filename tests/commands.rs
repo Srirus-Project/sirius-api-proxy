@@ -238,8 +238,7 @@ fn asset_dispatch_commands_recover_existing_state_only() {
         "require_full_export": true,
         "require_publication": false,
     });
-    let key: sirius_api_proxy::asset_outbox::Identity =
-        serde_json::from_value(identity.clone()).unwrap();
+    let key: sirius_dispatch::outbox::Identity = serde_json::from_value(identity.clone()).unwrap();
     let key = key.key().unwrap();
     let write = |state: Value| {
         let entry = json!({"identity": identity, "state": state});

@@ -1,7 +1,9 @@
 //! What a region may look like, judged by its text alone: no variable is read. The first fault
 //! found is the one reported, so the order of the checks is part of what an operator sees.
 use super::{credentials, Config};
-use crate::{access_log, application_log, error::AppError, global_sdk::OriginPolicy, server};
+use sirius_core::error::AppError;
+use sirius_global_sdk::OriginPolicy;
+use sirius_http::{access_log, listener::TlsConfig};
 
 impl Config {
     pub fn validate(&self) -> Result<(), AppError> {
@@ -81,8 +83,8 @@ impl Config {
 }
 /// The sections that a process has once, also when it serves several regions.
 pub(super) fn process_sections(
-    logging: Option<&application_log::Config>,
-    tls: Option<&server::TlsConfig>,
+    logging: Option<&sirius_telemetry::Config>,
+    tls: Option<&TlsConfig>,
     access_log: Option<&access_log::Config>,
 ) -> Result<(), AppError> {
     if let Some(log) = logging {

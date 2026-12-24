@@ -3,7 +3,7 @@
 use super::{master_database_config, test_database};
 use crate::{migrate_history, migration_plan_digest, publish, Error, MigrationReceipt, Reader};
 use serde_json::{json, Value};
-use sirius_core::digest::digest;
+use sirius_core::{digest::digest, scope::Scope};
 use sirius_master::{
     fixtures::{
         history_snapshots, master_fixture, registry_fixture, registry_scope, retention_chain,
@@ -15,7 +15,10 @@ use sirius_master::{
     retention_boundary,
     store::current_snapshot,
 };
-use sirius_testkit::locks::POSTGRES_TEST_LOCK;
+use sirius_testkit::{
+    contracts::{directory, vector},
+    locks::POSTGRES_TEST_LOCK,
+};
 use std::time::Duration;
 
 #[tokio::test]
@@ -409,4 +412,18 @@ async fn master_database_migration_imports_retained_window() {
         migrate_history(&cfg, &source, scope.clone()).await,
         Err(Error::Integrity)
     ));
+}
+
+/// Stored with a migrated scope; replaying `master-db-migrate` compares it.
+#[test]
+fn migration_plan_digest_matches_the_independent_vector() {
+    let vector = vector("migration_plan");
+    let scope: Scope = serde_json::from_value(vector["scope"].clone()).unwrap();
+    let store = directory().join("master-store");
+    let mut history = committed_history(&store, scope).unwrap();
+    assert_eq!(history.entries.len(), 3);
+    let digest = |history: &History| migration_plan_digest(history).unwrap();
+    assert_eq!(digest(&history), vector["sha256"]);
+    history.retention_boundary = true;
+    assert_eq!(digest(&history), vector["sha256_with_retention_boundary"]);
 }

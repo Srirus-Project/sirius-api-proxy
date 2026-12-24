@@ -4,17 +4,19 @@
 //! The regions share the listener, the SDK sessions and the limits of the process. Each has its own
 //! protocol, accounts, observations and workers.
 
+#[cfg(test)]
+mod fixtures;
 mod region;
+#[cfg(test)]
+mod tests;
 mod workers;
 
 pub(crate) use region::for_command;
 pub(crate) use workers::{master_updater, WorkerSet};
 
-use crate::{
-    config::{credentials, DeploymentConfig, VERSION},
-    error::AppError,
-};
+use crate::config::{credentials, DeploymentConfig, VERSION};
 use axum::Router;
+use sirius_core::error::AppError;
 use sirius_global_sdk::SdkSessions;
 use sirius_http::{
     access_log::AccessLog,

@@ -1,12 +1,10 @@
 //! One region: its game, what its routes work with, the routes and the workers.
 use super::WorkerSet;
-use crate::{
-    client::GameClient,
-    config::{credentials::Inbound, Config, Process},
-    error::AppError,
-};
+use crate::config::{credentials::Inbound, Config, Process};
 use axum::Router;
 use sirius_api::{dispatch, peer, router, RegionState};
+use sirius_core::error::AppError;
+use sirius_game::GameClient;
 use sirius_global_sdk::SdkSessions;
 use sirius_internal::paths;
 use sirius_master::admission::Gate;

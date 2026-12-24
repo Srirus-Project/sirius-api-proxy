@@ -47,5 +47,8 @@ pub use accounts::{AccountConfig, PoolPolicy};
 pub use catalog::fetch_catalog_hash;
 pub use client::GameClient;
 pub use login::LoginConfig;
-pub use settings::{GameSettings, ResourceSnapshotConfig, UpstreamConfig};
+pub use settings::{
+    protocol_directory, GameSettings, ResourceSnapshotConfig, UpstreamConfig,
+    DEFAULT_PROTOCOL_DIRECTORY,
+};
 pub use version::AnnouncedMaster;

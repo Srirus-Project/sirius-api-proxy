@@ -3,7 +3,7 @@ use super::{
     service::{stop_signal, Service},
     Outcome,
 };
-use crate::{assembly, region::warn_deprecated_alias};
+use crate::{assembly, config::warn_deprecated_alias};
 use sirius_registry::Config;
 use std::path::Path;
 

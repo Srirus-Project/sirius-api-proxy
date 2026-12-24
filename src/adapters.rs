@@ -1,8 +1,8 @@
 //! Joins the ports of the workers to the game client. Neither side knows the other, so this package
 //! needs types of its own for it.
-use crate::client::GameClient;
 use sirius_core::{error::AppError, future::BoxFuture};
 use sirius_dispatch::source::SnapshotSource;
+use sirius_game::GameClient;
 use sirius_internal::snapshot::ResourceSnapshot;
 use sirius_master_pipeline::target::{MasterTarget, MasterTargetSource, TargetError};
 use std::sync::Arc;

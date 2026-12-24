@@ -1,51 +1,11 @@
 //! The API proxy for BanG Dream! Our Notes. The program calls [`cli`]; below it are `assembly`, which
-//! builds the services, and `config`, which reads what an operator wrote.
+//! builds the services, `adapters`, which join the workers to the game, and `config`, which reads what
+//! an operator wrote.
+//!
+//! This package only puts the crates of the workspace together. What a service does is in `crates/`.
 
 pub mod cli;
 
 mod adapters;
 mod assembly;
 mod config;
-
-pub mod client;
-pub mod client_auth;
-pub mod error;
-pub mod game_settings;
-pub mod master_update;
-
-#[cfg(test)]
-mod tests;
-
-pub mod region;
-
-pub mod accounts;
-
-pub mod global_account;
-pub mod global_sdk;
-pub mod sdk_keepalive;
-
-pub mod response_cache;
-
-pub mod server;
-
-pub mod access_log;
-
-pub mod http_compression;
-
-pub mod application_log;
-
-pub mod asset_outbox;
-
-pub mod asset_dispatch;
-
-pub mod node_routing;
-
-pub mod master_registry;
-
-pub mod master_sync;
-
-pub mod master_notify;
-
-pub mod master_git_worker;
-
-pub mod master_database_worker;

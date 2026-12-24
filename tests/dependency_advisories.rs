@@ -127,7 +127,7 @@ async fn listener_ends_a_flood_of_empty_data_frames() {
         std::future::pending::<()>().await
     };
     let router = axum::Router::new().route("/", axum::routing::post(unread));
-    let server = sirius_api_proxy::server::serve(listener, router, None, std::future::pending());
+    let server = sirius_http::listener::serve(listener, router, None, std::future::pending());
     let server = tokio::spawn(server);
 
     let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();

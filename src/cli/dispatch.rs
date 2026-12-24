@@ -1,7 +1,7 @@
 //! `asset-dispatch-*`: offline recovery of the state directory of the asset dispatcher. It belongs to
 //! one process at a time, so the service has to be stopped first.
 use super::{print, Outcome};
-use crate::asset_outbox::Outbox;
+use sirius_dispatch::outbox::Outbox;
 use std::{error::Error, path::Path};
 
 const USAGE: &str = "usage: sirius-api-proxy asset-dispatch-status STATE_DIRECTORY | asset-dispatch-adopt STATE_DIRECTORY DISPATCH_KEY JOB_UUID | asset-dispatch-archive STATE_DIRECTORY DISPATCH_KEY JOB_UUID | asset-dispatch-entry STATE_DIRECTORY DISPATCH_KEY";

@@ -12,7 +12,26 @@ use sirius_core::{
 };
 use sirius_global_sdk::OriginPolicy;
 use sirius_net::{authorization::CdnAuthorization, download::Network};
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// The bundle of a configuration that names none. It is the one of JP.
+pub const DEFAULT_PROTOCOL_DIRECTORY: &str = "protocol/sirius/1.0.4";
+const DEFAULT_GLOBAL_PROTOCOL_DIRECTORY: &str = "protocol/global/1.0.3";
+
+/// The bundle for a region whose configuration names `configured`. The default is of no use to a
+/// Global region, which gets the bundle of its own family instead.
+pub fn protocol_directory(region: Region, configured: &Path) -> PathBuf {
+    match region.family() {
+        Family::Global if configured == Path::new(DEFAULT_PROTOCOL_DIRECTORY) => {
+            DEFAULT_GLOBAL_PROTOCOL_DIRECTORY.into()
+        }
+        Family::Jp | Family::Global | Family::Cn => configured.into(),
+    }
+}
 
 /// The part of a region that concerns the game, under the names of its configuration keys.
 /// Credentials are names of variables or files: the client reads them again with every reload.

@@ -1,7 +1,12 @@
 # Contract samples
 
 These files hold what other programs, other releases and stored data expect of this service.
-All data is synthetic. The tests in `src/tests/golden/contracts/` read them.
+All data is synthetic.
+
+The tests read them through `sirius_testkit::contracts`. A message or a document of one crate is
+tested in that crate, for example in `crates/sirius-internal/tests/contracts.rs`; the configuration
+keys in `src/config/tests/contracts/`, and what a whole service answers in
+`src/assembly/tests/contracts/`.
 
 | Files | What they pin |
 | --- | --- |

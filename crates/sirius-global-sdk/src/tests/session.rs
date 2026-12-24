@@ -3,8 +3,9 @@
 use crate::{SdkAccount, SdkSession, SdkSessions};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
-use serde_json::json;
+use serde_json::{json, Value};
 use sirius_core::{error::AppError, files::private_options};
+use sirius_testkit::contracts::vector;
 use std::{io::Write, path::Path, sync::Arc, time::Duration};
 
 /// The identity of `sdk_session` in `tests/fixtures/contracts/vectors.json`, where an independent
@@ -180,4 +181,28 @@ async fn processes_take_turns_with_the_lock_beside_the_sdk_session_file() {
     let memory = SdkSessions::open(None).unwrap();
     let memory = memory.session(&account("", None));
     assert!(memory.exclusive(soon()).await.unwrap().is_none());
+}
+
+/// Another name would forget the persisted SDK session of every identity.
+#[test]
+fn sdk_session_file_name_matches_the_independent_vector() {
+    let vector = vector("sdk_session");
+    let text = |name: &str| vector[name].as_str().unwrap().to_owned();
+    let directory = tempfile::tempdir().unwrap();
+    let sessions = SdkSessions::open(Some(directory.path())).unwrap();
+    let account = SdkAccount {
+        uid: text("uid"),
+        access_key: text("access_key"),
+        id_token: "synthetic".into(),
+        mid: None,
+    };
+    sessions.session(&account).validated(account);
+    let file = directory.path().join(text("file"));
+    let persisted: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(persisted["schema"], 1);
+    assert_eq!(persisted["uid"], vector["uid"]);
+    assert_eq!(
+        persisted["access_key_fingerprint"],
+        vector["access_key_fingerprint"]
+    );
 }

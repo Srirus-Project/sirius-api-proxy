@@ -9,6 +9,7 @@
 
 pub mod capture;
 pub mod cdn;
+pub mod contracts;
 pub mod env;
 pub mod files;
 pub mod game_server;
@@ -21,6 +22,7 @@ pub mod peer;
 pub mod postgres;
 pub mod protocol;
 pub mod proxy;
+pub mod recorder;
 pub mod redis;
 pub mod relay;
 pub mod replies;

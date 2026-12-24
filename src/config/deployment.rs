@@ -4,22 +4,26 @@ use super::{
     validate::process_sections,
     Config,
 };
-use crate::error::AppError;
 use serde::Deserialize;
+use sirius_core::{
+    error::AppError,
+    region::{is_deprecated_alias, note_deprecated_alias, Region},
+};
+use sirius_http::{access_log, compression, listener::TlsConfig};
 use std::{collections::BTreeMap, net::SocketAddr};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MultiConfig {
     #[serde(default)]
-    pub logging: Option<crate::application_log::Config>,
+    pub logging: Option<sirius_telemetry::Config>,
     pub listen: SocketAddr,
     #[serde(default)]
-    pub tls: Option<crate::server::TlsConfig>,
+    pub tls: Option<TlsConfig>,
     #[serde(default)]
-    pub access_log: Option<crate::access_log::Config>,
+    pub access_log: Option<access_log::Config>,
     #[serde(default)]
-    pub http_compression: Option<crate::http_compression::Config>,
+    pub http_compression: Option<compression::Config>,
     #[serde(deserialize_with = "region_map")]
     pub regions: BTreeMap<String, Config>,
 }
@@ -30,19 +34,15 @@ fn region_map<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<String, Config>, D::Error> {
     let mut regions = BTreeMap::<String, Config>::deserialize(deserializer)?;
-    if let Some(alias) = regions
-        .keys()
-        .find(|key| crate::region::is_deprecated_alias(key))
-        .cloned()
-    {
-        if regions.contains_key(crate::region::Region::Hk.name()) {
+    if let Some(alias) = regions.keys().find(|key| is_deprecated_alias(key)).cloned() {
+        if regions.contains_key(Region::Hk.name()) {
             return Err(serde::de::Error::custom(
                 "configure the hk region once; its deprecated alias duplicates it",
             ));
         }
-        crate::region::note_deprecated_alias();
+        note_deprecated_alias();
         if let Some(config) = regions.remove(&alias) {
-            regions.insert(crate::region::Region::Hk.name().into(), config);
+            regions.insert(Region::Hk.name().into(), config);
         }
     }
     Ok(regions)
@@ -56,10 +56,10 @@ pub enum DeploymentConfig {
 /// What a process has once, whatever the number of its regions.
 pub(crate) struct Process<'a> {
     pub listen: SocketAddr,
-    pub tls: Option<&'a crate::server::TlsConfig>,
-    pub access_log: Option<&'a crate::access_log::Config>,
+    pub tls: Option<&'a TlsConfig>,
+    pub access_log: Option<&'a access_log::Config>,
     /// For the public API routes of every region.
-    pub http_compression: Option<&'a crate::http_compression::Config>,
+    pub http_compression: Option<&'a compression::Config>,
     /// Whether the paths of a region name it.
     pub regional_paths: bool,
 }

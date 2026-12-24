@@ -1,6 +1,7 @@
 //! `master-db-import` and `master-db-migrate`: copy installed snapshots into PostgreSQL, from a
 //! configuration file of their own.
 use super::{print, Outcome};
+use crate::config::warn_deprecated_alias;
 use sirius_master_db::Import;
 use std::{error::Error, fs::File, io::Read};
 
@@ -36,6 +37,6 @@ fn read(args: &[&str]) -> Result<Import, Box<dyn Error>> {
         return Err("database configuration too large".into());
     }
     let import = yaml_serde::from_slice(&bytes).map_err(|_| "invalid database configuration")?;
-    crate::region::warn_deprecated_alias();
+    warn_deprecated_alias();
     Ok(import)
 }

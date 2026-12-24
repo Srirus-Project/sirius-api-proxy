@@ -1,5 +1,5 @@
 //! Where the configuration of the service is, and how its text becomes a [`DeploymentConfig`].
-use super::DeploymentConfig;
+use super::{warn_deprecated_alias, DeploymentConfig};
 use std::{error::Error, path::PathBuf};
 
 /// The file with the configuration of the service. Its commands read the same one.
@@ -13,7 +13,7 @@ pub(crate) fn config_path() -> PathBuf {
 pub(crate) fn read() -> Result<DeploymentConfig, Box<dyn Error>> {
     let deployment = DeploymentConfig::parse(&std::fs::read_to_string(config_path())?)?;
     deployment.check_environment()?;
-    crate::region::warn_deprecated_alias();
+    warn_deprecated_alias();
     Ok(deployment)
 }
 

@@ -3,15 +3,14 @@
 use super::{print, Outcome, USAGE};
 use crate::{
     assembly::{for_command, master_updater},
-    config,
-    master_sync::Syncer,
-    region::warn_deprecated_alias,
+    config::{self, warn_deprecated_alias},
 };
 use sirius_core::region::Region;
 use sirius_master::{
     decoder::{key_from_hex, MasterDecoder},
     import::import_directory_for_region,
 };
+use sirius_master_pipeline::sync::Syncer;
 use std::{error::Error, path::Path};
 
 pub async fn update() -> Outcome {

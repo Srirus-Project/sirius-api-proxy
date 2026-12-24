@@ -3,12 +3,15 @@
 mod accounts;
 mod client_tokens;
 mod dispatch_admin;
+mod dispatch_documents;
+mod error_table;
 mod master_database;
 mod master_files;
 mod master_history;
 mod master_sync;
 mod node_routing;
 mod peer;
+mod peer_samples;
 mod players;
 mod service;
 mod support;

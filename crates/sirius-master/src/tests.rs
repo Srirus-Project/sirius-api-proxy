@@ -2,6 +2,7 @@
 
 mod admission;
 mod bundle;
+mod contracts;
 mod history;
 mod import;
 mod modules;

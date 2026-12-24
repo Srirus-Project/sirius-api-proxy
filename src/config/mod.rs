@@ -14,17 +14,21 @@
 
 pub(crate) mod credentials;
 mod deployment;
+mod deprecated_alias;
+#[cfg(test)]
+pub(crate) mod fixtures;
 mod load;
 mod region;
+#[cfg(test)]
+mod tests;
 mod validate;
 
 #[cfg(test)]
 pub(crate) use deployment::MultiConfig;
 pub(crate) use deployment::{DeploymentConfig, Process};
+pub(crate) use deprecated_alias::warn_deprecated_alias;
 pub(crate) use load::{config_path, read};
 pub(crate) use region::Config;
-#[cfg(test)]
-pub(crate) use region::{default_global_protocol_directory, default_protocol_directory};
 
 /// The version of this program. The crates of this workspace have none of their own.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
