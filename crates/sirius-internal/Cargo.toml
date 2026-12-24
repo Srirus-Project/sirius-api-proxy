@@ -30,4 +30,6 @@ uuid.workspace = true
 [dev-dependencies]
 sirius-testkit.workspace = true
 axum.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+bytes.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }

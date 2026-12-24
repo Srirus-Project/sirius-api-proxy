@@ -8,6 +8,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sirius_core::{scope::Scope, secret::secret};
+pub use sirius_internal::hint::UpdateHint;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 #[derive(Clone, Deserialize)]
@@ -78,13 +79,6 @@ impl From<MasterError> for Error {
     fn from(_: MasterError) -> Self {
         Self::Storage
     }
-}
-/// A wakeup hint only; the configured owner manifest remains authoritative.
-#[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateHint {
-    pub scope: Scope,
-    pub content_sha256: String,
 }
 pub struct Syncer {
     config: Config,

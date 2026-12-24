@@ -3,7 +3,7 @@ use crate::{
     config::{Config, USER_AGENT},
     error::AppError,
     global_sdk::OriginPolicy,
-    resources::{self, ResourceSnapshot},
+    resources,
 };
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -14,12 +14,13 @@ use hyper_util::{
     client::legacy::Client,
     rt::{TokioExecutor, TokioTimer},
 };
-use serde::Serialize;
 use serde_json::{json, Value};
 pub use sirius_core::rpc::*;
 use sirius_core::{
     digest::digest, names::safe_version, secret::secret, single_flight::SingleFlight,
 };
+pub use sirius_internal::observation::Observation;
+use sirius_internal::{hint::UpdateHint, peer, snapshot::ResourceSnapshot};
 use sirius_net::{authorization::CdnAuthorization, proxy::http_proxy};
 use std::{
     collections::BTreeMap,
@@ -33,17 +34,6 @@ use crate::{
     path_health::{Outcome, PathHealth, Ticket},
 };
 
-#[derive(Clone, Default, Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Observation {
-    pub observed_at: Option<DateTime<Utc>>,
-    pub grpc_status: Option<u16>,
-    pub application_code: Option<String>,
-    pub server_time: Option<String>,
-    pub maintenance: bool,
-    pub master_version: Option<String>,
-    pub resource_version: Option<String>,
-}
 struct State {
     master_git: Value,
     master_database: Value,
@@ -441,10 +431,7 @@ impl GameClient {
     pub fn environment(&self) -> &str {
         &self.config.environment
     }
-    pub(crate) fn request_master_sync(
-        &self,
-        hint: &crate::master_sync::UpdateHint,
-    ) -> Result<(), AppError> {
+    pub(crate) fn request_master_sync(&self, hint: &UpdateHint) -> Result<(), AppError> {
         if self.config.master_sync.is_none() {
             return Err(AppError::MasterUnavailable);
         }
@@ -738,7 +725,7 @@ impl GameClient {
     }
     pub async fn public_query(
         self: &Arc<Self>,
-        operation: crate::peer::Operation,
+        operation: peer::Operation,
     ) -> crate::node_routing::Execution {
         if let Some(router) = &self.node_routing {
             return router.call(self, operation).await;
@@ -754,13 +741,13 @@ impl GameClient {
     }
     pub async fn public_call(
         self: &Arc<Self>,
-        operation: crate::peer::Operation,
+        operation: peer::Operation,
     ) -> Result<Value, AppError> {
         self.public_query(operation).await.result
     }
-    pub fn peer_identity(&self) -> Result<crate::peer::Identity, AppError> {
-        Ok(crate::peer::Identity {
-            contract_version: 1,
+    pub fn peer_identity(&self) -> Result<peer::Identity, AppError> {
+        Ok(peer::Identity {
+            contract_version: peer::CONTRACT_VERSION,
             region: self.region(),
             environment: self.environment().into(),
             platform: self.platform(),

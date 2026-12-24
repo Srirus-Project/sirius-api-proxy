@@ -8,7 +8,6 @@ mod global_accounts;
 mod login_config;
 mod path_faults;
 mod path_health;
-mod peer_transport;
 mod player_login;
 mod protocol_reload;
 mod response_cache;
