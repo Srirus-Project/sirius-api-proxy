@@ -1,8 +1,6 @@
 //! What the internal routes of the API report about its Master workers.
 
-use super::{
-    assert_recorded, contract_scope, master_postgres::test_database, master_store, stable,
-};
+use super::{assert_recorded, contract_scope, master_store, stable};
 use crate::{
     api,
     config::Config,
@@ -11,8 +9,8 @@ use crate::{
     tests::support::{
         api_region, cdn_fixture, cdn_reply, fixture, idle_region, maintenance_reply,
         master_fixture, master_sync_settings, master_updater, peer_http_server, regional_config,
-        remote_master_config, remote_master_manifest, standalone_registry_config, Reply,
-        POSTGRES_TEST_LOCK,
+        remote_master_config, remote_master_manifest, standalone_registry_config, test_database,
+        Reply, POSTGRES_TEST_LOCK,
     },
 };
 use serde_json::{Map, Value};

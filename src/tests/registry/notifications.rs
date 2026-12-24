@@ -2,9 +2,8 @@
 
 use super::registry_owner_wait;
 use crate::tests::support::{
-    master_database_config, master_fixture, notification_policy, peer_http_server,
-    registry_fixture, registry_owner_config, served_hash, standalone_registry_config,
-    POSTGRES_TEST_LOCK,
+    master_fixture, notification_policy, peer_http_server, registry_fixture, registry_owner_config,
+    served_hash, standalone_registry_config, test_database, POSTGRES_TEST_LOCK,
 };
 use serde_json::Value;
 use std::{
@@ -172,8 +171,7 @@ async fn registry_notifications_never_announce_unpublished_database_content() {
     let output = local.path().join("master");
     let mut cfg = registry_owner_config(origin, output.clone());
     cfg.scope = upstream.scope.clone();
-    let mut database = master_database_config();
-    database.port = sirius_testkit::postgres::port();
+    let database = test_database();
     cfg.backend = service::Backend::Postgres {
         connection: database.clone(),
     };

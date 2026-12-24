@@ -4,8 +4,8 @@ use crate::{
     api,
     region_runtime::{publication_hub, RegionRuntime},
     tests::support::{
-        config, idle_region, master_database_config, master_fixture, regional_config,
-        registry_fixture, registry_scope, table_admission_get, POSTGRES_TEST_LOCK,
+        config, idle_region, master_fixture, regional_config, registry_fixture, registry_scope,
+        table_admission_get, test_database, POSTGRES_TEST_LOCK,
     },
 };
 use http_body_util::BodyExt;
@@ -42,8 +42,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
     let version_suffix = uuid::Uuid::new_v4().simple().to_string();
     let mut cfg = regional_config(crate::region::Region::Jp);
     cfg.master_directory = Some(source.clone());
-    let mut connection = master_database_config();
-    connection.port = sirius_testkit::postgres::port();
+    let connection = test_database();
     cfg.master_database = Some(worker::Config {
         connection: connection.clone(),
         interval_seconds: 10,
@@ -217,8 +216,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
     let mut cfg = regional_config(crate::region::Region::Jp);
     cfg.environment = format!("reader-{}", uuid::Uuid::new_v4().simple());
     cfg.master_directory = Some(source.clone());
-    let mut connection = master_database_config();
-    connection.port = sirius_testkit::postgres::port();
+    let connection = test_database();
     cfg.master_database = Some(crate::master_database_worker::Config {
         connection: connection.clone(),
         interval_seconds: 86400,

@@ -107,12 +107,19 @@ pub(crate) async fn wait_git_status(
     .unwrap()
 }
 
+/// Valid settings for tests that reach no server or name another port.
 pub(crate) fn master_database_config() -> crate::master_database::Config {
     sirius_master_db::fixtures::local_config(
         postgres::DATABASE,
         postgres::USER,
         postgres::PASSWORD_ENV,
     )
+}
+/// The server of the ignored tests.
+pub(crate) fn test_database() -> crate::master_database::Config {
+    let mut config = master_database_config();
+    config.port = postgres::port();
+    config
 }
 
 /// Anonymous Global Master updater against a local mock CDN root.

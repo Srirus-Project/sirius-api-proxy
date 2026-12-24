@@ -2,8 +2,8 @@
 
 use super::registry_owner_wait;
 use crate::tests::support::{
-    master_database_config, master_fixture, peer_http_server, registry_fixture,
-    registry_owner_config, standalone_registry_config, POSTGRES_TEST_LOCK,
+    master_fixture, peer_http_server, registry_fixture, registry_owner_config,
+    standalone_registry_config, test_database, POSTGRES_TEST_LOCK,
 };
 use hyper::Request;
 use serde_json::Value;
@@ -195,8 +195,7 @@ async fn standalone_registry_owner_database_failure_retry_and_canceled_publish()
     let output = local.path().join("master");
     let mut cfg = registry_owner_config(origin, output.clone());
     cfg.scope = upstream.scope.clone();
-    let mut database = master_database_config();
-    database.port = sirius_testkit::postgres::port();
+    let database = test_database();
     cfg.backend = service::Backend::Postgres {
         connection: database.clone(),
     };
@@ -456,8 +455,7 @@ async fn registry_local_publication_database_without_source_deduplicates() {
     let (_root, input, source, _) = registry_fixture();
     let mut cfg = registry_owner_config("http://127.0.0.1:1".into(), source.clone());
     cfg.scope.environment = format!("local-publisher-{}", uuid::Uuid::new_v4().simple());
-    let mut database = master_database_config();
-    database.port = sirius_testkit::postgres::port();
+    let database = test_database();
     cfg.backend = service::Backend::Postgres {
         connection: database.clone(),
     };

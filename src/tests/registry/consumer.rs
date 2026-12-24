@@ -3,9 +3,9 @@
 use crate::{
     region_runtime::publication_hub,
     tests::support::{
-        compression_on, decoded, large_registry_fixture, master_database_config, master_fixture,
-        master_sync_config, negotiated, peer_http_server, registry_fixture, registry_owner_config,
-        standalone_registry_config, varies_on_encoding, POSTGRES_TEST_LOCK,
+        compression_on, decoded, large_registry_fixture, master_fixture, master_sync_config,
+        negotiated, peer_http_server, registry_fixture, registry_owner_config,
+        standalone_registry_config, test_database, varies_on_encoding, POSTGRES_TEST_LOCK,
     },
 };
 use hyper::Request;
@@ -210,8 +210,7 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
     let _guard = POSTGRES_TEST_LOCK.lock().await;
     use crate::{master_database as db, master_registry as registry, registry_service as service};
     use sqlx::Connection;
-    let mut connection = master_database_config();
-    connection.port = sirius_testkit::postgres::port();
+    let mut connection = test_database();
     let (_root, _input, source, _) = registry_fixture();
     let mut cfg = standalone_registry_config(source.clone());
     cfg.scope.environment = format!("registry-{}", uuid::Uuid::new_v4().simple());

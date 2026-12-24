@@ -1,8 +1,8 @@
 //! What each service announces to its consumers, and the request that carries it.
 
 use super::{
-    assert_recorded, contract_scope, master_postgres::test_database,
-    master_routes::unreachable_database, master_store, recorder::Recorder,
+    assert_recorded, contract_scope, master_routes::unreachable_database, master_store,
+    recorder::Recorder,
 };
 use crate::{
     region::Region,
@@ -10,7 +10,7 @@ use crate::{
     registry_service::Backend,
     tests::support::{
         notification_policy, regional_config, registry_owner_config, standalone_registry_config,
-        POSTGRES_TEST_LOCK,
+        test_database, POSTGRES_TEST_LOCK,
     },
 };
 use serde_json::{json, Value};

@@ -7,17 +7,12 @@ use super::{
 };
 use crate::{
     master_database as db,
-    tests::support::{master_database_config, POSTGRES_TEST_LOCK},
+    tests::support::{test_database, POSTGRES_TEST_LOCK},
 };
 use serde_json::{json, Map, Value};
 
 const RECORD: &str = "master-routes-postgres.json";
 
-pub(super) fn test_database() -> db::Config {
-    let mut connection = master_database_config();
-    connection.port = sirius_testkit::postgres::port();
-    connection
-}
 /// Migrates the store into its own scope. The plan never changes, so a second run against the
 /// same database finds its receipt and the same rows.
 async fn migrated() -> Services {

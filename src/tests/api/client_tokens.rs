@@ -3,7 +3,7 @@
 use crate::{
     api,
     tests::support::{
-        client_auth_config, client_token, config, idle_region, master_database_config, CLIENT_KEY,
+        client_auth_config, client_token, config, idle_region, test_database, CLIENT_KEY,
         POSTGRES_TEST_LOCK,
     },
 };
@@ -116,9 +116,7 @@ async fn client_tokens_check_credentials_region_grants_and_cache_against_postgre
     let _guard = POSTGRES_TEST_LOCK.lock().await;
     use axum::body::Body;
     use sqlx::Connection;
-    let port = sirius_testkit::postgres::port();
-    let mut database = master_database_config();
-    database.port = port;
+    let database = test_database();
     let mut conn = sqlx::PgConnection::connect_with(&database.options().unwrap())
         .await
         .unwrap();
@@ -141,7 +139,7 @@ async fn client_tokens_check_credentials_region_grants_and_cache_against_postgre
     };
     let build = |cache_seconds: u64| {
         let mut cfg = config();
-        let mut auth = client_auth_config(port);
+        let mut auth = client_auth_config(database.port);
         auth.cache_seconds = cache_seconds;
         cfg.client_auth = Some(auth);
         let region = idle_region(&cfg);

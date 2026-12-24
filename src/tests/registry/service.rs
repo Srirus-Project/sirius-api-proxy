@@ -1,9 +1,8 @@
 //! Routes, admission and bundles of both backends.
 
 use crate::tests::support::{
-    conditional_get, master_database_config, master_fixture, registry_fixture, registry_scope,
-    standalone_registry_config, table_admission_get, unpack_master_bundle, BUNDLE_TEST_LOCK,
-    POSTGRES_TEST_LOCK,
+    conditional_get, master_fixture, registry_fixture, registry_scope, standalone_registry_config,
+    table_admission_get, test_database, unpack_master_bundle, BUNDLE_TEST_LOCK, POSTGRES_TEST_LOCK,
 };
 use http_body_util::BodyExt;
 use hyper::Request;
@@ -99,9 +98,8 @@ async fn master_bundle_postgres_http_integrity_and_retention() {
     use crate::{master_database as db, master_registry as registry, registry_service as service};
     use axum::body::{to_bytes, Body};
     use sqlx::Connection;
-    let mut connection = master_database_config();
+    let mut connection = test_database();
     connection.keep_snapshots = 1;
-    connection.port = sirius_testkit::postgres::port();
     let (_root, input, source, _) = registry_fixture();
     let mut cfg = standalone_registry_config(source.clone());
     cfg.scope.environment = format!("bundle-{}", uuid::Uuid::new_v4().simple());
