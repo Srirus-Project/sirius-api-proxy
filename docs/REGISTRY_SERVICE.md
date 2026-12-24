@@ -71,7 +71,7 @@ The service can serve files or database state written externally or by the optio
 below, and can notify consumers after the served state changes (see
 [outbound consumer notifications](#outbound-consumer-notifications)). No Sekai-specific music metadata
 or app-identity overrides are introduced. The standalone registry is covered by local tests and
-packaged-CLI smoke tests; it is not part of the yhm01 production acceptance runs.
+packaged-CLI smoke tests; it is not part of the acceptance runs in production.
 
 
 ## Verified snapshot bundles

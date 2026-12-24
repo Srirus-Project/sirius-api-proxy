@@ -172,7 +172,7 @@ state ledger. The entry endpoints return 503 once the worker has stopped, while 
 keeps answering 200 with `status: "stopped"` and `stop_reason: "asset_outbox_storage"`. Neither
 restarts a worker or erases its failure state.
 
-Released in 1.2.0 with local integration tests. The yhm01 production acceptance runs submit jobs
+Released in 1.2.0 with local integration tests. The production acceptance runs submit jobs
 directly to the asset updater, so this automatic dispatch path has not itself been exercised in a
 production deployment.
 

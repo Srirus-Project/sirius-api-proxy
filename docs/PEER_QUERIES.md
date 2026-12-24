@@ -113,7 +113,7 @@ request.
 Public query routing now uses this contract; see [NODE_ROUTING.md](NODE_ROUTING.md) for
 priorities, bounded failover and health. `unavailable_before_dispatch` is emitted only when
 account selection fails before a game request; later account errors remain ambiguous. Full
-yhm01 acceptance and release gates remain pending.
+acceptance in production and release gates remain pending.
 
 ## Outbound transport foundation
 
