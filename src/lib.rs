@@ -56,5 +56,3 @@ pub mod master_database;
 pub mod master_database_worker;
 
 pub mod registry_service;
-
-pub mod registry_owner;

@@ -5,8 +5,7 @@ use crate::{
     error::AppError,
     tests::support::{
         client_auth_config, config, global_master_config, global_snapshot_config,
-        master_sync_config, registry_owner_config, registry_scope, remote_master_config_at,
-        CLIENT_KEY,
+        master_sync_config, remote_master_config_at, CLIENT_KEY,
     },
 };
 use std::collections::BTreeMap;
@@ -343,33 +342,4 @@ fn retention_config_bounds() {
     let parsed = cfg.validate();
     cfg.master_retention = None;
     assert_eq!(parsed.is_ok(), cfg.validate().is_ok());
-    // Registry owner: retention applies only where synchronization writes snapshots.
-    let mut owner =
-        registry_owner_config("http://127.0.0.1:9".into(), directory.path().join("owner"))
-            .owner
-            .unwrap();
-    let build = |owner: &crate::registry_owner::Config| {
-        crate::registry_owner::Worker::new(crate::registry_owner::Settings {
-            policy: owner.clone(),
-            scope: registry_scope(),
-            directory: directory.path().join("owner"),
-            database: None,
-            source_token: Some("owner-read".into()),
-        })
-    };
-    owner.retention = keep(2);
-    assert!(build(&owner).is_ok());
-    owner.retention = keep(1);
-    assert!(build(&owner).is_err());
-    owner.retention = keep(2);
-    owner.source = None;
-    owner.local_interval_seconds = Some(300);
-    assert!(build(&owner).is_err());
-    let parsed: crate::registry_owner::Config =
-        yaml_serde::from_str("internal_token_env: X\nretention:\n  keep_snapshots: 5\n").unwrap();
-    assert_eq!(parsed.retention.unwrap().keep_snapshots, 5);
-    assert!(yaml_serde::from_str::<crate::registry_owner::Config>(
-        "internal_token_env: X\nretention:\n  keep: 5\n"
-    )
-    .is_err());
 }

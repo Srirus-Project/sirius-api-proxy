@@ -291,7 +291,9 @@ pub(crate) fn registry(
         own.push(secret(&connection.password_env)?);
     }
     if !distinct(&own) || secrets.consumers.iter().any(|token| own.contains(token)) {
-        return Err(registry_service::invalid());
+        return Err(AppError::Config(
+            "invalid standalone registry configuration",
+        ));
     }
     Ok(())
 }

@@ -1,26 +1,35 @@
 //! Routes, admission and bundles of both backends.
 
-use crate::tests::support::{
-    conditional_get, master_fixture, prepare_registry, prepare_registry_with, registry_fixture,
-    registry_scope, standalone_registry_config, table_admission_get, test_database,
-    unpack_master_bundle, BUNDLE_TEST_LOCK, POSTGRES_TEST_LOCK,
+use super::support::{
+    prepare_registry, prepare_registry_with, standalone_registry_config, test_database,
 };
+use crate::Backend;
+use axum::http::Request;
 use http_body_util::BodyExt;
-use hyper::Request;
 use serde_json::Value;
+use sirius_core::digest::digest;
+use sirius_master::{
+    fixtures::{master_fixture, registry_fixture, registry_scope},
+    import::import_directory,
+    published::{self, PublishedManifest},
+};
+use sirius_master_db as db;
+use sirius_testkit::{
+    http::{conditional_get, table_admission_get, unpack_master_bundle},
+    locks::{BUNDLE_TEST_LOCK, POSTGRES_TEST_LOCK},
+};
 use std::time::Duration;
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn registry_service_table_admission() {
     let _guard = BUNDLE_TEST_LOCK.lock().await;
-    use crate::master_registry as registry;
     let (_root, _input, source, _) = registry_fixture();
     let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
     let cfg = standalone_registry_config(source.clone());
-    let app = prepare_registry_with(&cfg, gate.clone()).router;
-    let manifest: registry::PublishedManifest = serde_json::from_slice(
-        &registry::manifest(&source, None, registry_scope())
+    let app = prepare_registry_with(&cfg, gate.clone()).unwrap().router;
+    let manifest: PublishedManifest = serde_json::from_slice(
+        &published::manifest(&source, None, registry_scope())
             .unwrap()
             .bytes,
     )
@@ -75,7 +84,7 @@ async fn registry_service_table_admission() {
     let bytes = held.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(
         bytes.as_ref(),
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
+        include_bytes!("../../../../tests/fixtures/master-synthetic.json")
     );
     assert_eq!(gate.available(), 1);
     let unchanged = app
@@ -94,7 +103,6 @@ async fn registry_service_table_admission() {
 async fn master_bundle_postgres_http_integrity_and_retention() {
     let _database = POSTGRES_TEST_LOCK.lock().await;
     let _bundle = BUNDLE_TEST_LOCK.lock().await;
-    use crate::{master_database as db, master_registry as registry, registry_service as service};
     use axum::body::{to_bytes, Body};
     use sqlx::Connection;
     let mut connection = test_database();
@@ -105,7 +113,7 @@ async fn master_bundle_postgres_http_integrity_and_retention() {
     let receipt = db::publish(&connection, &source, cfg.scope.clone())
         .await
         .unwrap();
-    cfg.backend = service::Backend::Postgres {
+    cfg.backend = Backend::Postgres {
         connection: connection.clone(),
     };
     let app = prepare_registry(&cfg).unwrap().router;
@@ -123,7 +131,7 @@ async fn master_bundle_postgres_http_integrity_and_retention() {
     assert_eq!(response.status(), 200);
     let etag = response.headers()["etag"].clone();
     let files = unpack_master_bundle(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap());
-    let packed: registry::PublishedManifest =
+    let packed: PublishedManifest =
         serde_json::from_slice(&files["metadata/manifest.json"]).unwrap();
     assert_eq!(
         packed.snapshot,
@@ -131,7 +139,7 @@ async fn master_bundle_postgres_http_integrity_and_retention() {
     );
     packed.validate(&cfg.scope).unwrap();
     assert_eq!(
-        registry::digest(&files["tables/MasterFixture.json"]),
+        digest(&files["tables/MasterFixture.json"]),
         packed.files[0].sha256
     );
     let mut conn = sqlx::PgConnection::connect_with(&connection.options().unwrap())
@@ -157,7 +165,7 @@ async fn master_bundle_postgres_http_integrity_and_retention() {
         serde_json::to_vec(&next).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     db::publish(&connection, &source, cfg.scope.clone())
         .await
         .unwrap();
@@ -171,7 +179,7 @@ async fn master_bundle_postgres_http_integrity_and_retention() {
         .unwrap();
     assert_eq!(current.status(), 200);
     let files = unpack_master_bundle(&to_bytes(current.into_body(), 1024 * 1024).await.unwrap());
-    let packed: registry::PublishedManifest =
+    let packed: PublishedManifest =
         serde_json::from_slice(&files["metadata/manifest.json"]).unwrap();
     assert_eq!(packed.version, "after-bundle");
 }

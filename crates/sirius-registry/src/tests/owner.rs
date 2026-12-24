@@ -1,12 +1,20 @@
 //! Synchronization and local publication by the registry itself.
 
-use super::registry_owner_wait;
-use crate::tests::support::{
-    master_fixture, peer_http_server, prepare_registry, registry_fixture, registry_owner_config,
-    standalone_registry_config, test_database, POSTGRES_TEST_LOCK,
+use super::support::{
+    prepare_registry, registry_owner_config, registry_owner_wait, standalone_registry_config,
+    test_database,
 };
-use hyper::Request;
+use crate::Backend;
+use axum::http::Request;
 use serde_json::Value;
+use sirius_internal::hint::UpdateHint;
+use sirius_master::{
+    fixtures::{master_fixture, registry_fixture},
+    import::import_directory,
+    published,
+};
+use sirius_master_db as db;
+use sirius_testkit::{http::peer_http_server, locks::POSTGRES_TEST_LOCK};
 use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
 
@@ -118,14 +126,14 @@ async fn standalone_registry_owner_start_hint_recovery_auth_and_shutdown() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     mode.store(0, Ordering::SeqCst);
-    let mut hint = crate::master_sync::UpdateHint {
+    let mut hint = UpdateHint {
         scope: cfg.scope.clone(),
         content_sha256: "0".repeat(64),
     };
     hint.scope.environment = "wrong".into();
-    let hint_request = |hint: &crate::master_sync::UpdateHint| {
+    let hint_request = |hint: &UpdateHint| {
         Request::post("/internal/v1/master-data/sync")
             .header("authorization", "Bearer registry-admin")
             .header("content-type", "application/json")
@@ -167,15 +175,6 @@ async fn standalone_registry_owner_start_hint_recovery_auth_and_shutdown() {
     assert_eq!(worker.status().await["status"], "stopped");
     server.abort();
     let mut bad = cfg.clone();
-    std::env::set_var(
-        &bad.owner.as_ref().unwrap().internal_token_env,
-        "registry-read",
-    );
-    assert!(prepare_registry(&bad).is_err());
-    std::env::set_var(
-        &bad.owner.as_ref().unwrap().internal_token_env,
-        "registry-admin",
-    );
     bad.owner.as_mut().unwrap().staging_directory = Some(output);
     assert!(prepare_registry(&bad).is_err());
 }
@@ -184,7 +183,6 @@ async fn standalone_registry_owner_start_hint_recovery_auth_and_shutdown() {
 #[ignore = "requires isolated PostgreSQL and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn standalone_registry_owner_database_failure_retry_and_canceled_publish() {
     let _guard = POSTGRES_TEST_LOCK.lock().await;
-    use crate::{master_database as db, registry_service as service};
     use sqlx::Connection;
     let (_root, input, source, _) = registry_fixture();
     let mut upstream = standalone_registry_config(source.clone());
@@ -195,7 +193,7 @@ async fn standalone_registry_owner_database_failure_retry_and_canceled_publish()
     let mut cfg = registry_owner_config(origin, output.clone());
     cfg.scope = upstream.scope.clone();
     let database = test_database();
-    cfg.backend = service::Backend::Postgres {
+    cfg.backend = Backend::Postgres {
         connection: database.clone(),
     };
     cfg.owner.as_mut().unwrap().staging_directory = Some(output.clone());
@@ -218,7 +216,7 @@ async fn standalone_registry_owner_database_failure_retry_and_canceled_publish()
         serde_json::to_vec(&next).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     worker.refresh();
     let failed = registry_owner_wait(&worker, "failed").await;
     assert_eq!(failed["error_code"], "database_publish_failed");
@@ -227,7 +225,7 @@ async fn standalone_registry_owner_database_failure_retry_and_canceled_publish()
     let document = reader.document(&cfg.scope, None, None).await.unwrap();
     let saved: Value = serde_json::from_slice(&document.bytes).unwrap();
     assert_eq!(saved["content_sha256"], old);
-    let local_current = crate::master_registry::manifest(&output, None, cfg.scope.clone()).unwrap();
+    let local_current = published::manifest(&output, None, cfg.scope.clone()).unwrap();
     let local_current: Value = serde_json::from_slice(&local_current.bytes).unwrap();
     assert_eq!(local_current["version"], next.version);
     sqlx::query(
@@ -372,7 +370,7 @@ async fn registry_local_publication_requires_admin_and_verifies_without_installi
         serde_json::to_vec(&next).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
     assert_eq!(
         app.clone()
@@ -449,12 +447,11 @@ async fn registry_local_publication_does_not_contact_a_failing_source() {
 #[ignore = "requires isolated PostgreSQL and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn registry_local_publication_database_without_source_deduplicates() {
     let _guard = POSTGRES_TEST_LOCK.lock().await;
-    use crate::{master_database as db, registry_service as service};
     let (_root, input, source, _) = registry_fixture();
     let mut cfg = registry_owner_config("http://127.0.0.1:1".into(), source.clone());
     cfg.scope.environment = format!("local-publisher-{}", uuid::Uuid::new_v4().simple());
     let database = test_database();
-    cfg.backend = service::Backend::Postgres {
+    cfg.backend = Backend::Postgres {
         connection: database.clone(),
     };
     cfg.owner.as_mut().unwrap().source = None;
@@ -474,7 +471,7 @@ async fn registry_local_publication_database_without_source_deduplicates() {
         serde_json::to_vec(&next).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
     worker.publish_local();
     let ready = tokio::time::timeout(Duration::from_secs(3), async {

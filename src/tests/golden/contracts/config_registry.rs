@@ -29,7 +29,7 @@ fn registry(c: &Config) -> Value {
             }),
         },
         owner = owner.as_ref().map(|c| {
-            fields!(c, crate::registry_owner::Config {
+            fields!(c, sirius_registry::OwnerConfig {
                 source = source.as_ref().map(sections::master_sync),
                 local_interval_seconds,
                 internal_token_env,

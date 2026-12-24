@@ -1,18 +1,29 @@
 //! A game service that synchronizes from the registry.
 
-use crate::tests::support::{
-    compression_on, decoded, large_registry_fixture, master_fixture, master_sync_config,
-    negotiated, peer_http_server, prepare_registry, publication_hub, region_syncer,
-    registry_fixture, registry_owner_config, standalone_registry_config, test_database,
-    varies_on_encoding, POSTGRES_TEST_LOCK,
+use super::support::{
+    consumer, prepare_registry, registry_owner_config, standalone_registry_config, test_database,
+    SERVICE, VERSION,
 };
-use hyper::Request;
+use crate::{Backend, Config};
+use axum::http::Request;
 use serde_json::Value;
+use sirius_core::{digest::digest, region::Region};
+use sirius_http::compression;
+use sirius_master::{
+    fixtures::{large_registry_fixture, master_fixture, registry_fixture, registry_scope},
+    import::import_directory,
+    published::PublishedManifest,
+    store::read_current,
+};
+use sirius_master_db as db;
+use sirius_testkit::{
+    http::{decoded, negotiated, peer_http_server, varies_on_encoding},
+    locks::POSTGRES_TEST_LOCK,
+};
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
-    use crate::{master_registry as registry, registry_service as service};
     use axum::body::{to_bytes, Body};
     let (_root, input, source, _) = registry_fixture();
     let cfg = standalone_registry_config(source.clone());
@@ -44,7 +55,7 @@ async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
     };
     let response = app.clone().oneshot(request()).await.unwrap();
     assert_eq!(response.status(), 200);
-    let manifest: registry::PublishedManifest =
+    let manifest: PublishedManifest =
         serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
             .unwrap();
     manifest.validate(&cfg.scope).unwrap();
@@ -69,12 +80,11 @@ async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
             .await
             .unwrap()
             .as_ref(),
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
+        include_bytes!("../../../../tests/fixtures/master-synthetic.json")
     );
     let (origin, server) = peer_http_server(app.clone()).await;
-    let consumer = tempfile::tempdir().unwrap();
-    let consumer_config = master_sync_config(origin, consumer.path().join("master"));
-    let sync = region_syncer(&consumer_config, publication_hub(&consumer_config));
+    let installed = tempfile::tempdir().unwrap();
+    let sync = consumer(origin, registry_scope(), installed.path().join("master"));
     assert_eq!(sync.update_once().await.unwrap()["action"], "updated");
     assert_eq!(sync.update_once().await.unwrap()["action"], "unchanged");
     let (mut next, decoder, _) = master_fixture();
@@ -84,7 +94,7 @@ async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
         serde_json::to_vec(&next).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     assert_eq!(
         sync.update_once().await.unwrap()["receipt"]["version"],
         "standalone-v2"
@@ -123,14 +133,10 @@ async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
     );
     server.abort();
     let mut bad = cfg.clone();
-    bad.scope.region = crate::region::Region::Cn;
+    bad.scope.region = Region::Cn;
     assert!(prepare_registry(&bad).is_err());
     // A Global registry is valid, but never serves this JP directory under its own scope.
-    for region in [
-        crate::region::Region::Hk,
-        crate::region::Region::En,
-        crate::region::Region::Kr,
-    ] {
+    for region in [Region::Hk, Region::En, Region::Kr] {
         let mut other = cfg.clone();
         other.scope.region = region;
         other.regional_paths = true;
@@ -190,14 +196,14 @@ async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
             .unwrap()
     };
     let first = health(app.clone()).await;
-    assert_eq!(first["service"], "sirius-master-registry");
-    assert_eq!(first["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(first["service"], SERVICE);
+    assert_eq!(first["version"], VERSION);
     let second = health(app).await;
     assert!(second["uptime_secs"].as_u64().unwrap() >= first["uptime_secs"].as_u64().unwrap());
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("invalid.yaml");
     std::fs::write(&path, vec![b' '; 65537]).unwrap();
-    assert!(service::Config::load(&path).is_err());
+    assert!(Config::load(&path).is_err());
 }
 
 #[tokio::test]
@@ -205,7 +211,6 @@ async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
 async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
     use axum::body::{to_bytes, Body};
     let _guard = POSTGRES_TEST_LOCK.lock().await;
-    use crate::{master_database as db, master_registry as registry, registry_service as service};
     use sqlx::Connection;
     let mut connection = test_database();
     let (_root, _input, source, _) = registry_fixture();
@@ -214,7 +219,7 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
     db::publish(&connection, &source, cfg.scope.clone())
         .await
         .unwrap();
-    cfg.backend = service::Backend::Postgres {
+    cfg.backend = Backend::Postgres {
         connection: connection.clone(),
     };
     // No local Master directory or proto path participates in serving the database.
@@ -232,7 +237,7 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    let manifest: registry::PublishedManifest =
+    let manifest: PublishedManifest =
         serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
             .unwrap();
     assert_eq!(
@@ -252,7 +257,7 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
             .await
             .unwrap()
             .as_ref(),
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
+        include_bytes!("../../../../tests/fixtures/master-synthetic.json")
     );
     for p in [
         format!(
@@ -266,16 +271,14 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
     ] {
         let reply = app.clone().oneshot(auth(&p)).await.unwrap();
         assert_eq!(reply.status(), 200);
-        let pinned: registry::PublishedManifest =
+        let pinned: PublishedManifest =
             serde_json::from_slice(&to_bytes(reply.into_body(), 1024 * 1024).await.unwrap())
                 .unwrap();
         assert_eq!(pinned.snapshot, manifest.snapshot);
     }
     let (origin, server) = peer_http_server(app.clone()).await;
-    let consumer = tempfile::tempdir().unwrap();
-    let mut cc = master_sync_config(origin, consumer.path().join("master"));
-    cc.environment = cfg.scope.environment.clone();
-    let sync = region_syncer(&cc, publication_hub(&cc));
+    let installed = tempfile::tempdir().unwrap();
+    let sync = consumer(origin, cfg.scope.clone(), installed.path().join("master"));
     assert_eq!(sync.update_once().await.unwrap()["action"], "updated");
     assert_eq!(sync.update_once().await.unwrap()["action"], "unchanged");
     let key = serde_json::to_string(&cfg.scope).unwrap();
@@ -315,7 +318,7 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
     assert!(entry["published_at"].is_string());
     server.abort();
     connection.port = 1;
-    cfg.backend = service::Backend::Postgres { connection };
+    cfg.backend = Backend::Postgres { connection };
     let app = prepare_registry(&cfg).unwrap().router;
     assert_eq!(
         app.oneshot(auth("/api/v1/master-data/manifest"))
@@ -329,9 +332,9 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
 #[tokio::test]
 async fn standalone_registry_compression_public_only() {
     let (_root, source, receipt, table) = large_registry_fixture();
-    let sha = sirius_core::digest::digest(&table);
+    let sha = digest(&table);
     let mut cfg = standalone_registry_config(source.clone());
-    cfg.http_compression = compression_on();
+    cfg.http_compression = Some(compression::Config { enabled: true });
     let app = prepare_registry(&cfg).unwrap().router;
     let read = ("authorization", "Bearer owner-read");
     let zstd = ("accept-encoding", "zstd");
@@ -339,8 +342,7 @@ async fn standalone_registry_compression_public_only() {
         negotiated(&app, "GET", "/api/v1/master-data/manifest", &[read, zstd]).await;
     assert_eq!(status, 200);
     assert!(varies_on_encoding(&headers));
-    let manifest: crate::master_registry::PublishedManifest =
-        serde_json::from_slice(&decoded(&headers, &bytes)).unwrap();
+    let manifest: PublishedManifest = serde_json::from_slice(&decoded(&headers, &bytes)).unwrap();
     assert_eq!(manifest.snapshot, receipt.snapshot);
     let (status, headers, bytes) = negotiated(
         &app,
@@ -366,12 +368,11 @@ async fn standalone_registry_compression_public_only() {
     assert!(headers.get("content-encoding").is_none() && headers.get("vary").is_none());
     // The real consumer sends no Accept-Encoding, receives identity and installs exactly.
     let (origin, server) = peer_http_server(app).await;
-    let consumer = tempfile::tempdir().unwrap();
-    let consumer_config = master_sync_config(origin, consumer.path().join("master"));
-    let sync = region_syncer(&consumer_config, publication_hub(&consumer_config));
+    let installed = tempfile::tempdir().unwrap();
+    let sync = consumer(origin, registry_scope(), installed.path().join("master"));
     assert_eq!(sync.update_once().await.unwrap()["action"], "updated");
     assert_eq!(
-        crate::master::read_current(&consumer.path().join("master"), Some("MasterFixture"))
+        read_current(&installed.path().join("master"), Some("MasterFixture"))
             .unwrap()
             .bytes,
         table
@@ -379,7 +380,7 @@ async fn standalone_registry_compression_public_only() {
     server.abort();
     // Internal owner routes stay identity.
     let mut owner = registry_owner_config("http://127.0.0.1:1".into(), source);
-    owner.http_compression = compression_on();
+    owner.http_compression = Some(compression::Config { enabled: true });
     let app = prepare_registry(&owner).unwrap().router;
     let (status, headers, _) = negotiated(
         &app,

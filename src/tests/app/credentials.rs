@@ -1,5 +1,7 @@
 //! Which credentials may be the same.
 
+#[cfg(unix)]
+use crate::config::DeploymentConfig;
 use crate::{
     client_auth::Authenticator,
     config::{credentials, Config},
@@ -12,12 +14,10 @@ use crate::{
     response_cache,
     tests::support::{
         client_auth_config, master_database_config, master_sync_settings, notification_policy,
-        prepare_registry, publication_hub, regional_config, registry_owner_config, routing_target,
-        NoSnapshots,
+        prepare_registry, publication_hub, regional_config, registry_fixture,
+        registry_owner_config, routing_target, NoSnapshots,
     },
 };
-#[cfg(unix)]
-use crate::{config::DeploymentConfig, tests::support::registry_fixture};
 use sirius_net::download::Network;
 use sirius_routing::fixtures::FakeExecutor;
 use sirius_testkit::env::TempEnv;
@@ -418,6 +418,61 @@ async fn a_registry_shares_a_credential_only_between_its_consumers() {
         }
         std::env::set_var(own, format!("secret-{i}"));
     }
+}
+
+/// The database of the test above is not what makes the difference.
+#[tokio::test]
+async fn a_registry_of_files_keeps_the_token_of_its_owner_apart() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = registry_owner_config("http://127.0.0.1:9".into(), root.path().into());
+    assert!(prepare_registry(&cfg).is_ok());
+    let admin = &cfg.owner.as_ref().unwrap().internal_token_env;
+    std::env::set_var(admin, "registry-read");
+    assert!(prepare_registry(&cfg).is_err());
+}
+
+#[test]
+fn registry_notification_credentials_are_separate_and_policy_is_bounded() {
+    let (_root, _input, source, _) = registry_fixture();
+    let mut cfg = registry_owner_config("https://owner.example.invalid".into(), source);
+    cfg.owner.as_mut().unwrap().source = None;
+    cfg.notify = Some(notification_policy(
+        "https://consumer.example.invalid".into(),
+    ));
+    assert!(prepare_registry(&cfg).unwrap().notifier.is_some());
+    let target_env = cfg.notify.as_ref().unwrap().targets[0].token_env.clone();
+    for reused in ["registry-read", "registry-admin"] {
+        std::env::set_var(&target_env, reused);
+        assert!(prepare_registry(&cfg).is_err(), "{reused} must be rejected");
+    }
+    let mut with_source = registry_owner_config(
+        "https://owner.example.invalid".into(),
+        std::path::PathBuf::from("unused"),
+    );
+    with_source.notify = cfg.notify.clone();
+    std::env::set_var(&target_env, "owner-read");
+    assert!(prepare_registry(&with_source).is_err());
+    std::env::set_var(&target_env, "consumer-admin");
+    for change in [
+        |p: &mut crate::master_notify::Config| p.interval_seconds = 9,
+        |p: &mut crate::master_notify::Config| p.request_timeout_ms = 30_001,
+        |p: &mut crate::master_notify::Config| p.targets.clear(),
+        |p: &mut crate::master_notify::Config| {
+            p.targets[0].origin = "ftp://consumer.example.invalid".into()
+        },
+        |p: &mut crate::master_notify::Config| {
+            let copy = p.targets[0].clone();
+            p.targets.push(copy)
+        },
+    ] {
+        let mut bad = cfg.clone();
+        change(bad.notify.as_mut().unwrap());
+        assert!(prepare_registry(&bad).is_err());
+    }
+    let parsed: Result<crate::registry_service::Config, _> = yaml_serde::from_str(
+        "listen: 127.0.0.1:0\ntoken_env: X\nscope: {region: jp, environment: production, platform: Android}\nbackend: {kind: files, directory: m}\nnotify: {targets: [], unknown: 1}\n",
+    );
+    assert!(parsed.is_err());
 }
 
 /// The tokens reach a component beside the targets that they belong to.

@@ -1,54 +1,16 @@
 //! Standalone owner synchronization and optional transactional database publication.
-use crate::{error::AppError, master_database as db, master_sync};
-use serde::Deserialize;
+use crate::config::OwnerConfig;
 use serde_json::{json, Value};
-use sirius_core::scope::Scope;
+use sirius_core::{error::AppError, scope::Scope};
+use sirius_internal::hint::UpdateHint;
+use sirius_master_db as db;
+use sirius_master_pipeline::sync::{self, Syncer};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{Notify, RwLock};
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Config {
-    pub source: Option<master_sync::Config>,
-    /// Local-only reconciliation interval; rejected when a source is configured.
-    pub local_interval_seconds: Option<u64>,
-    pub internal_token_env: String,
-    /// Required for PostgreSQL; file backends use their serving directory.
-    pub staging_directory: Option<PathBuf>,
-    /// Retention of the directory this owner writes (the files backend directory or
-    /// `staging_directory`). Requires `source`: only synchronization writes snapshots here.
-    #[serde(default)]
-    pub retention: Option<crate::master_registry::Retention>,
-}
-impl Config {
-    pub fn validate(&self) -> Result<(), AppError> {
-        if self.source.is_some() && self.local_interval_seconds.is_some() {
-            return Err(AppError::Config(
-                "local interval requires a local-only registry publisher",
-            ));
-        }
-        if !(60..=86400).contains(&self.interval_seconds()) {
-            return Err(AppError::Config("invalid registry publication interval"));
-        }
-        if self
-            .retention
-            .is_some_and(|r| self.source.is_none() || !r.valid())
-        {
-            return Err(AppError::Config(
-                "registry owner retention requires a source and keep_snapshots 2..10000",
-            ));
-        }
-        Ok(())
-    }
-    fn interval_seconds(&self) -> u64 {
-        match &self.source {
-            Some(source) => source.interval_seconds,
-            None => self.local_interval_seconds.unwrap_or(300),
-        }
-    }
-}
-/// What a [`Worker`] is built from.
-pub struct Settings {
-    pub policy: Config,
+
+/// What an [`Owner`] is built from.
+pub(crate) struct Settings {
+    pub policy: OwnerConfig,
     pub scope: Scope,
     /// Where the snapshots are installed: the served ones, or the staged ones of `database`.
     pub directory: PathBuf,
@@ -56,8 +18,9 @@ pub struct Settings {
     /// What `policy.source` accepts for reading.
     pub source_token: Option<String>,
 }
-pub struct Worker {
-    sync: Option<Arc<master_sync::Syncer>>,
+/// Keeps the snapshots of a registry up to date and publishes them. Every pass ends in its status.
+pub struct Owner {
+    sync: Option<Arc<Syncer>>,
     scope: Scope,
     directory: PathBuf,
     database: Option<db::Config>,
@@ -67,8 +30,8 @@ pub struct Worker {
     pending: std::sync::atomic::AtomicU8,
     status: RwLock<Value>,
 }
-impl Worker {
-    pub fn new(settings: Settings) -> Result<Arc<Self>, AppError> {
+impl Owner {
+    pub(crate) fn new(settings: Settings) -> Result<Arc<Self>, AppError> {
         let Settings {
             policy,
             scope,
@@ -81,14 +44,14 @@ impl Worker {
         let sync = policy
             .source
             .map(|source| {
-                let settings = master_sync::Settings {
+                let settings = sync::Settings {
                     token: source_token.ok_or(AppError::Config("invalid Master owner token"))?,
                     policy: source,
                     scope: scope.clone(),
                     directory: directory.clone(),
                     retention: policy.retention,
                 };
-                master_sync::Syncer::new(settings, None)
+                Syncer::new(settings, None)
             })
             .transpose()?;
         if directory.as_os_str().is_empty() {
@@ -108,7 +71,7 @@ impl Worker {
             status: RwLock::new(json!({"status":"pending","last_success":null})),
         }))
     }
-    pub fn has_source(&self) -> bool {
+    pub(crate) fn has_source(&self) -> bool {
         self.sync.is_some()
     }
     pub fn refresh(&self) {
@@ -116,12 +79,12 @@ impl Worker {
             .fetch_or(1, std::sync::atomic::Ordering::Release);
         self.wake.notify_one();
     }
-    pub fn publish_local(&self) {
+    pub(crate) fn publish_local(&self) {
         self.pending
             .fetch_or(2, std::sync::atomic::Ordering::Release);
         self.wake.notify_one();
     }
-    pub fn hint(&self, hint: &master_sync::UpdateHint) -> Result<(), AppError> {
+    pub(crate) fn hint(&self, hint: &UpdateHint) -> Result<(), AppError> {
         if !self.has_source() {
             return Err(AppError::NotFound);
         }
@@ -136,7 +99,7 @@ impl Worker {
     pub(crate) async fn publication_notified(&self) {
         self.published.notified().await;
     }
-    pub async fn status(&self) -> Value {
+    pub(crate) async fn status(&self) -> Value {
         self.status.read().await.clone()
     }
     async fn update(&self, pull: bool) -> Result<Value, &'static str> {

@@ -1,56 +1,33 @@
 //! The standalone registry and what it serves.
 
 use crate::{
-    registry_service::Prepared,
+    assembly::prepare_registry_behind,
     tests::support::{master_sync_settings, registry_scope},
 };
 use serde_json::Value;
 use sirius_master::admission::Gate;
+use sirius_registry::{fixtures, Config, Prepared};
 use sirius_testkit::env::TempEnv;
+use std::path::PathBuf;
 
 /// As `registry-serve` does it.
 pub(crate) use crate::assembly::prepare_registry;
 
 /// The same with a gate that the test holds.
-pub(crate) fn prepare_registry_with(
-    cfg: &crate::registry_service::Config,
-    tables: Gate,
-) -> Prepared {
-    cfg.prepare(cfg.secrets().unwrap(), crate::config::VERSION, tables)
-        .unwrap()
+pub(crate) fn prepare_registry_with(cfg: &Config, tables: Gate) -> Prepared {
+    prepare_registry_behind(cfg, tables).unwrap()
 }
 
-pub(crate) fn standalone_registry_config(
-    directory: std::path::PathBuf,
-) -> crate::registry_service::Config {
-    crate::registry_service::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        token_env: TempEnv::new("SIRIUS_REGISTRY_TEST", "owner-read").keep(),
-        scope: registry_scope(),
-        regional_paths: false,
-        backend: crate::registry_service::Backend::Files { directory },
-        owner: None,
-        notify: None,
-        tls: None,
-        logging: None,
-        access_log: None,
-        http_compression: None,
-    }
+pub(crate) fn standalone_registry_config(directory: PathBuf) -> Config {
+    let token = TempEnv::new("SIRIUS_REGISTRY_TEST", "owner-read").keep();
+    fixtures::files_config(registry_scope(), directory, token)
 }
 
-pub(crate) fn registry_owner_config(
-    origin: String,
-    directory: std::path::PathBuf,
-) -> crate::registry_service::Config {
+pub(crate) fn registry_owner_config(origin: String, directory: PathBuf) -> Config {
     let mut cfg = standalone_registry_config(directory);
     std::env::set_var(&cfg.token_env, "registry-read");
-    cfg.owner = Some(crate::registry_owner::Config {
-        source: Some(master_sync_settings(origin)),
-        local_interval_seconds: None,
-        internal_token_env: TempEnv::new("SIRIUS_REGISTRY_ADMIN", "registry-admin").keep(),
-        staging_directory: None,
-        retention: None,
-    });
+    let admin = TempEnv::new("SIRIUS_REGISTRY_ADMIN", "registry-admin").keep();
+    cfg.owner = Some(fixtures::owner_config(master_sync_settings(origin), admin));
     cfg
 }
 

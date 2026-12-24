@@ -1,12 +1,18 @@
 //! Update hints sent by the registry.
 
-use super::registry_owner_wait;
-use crate::tests::support::{
-    master_fixture, notification_policy, peer_http_server, prepare_registry, registry_fixture,
-    registry_owner_config, served_hash, standalone_registry_config, test_database,
-    POSTGRES_TEST_LOCK,
+use super::support::{
+    notification_policy, prepare_registry, registry_owner_config, registry_owner_wait, served_hash,
+    standalone_registry_config, test_database,
 };
+use crate::Backend;
 use serde_json::Value;
+use sirius_internal::hint::UpdateHint;
+use sirius_master::{
+    fixtures::{master_fixture, registry_fixture},
+    import::import_directory,
+    published,
+};
+use sirius_testkit::{http::peer_http_server, locks::POSTGRES_TEST_LOCK};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -25,7 +31,7 @@ fn registry_hint_recorder(
             if fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "down");
             }
-            let hint: crate::master_sync::UpdateHint = serde_json::from_slice(&body).unwrap();
+            let hint: UpdateHint = serde_json::from_slice(&body).unwrap();
             seen.lock().unwrap().push(hint.content_sha256);
             (
                 axum::http::StatusCode::ACCEPTED,
@@ -111,56 +117,11 @@ async fn registry_notification_shutdown_cancels_stalled_delivery() {
     server.abort();
 }
 
-#[test]
-fn registry_notification_credentials_are_separate_and_policy_is_bounded() {
-    let (_root, _input, source, _) = registry_fixture();
-    let mut cfg = registry_owner_config("https://owner.example.invalid".into(), source);
-    cfg.owner.as_mut().unwrap().source = None;
-    cfg.notify = Some(notification_policy(
-        "https://consumer.example.invalid".into(),
-    ));
-    assert!(prepare_registry(&cfg).unwrap().notifier.is_some());
-    let target_env = cfg.notify.as_ref().unwrap().targets[0].token_env.clone();
-    for reused in ["registry-read", "registry-admin"] {
-        std::env::set_var(&target_env, reused);
-        assert!(prepare_registry(&cfg).is_err(), "{reused} must be rejected");
-    }
-    let mut with_source = registry_owner_config(
-        "https://owner.example.invalid".into(),
-        std::path::PathBuf::from("unused"),
-    );
-    with_source.notify = cfg.notify.clone();
-    std::env::set_var(&target_env, "owner-read");
-    assert!(prepare_registry(&with_source).is_err());
-    std::env::set_var(&target_env, "consumer-admin");
-    for change in [
-        |p: &mut crate::master_notify::Config| p.interval_seconds = 9,
-        |p: &mut crate::master_notify::Config| p.request_timeout_ms = 30_001,
-        |p: &mut crate::master_notify::Config| p.targets.clear(),
-        |p: &mut crate::master_notify::Config| {
-            p.targets[0].origin = "ftp://consumer.example.invalid".into()
-        },
-        |p: &mut crate::master_notify::Config| {
-            let copy = p.targets[0].clone();
-            p.targets.push(copy)
-        },
-    ] {
-        let mut bad = cfg.clone();
-        change(bad.notify.as_mut().unwrap());
-        assert!(prepare_registry(&bad).is_err());
-    }
-    let parsed: Result<crate::registry_service::Config, _> = yaml_serde::from_str(
-        "listen: 127.0.0.1:0\ntoken_env: X\nscope: {region: jp, environment: production, platform: android}\nbackend: {kind: files, directory: m}\nnotify: {targets: [], unknown: 1}\n",
-    );
-    assert!(parsed.is_err());
-}
-
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn registry_notifications_never_announce_unpublished_database_content() {
     use std::sync::atomic::AtomicBool;
     let _guard = POSTGRES_TEST_LOCK.lock().await;
-    use crate::registry_service as service;
     use sqlx::Connection;
     let (_root, input, source, _) = registry_fixture();
     let mut upstream = standalone_registry_config(source.clone());
@@ -173,7 +134,7 @@ async fn registry_notifications_never_announce_unpublished_database_content() {
     let mut cfg = registry_owner_config(origin, output.clone());
     cfg.scope = upstream.scope.clone();
     let database = test_database();
-    cfg.backend = service::Backend::Postgres {
+    cfg.backend = Backend::Postgres {
         connection: database.clone(),
     };
     cfg.owner.as_mut().unwrap().staging_directory = Some(output.clone());
@@ -200,12 +161,12 @@ async fn registry_notifications_never_announce_unpublished_database_content() {
         serde_json::to_vec(&next).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     worker.refresh();
     let failed = registry_owner_wait(&worker, "failed").await;
     assert_eq!(failed["error_code"], "database_publish_failed");
     let staged: Value = serde_json::from_slice(
-        &crate::master_registry::manifest(&output, None, cfg.scope.clone())
+        &published::manifest(&output, None, cfg.scope.clone())
             .unwrap()
             .bytes,
     )

@@ -13,7 +13,6 @@ pub(crate) use workers::{master_updater, WorkerSet};
 use crate::{
     config::{credentials, DeploymentConfig, VERSION},
     error::AppError,
-    registry_service,
 };
 use axum::Router;
 use sirius_global_sdk::SdkSessions;
@@ -23,6 +22,7 @@ use sirius_http::{
     listener::{LoadedTls, TlsConfig},
 };
 use sirius_master::admission::Gate;
+use sirius_registry::Program;
 use std::{error::Error, net::SocketAddr};
 
 /// The service with everything that it needs to start.
@@ -72,10 +72,22 @@ impl DeploymentConfig {
 /// The standalone registry instead of the regions, from its own configuration in the same steps:
 /// the text, the secrets, their separation, and then the parts.
 pub(crate) fn prepare_registry(
-    config: &registry_service::Config,
-) -> Result<registry_service::Prepared, AppError> {
+    config: &sirius_registry::Config,
+) -> Result<sirius_registry::Prepared, AppError> {
+    prepare_registry_behind(config, Gate::tables())
+}
+/// The same with `tables` instead of the gate that the whole process has for reads of single tables.
+pub(crate) fn prepare_registry_behind(
+    config: &sirius_registry::Config,
+    tables: Gate,
+) -> Result<sirius_registry::Prepared, AppError> {
     config.validate()?;
     let secrets = config.secrets()?;
     credentials::registry(config, &secrets)?;
-    config.prepare(secrets, VERSION, Gate::tables())
+    let program = Program {
+        service: "sirius-master-registry",
+        version: VERSION,
+        tables,
+    };
+    sirius_registry::prepare(config, secrets, program)
 }
