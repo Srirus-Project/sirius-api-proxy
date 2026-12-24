@@ -2,15 +2,13 @@
 
 use crate::{
     config::Config,
-    tests::support::{client, config, fixture, Reply},
+    tests::support::{client, config, fixture, peer_http_server, Reply},
 };
 use http_body_util::BodyExt;
 use hyper::Request;
 use serde_json::{json, Value};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use sirius_testkit::updater::Updater;
+use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
 
 /// A dispatch updater stub plus the configured values the status route must never echo.
@@ -232,24 +230,8 @@ async fn asset_dispatch_status_reports_pending_idle_and_stop_reasons() {
 #[tokio::test]
 async fn asset_dispatch_status_answers_while_reconciling() {
     use crate::asset_dispatch::Worker;
-    use axum::{http::HeaderMap, response::IntoResponse, routing::any};
-    use sha2::{Digest, Sha256};
     let release = Arc::new(tokio::sync::Notify::new());
-    let held = release.clone();
-    let updater = axum::Router::new().route(
-        "/{*path}",
-        any(move |headers: HeaderMap, body: axum::body::Bytes| {
-            let held = held.clone();
-            async move {
-                held.notified().await;
-                let key = headers["idempotency-key"].to_str().unwrap().to_owned();
-                let request: Value = serde_json::from_slice(&body).unwrap();
-                let job = json!({"id":uuid::Uuid::new_v4().to_string(),"request":request,
-                    "status":"queued","idempotency_sha256":format!("{:x}",Sha256::digest(key.as_bytes()))});
-                (axum::http::StatusCode::ACCEPTED, axum::Json(job)).into_response()
-            }
-        }),
-    );
+    let updater = Updater::held_by(release.clone()).router();
     let h = dispatch_status_harness(updater, 10).await;
     let game = fixture(vec![Reply::version()
         .header("x-asset-version", r#"{"version":"r1","iOS":"hash1"}"#)
@@ -362,8 +344,6 @@ async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
 #[tokio::test]
 async fn asset_dispatch_status_counts_busy_retries_and_transport_errors() {
     use crate::asset_dispatch::Worker;
-    use axum::{http::HeaderMap, response::IntoResponse, routing::any};
-    use sha2::{Digest, Sha256};
     for (script, after) in [
         (
             vec![429, 202],
@@ -371,24 +351,7 @@ async fn asset_dispatch_status_counts_busy_retries_and_transport_errors() {
         ),
         (vec![429, 500], json!({"total":1,"capacity":10,"sending":1})),
     ] {
-        let script = Arc::new(Mutex::new(std::collections::VecDeque::from(script)));
-        let updater = axum::Router::new().route(
-            "/{*path}",
-            any(move |headers: HeaderMap, body: axum::body::Bytes| {
-                let status = script.lock().unwrap().pop_front().unwrap_or(500);
-                async move {
-                    if status != 202 {
-                        let code = axum::http::StatusCode::from_u16(status).unwrap();
-                        return (code, "updater detail must-not-leak").into_response();
-                    }
-                    let key = headers["idempotency-key"].to_str().unwrap().to_owned();
-                    let request: Value = serde_json::from_slice(&body).unwrap();
-                    let job = json!({"id":uuid::Uuid::new_v4().to_string(),"request":request,
-                        "status":"queued","idempotency_sha256":format!("{:x}",Sha256::digest(key.as_bytes()))});
-                    (axum::http::StatusCode::ACCEPTED, axum::Json(job)).into_response()
-                }
-            }),
-        );
+        let updater = Updater::answering(script).router();
         let h = dispatch_status_harness(updater, 10).await;
         let game = fixture(vec![]).await;
         let mut worker = Worker::new(&h.cfg, client(&game, h.cfg.clone())).unwrap();
@@ -423,38 +386,10 @@ async fn asset_dispatch_status_counts_busy_retries_and_transport_errors() {
 
 #[tokio::test]
 async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
-    type RemoteState = Arc<std::sync::Mutex<(Option<Value>, usize, bool)>>;
     use crate::asset_dispatch::{Config as DispatchConfig, Target, Worker};
-    use axum::{extract::State, http::HeaderMap, response::IntoResponse, routing::any, Router};
-    use sha2::{Digest, Sha256};
     let directory = tempfile::tempdir().unwrap();
-    let remote_state = Arc::new(std::sync::Mutex::new((
-        None::<serde_json::Value>,
-        0usize,
-        false,
-    )));
-    let app=Router::new().route("/{*path}",any(|State(state):State<RemoteState>,method:axum::http::Method,headers:HeaderMap,body:axum::body::Bytes|async move{
-        assert_eq!(headers["authorization"],"Bearer dispatch-only-token");
-        assert_eq!(headers["user-agent"], "SiriusClient/dispatch");
-        assert!(!headers.contains_key("accept-encoding"));
-        let mut state=state.lock().unwrap();
-        if method==axum::http::Method::POST {
-            state.1+=1;
-            let request:Value=serde_json::from_slice(&body).unwrap();
-            let key=headers["idempotency-key"].as_bytes();
-            state.0=Some(json!({"id":uuid::Uuid::new_v4().to_string(),"request":request,"status":"queued","idempotency_sha256":format!("{:x}",Sha256::digest(key))}));
-            return (axum::http::StatusCode::ACCEPTED,axum::Json(state.0.clone().unwrap())).into_response();
-        }
-        let mut job=state.0.clone().unwrap();
-        if state.2 {
-            job["status"]="completed".into();
-            job["outcome"]=json!({"verification":{"region":"jp","environment":"release","platform":"iOS","resource_version":"r1","platform_hash":"hash1","catalog_sha256":"a".repeat(64),"catalog_verified":true,"full_catalog":true},"export":{"full_export":true,"retained":true,"files":1,"bytes":10},"publication_id":null});
-        }
-        (axum::http::StatusCode::OK,axum::Json(job)).into_response()
-    })).with_state(remote_state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let remote = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let updater = Updater::default();
+    let (origin, remote) = peer_http_server(updater.router()).await;
     let game = fixture(vec![Reply::version()
         .header("x-asset-version", r#"{"version":"r1","iOS":"hash1"}"#)
         .header("x-sirius-cred", "fixture-cdn-secret")])
@@ -520,10 +455,10 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     .unwrap();
     stop.send(true).unwrap();
     task.await.unwrap();
-    assert_eq!(remote_state.lock().unwrap().1, 1);
+    assert_eq!(updater.submissions().len(), 1);
     let snapshot = gc.snapshot().await.unwrap();
     assert_eq!(snapshot["stale"], false);
-    remote_state.lock().unwrap().2 = true;
+    updater.complete(json!({"verification":{"region":"jp","environment":"release","platform":"iOS","resource_version":"r1","platform_hash":"hash1","catalog_sha256":"a".repeat(64),"catalog_verified":true,"full_catalog":true},"export":{"full_export":true,"retained":true,"files":1,"bytes":10},"publication_id":null}));
     let mut restarted = Worker::new(&cfg, gc.clone()).unwrap();
     restarted.reconcile().await.unwrap();
     restarted.reconcile().await.unwrap();
@@ -537,7 +472,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
             .unwrap()["state"]["state"],
         "completed"
     );
-    assert_eq!(remote_state.lock().unwrap().1, 1);
+    assert_eq!(updater.submissions().len(), 1);
     // A delayed job that processed an older catalog must not complete the new identity.
     let newer = crate::resources::ResourceSnapshot {
         schema_version: 2,
@@ -563,7 +498,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     restarted.reconcile().await.unwrap();
     restarted.observe(&newer).unwrap();
     restarted.reconcile().await.unwrap();
-    assert_eq!(remote_state.lock().unwrap().1, 2);
+    assert_eq!(updater.submissions().len(), 2);
     let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(value["entries"]
         .as_object()
@@ -580,7 +515,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     drop(outbox);
     let mut restarted = Worker::new(&cfg, gc.clone()).unwrap();
     restarted.reconcile().await.unwrap();
-    assert_eq!(remote_state.lock().unwrap().1, 2);
+    assert_eq!(updater.submissions().len(), 2);
     let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(
         value["entries"][&ambiguous]["state"]["code"],
@@ -588,10 +523,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     );
     drop(restarted);
     // Adopting a real but unrelated job must never complete this dispatch identity.
-    let wrong_id = remote_state.lock().unwrap().0.as_ref().unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let wrong_id = updater.job().unwrap()["id"].as_str().unwrap().to_owned();
     let mut outbox = crate::asset_outbox::Outbox::open(path.parent().unwrap(), 100).unwrap();
     outbox.adopt(&ambiguous, &wrong_id).unwrap();
     drop(outbox);
@@ -602,7 +534,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
         value["entries"][&ambiguous]["state"]["code"],
         "job_identity_mismatch"
     );
-    assert_eq!(remote_state.lock().unwrap().1, 2);
+    assert_eq!(updater.submissions().len(), 2);
     drop(restarted);
     // Archiving a successful old catalog must suppress new POSTs after a fresh worker startup.
     let mut outbox = crate::asset_outbox::Outbox::open(path.parent().unwrap(), 100).unwrap();
@@ -627,12 +559,17 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     original.platform_hash = "hash1".into();
     restarted.observe(&original).unwrap();
     restarted.reconcile().await.unwrap();
-    assert_eq!(remote_state.lock().unwrap().1, 2);
+    assert_eq!(updater.submissions().len(), 2);
     let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(value["entries"].get(&archived_key).is_none());
     drop(restarted);
     cfg.environment = "review".into();
     assert!(Worker::new(&cfg, gc).is_err());
     remote.abort();
+    for headers in updater.received() {
+        assert_eq!(headers["authorization"], "Bearer dispatch-only-token");
+        assert_eq!(headers["user-agent"], "SiriusClient/dispatch");
+        assert!(!headers.contains_key("accept-encoding"));
+    }
     std::env::remove_var(token);
 }

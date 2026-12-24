@@ -12,35 +12,17 @@ use crate::{
     },
 };
 use hyper::Request;
-use std::sync::{Arc, Mutex};
+use sirius_testkit::capture::Capture;
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn secrets_never_reach_logs_status_or_errors() {
-    use tracing_subscriber::fmt::MakeWriter;
-    #[derive(Clone, Default)]
-    struct Buffer(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Buffer {
-        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(data);
-            Ok(data.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    impl<'a> MakeWriter<'a> for Buffer {
-        type Writer = Buffer;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-    let buffer = Buffer::default();
+    let logs = Capture::default();
     // Everything the application log would write, and more: every level and every field.
     let filter = crate::application_log::CRATES.map(|name| format!("{name}=trace"));
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(filter.join(","))
-        .with_writer(buffer.clone())
+        .with_writer(logs.clone())
         .finish();
     // With a single registered dispatcher, tracing-core computes callsite interest from the
     // registering thread's default only, so a parallel test could cache "never" for these
@@ -87,7 +69,7 @@ async fn secrets_never_reach_logs_status_or_errors() {
             .await
             .map_or_else(|e| e.to_string(), |v| v.to_string()),
     );
-    let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    let logs = logs.text();
     assert!(logs.contains("Global PlayerLogin succeeded"), "{logs}");
     assert!(logs.contains("BAN_ACCOUNT"), "{logs}");
     let joined = outputs.join("\n");

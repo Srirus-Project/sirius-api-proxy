@@ -7,6 +7,7 @@
 //! Every server listens on a free loopback port. The helpers panic on a problem, because they only
 //! run in tests.
 
+pub mod capture;
 pub mod cdn;
 pub mod env;
 pub mod files;
@@ -24,3 +25,4 @@ pub mod relay;
 pub mod replies;
 pub mod sdk;
 pub mod tls;
+pub mod updater;

@@ -1,41 +1,15 @@
 //! Resubmission rules of the worker.
 
-use crate::tests::support::{client, config, fixture};
+use crate::tests::support::{client, config, fixture, peer_http_server};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use sirius_testkit::updater::Updater;
 
 /// Runs `rounds` reconciliations against an updater whose POSTs answer `statuses` in order
 /// (202 accepts). Returns the entry's final state, the POST count and the distinct keys sent.
 async fn dispatch_submissions(statuses: Vec<u16>, rounds: usize) -> (Value, usize, usize) {
     use crate::asset_dispatch::{Config as DispatchConfig, Target, Worker};
-    use axum::{extract::State, http::HeaderMap, response::IntoResponse, routing::any, Router};
-    use sha2::{Digest, Sha256};
-    type Script = Arc<std::sync::Mutex<(std::collections::VecDeque<u16>, Vec<String>)>>;
-    let script: Script = Arc::new(std::sync::Mutex::new((statuses.into(), Vec::new())));
-    let app = Router::new()
-        .route(
-            "/{*path}",
-            any(
-                |State(script): State<Script>, headers: HeaderMap, body: axum::body::Bytes| async move {
-                    let mut script = script.lock().unwrap();
-                    let key = headers["idempotency-key"].to_str().unwrap().to_owned();
-                    script.1.push(key.clone());
-                    let status = script.0.pop_front().unwrap_or(500);
-                    if status != 202 {
-                        let code = axum::http::StatusCode::from_u16(status).unwrap();
-                        return (code, "updater detail must-not-leak").into_response();
-                    }
-                    let request: Value = serde_json::from_slice(&body).unwrap();
-                    let job = json!({"id":uuid::Uuid::new_v4().to_string(),"request":request,
-                        "status":"queued","idempotency_sha256":format!("{:x}",Sha256::digest(key.as_bytes()))});
-                    (axum::http::StatusCode::ACCEPTED, axum::Json(job)).into_response()
-                },
-            ),
-        )
-        .with_state(script.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let updater = Updater::answering(statuses);
+    let (origin, server) = peer_http_server(updater.router()).await;
     let directory = tempfile::tempdir().unwrap();
     let game = fixture(vec![]).await;
     let mut cfg = config();
@@ -111,9 +85,9 @@ async fn dispatch_submissions(statuses: Vec<u16>, rounds: usize) -> (Value, usiz
             .is_ok();
         assert_eq!(adoptable, state["code"] == "submission_ambiguous");
     }
-    let script = script.lock().unwrap();
-    let keys: std::collections::HashSet<_> = script.1.iter().collect();
-    (state, script.1.len(), keys.len())
+    let sent = updater.submissions();
+    let keys: std::collections::HashSet<_> = sent.iter().collect();
+    (state, sent.len(), keys.len())
 }
 
 #[tokio::test]
