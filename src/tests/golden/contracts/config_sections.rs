@@ -83,10 +83,10 @@ fn log_output(output: &crate::access_log::Output) -> Value {
         }),
     }
 }
-pub(super) fn database(c: &crate::master_database::Config) -> Value {
+pub(super) fn database(c: &sirius_master_db::Config) -> Value {
     fields!(
         c,
-        crate::master_database::Config {
+        sirius_master_db::Config {
             host,
             port,
             database,

@@ -72,8 +72,7 @@ fn migration_plan_digest_matches_the_independent_vector() {
     let store = fixtures().join("master-store");
     let mut history = registry::committed_history(&store, scope(&vector)).unwrap();
     assert_eq!(history.entries.len(), 3);
-    let digest =
-        |history: &History| crate::master_database::migration_plan_digest(history).unwrap();
+    let digest = |history: &History| sirius_master_db::migration_plan_digest(history).unwrap();
     assert_eq!(digest(&history), vector["sha256"]);
     history.retention_boundary = true;
     assert_eq!(digest(&history), vector["sha256_with_retention_boundary"]);

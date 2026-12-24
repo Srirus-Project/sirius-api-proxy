@@ -6,13 +6,13 @@ use super::{
 };
 use crate::{
     region::Region,
-    registry_service::Backend,
     tests::support::{
         notification_policy, prepare_registry, publication_hub, region_notifier, regional_config,
         registry_owner_config, standalone_registry_config, test_database, POSTGRES_TEST_LOCK,
     },
 };
 use serde_json::{json, Value};
+use sirius_registry::Backend;
 use std::path::Path;
 
 const RECORD: &str = "master-notifications.json";
@@ -84,7 +84,7 @@ async fn registry_announces_the_content_of_its_database() {
     let mut scope = contract_scope();
     scope.environment = "contract-notify".into();
     let connection = test_database();
-    crate::master_database::publish(&connection, store.path(), scope.clone())
+    sirius_master_db::publish(&connection, store.path(), scope.clone())
         .await
         .unwrap();
     std::fs::write(&pointer, newest).unwrap();

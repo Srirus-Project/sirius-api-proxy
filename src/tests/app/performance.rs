@@ -119,14 +119,12 @@ fn perf_widen(value: Value) -> Value {
 #[test]
 #[ignore = "manual per-stage latency measurement; run with --release -- --ignored --nocapture"]
 fn perf_stages() {
-    use crate::{
-        master::{Entry, MasterDecoder},
-        master_registry as registry,
-        protocol::{ProtocolBundle, ProtocolStatus},
-        region::Region,
-    };
+    use crate::{master_registry as registry, region::Region};
     use sirius_core::rpc::{EVENT_RANKING, GLOBAL_ROUTES, ROUTES};
-    use sirius_master::Rijndael256;
+    use sirius_master::{
+        decoder::MasterDecoder, json_shape::validate_json, manifest::Entry, store, Rijndael256,
+    };
+    use sirius_protocol::{method, ProtocolBundle, ProtocolStatus};
     use std::{hint::black_box, io::Read};
     let none = || ();
     println!(
@@ -186,7 +184,7 @@ fn perf_stages() {
         serde_json::from_slice::<Value>(black_box(&large)).unwrap()
     });
     perf_measure("master.json_validate", large.len(), 20, none, |_| {
-        crate::master::validate_json(black_box(&large)).unwrap()
+        validate_json(black_box(&large)).unwrap()
     });
     perf_measure("master.decode", encrypted.len(), 20, none, |_| {
         decoder.decode(&entry, black_box(&encrypted)).unwrap()
@@ -217,7 +215,7 @@ fn perf_stages() {
     let snapshot = registry::current_snapshot(&dir).unwrap();
     let digest = registry::digest(&large);
     assert_eq!(
-        crate::master::read_current_in(&dir, Some("MasterPerfLarge"), Region::Jp)
+        store::read_current_in(&dir, Some("MasterPerfLarge"), Region::Jp)
             .unwrap()
             .bytes,
         large
@@ -228,20 +226,20 @@ fn perf_stages() {
             .bytes,
         large
     );
-    let status = crate::master::read_current_in(&dir, None, Region::Jp).unwrap();
+    let status = store::read_current_in(&dir, None, Region::Jp).unwrap();
     perf_measure(
         "master.read_current_status",
         status.bytes.len(),
         20,
         none,
-        |_| crate::master::read_current_in(&dir, None, Region::Jp).unwrap(),
+        |_| store::read_current_in(&dir, None, Region::Jp).unwrap(),
     );
     perf_measure(
         "master.read_current_table_large",
         large.len(),
         20,
         none,
-        |_| crate::master::read_current_in(&dir, Some("MasterPerfLarge"), Region::Jp).unwrap(),
+        |_| store::read_current_in(&dir, Some("MasterPerfLarge"), Region::Jp).unwrap(),
     );
     let manifest = registry::manifest(&dir, None, registry_scope()).unwrap();
     perf_measure("registry.manifest", manifest.bytes.len(), 20, none, |_| {
@@ -278,7 +276,7 @@ fn perf_stages() {
         };
         let mut inputs = Vec::new();
         for route in routes {
-            let method = crate::protocol::method(&native.pool, route).unwrap();
+            let method = method(&native.pool, route).unwrap();
             inputs.push(populated_proto(method.input(), 6, false));
             let output = perf_widen(populated_proto(method.output(), 6, false));
             let bytes = DynamicMessage::deserialize(method.output(), output)

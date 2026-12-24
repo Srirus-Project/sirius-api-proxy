@@ -54,7 +54,7 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    sirius_master::import::import_directory(&input, &source, &decoder).unwrap();
     hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
     tokio::time::timeout(Duration::from_secs(2), hub.installed_for_notices())
         .await
@@ -191,7 +191,7 @@ async fn registry_notifications_wake_real_consumer_after_local_publication() {
         serde_json::to_vec(&next).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    sirius_master::import::import_directory(&input, &source, &decoder).unwrap();
     let published = app
         .clone()
         .oneshot(
@@ -224,7 +224,8 @@ async fn registry_notifications_wake_real_consumer_after_local_publication() {
 
 #[tokio::test]
 async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region() {
-    use crate::{master, master_registry as registry, master_sync, region::Region};
+    use crate::{master_registry as registry, master_sync, region::Region};
+    use sirius_master::store::read_current_in;
     use sirius_master_git as master_git;
     for (index, region) in [Region::Hk, Region::En, Region::Kr].into_iter().enumerate() {
         let n = region.name();
@@ -272,16 +273,13 @@ async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region()
         )
         .unwrap();
         assert_eq!(receipt["region"], n);
-        let status: Value = serde_json::from_slice(
-            &master::read_current_in(&directory, None, region)
-                .unwrap()
-                .bytes,
-        )
-        .unwrap();
+        let status: Value =
+            serde_json::from_slice(&read_current_in(&directory, None, region).unwrap().bytes)
+                .unwrap();
         assert_eq!(status["region"], n);
         assert_eq!(status["resource_version"], "1.0.0.104");
-        assert!(master::read_current_in(&directory, None, Region::Jp).is_err());
-        assert!(master::read_current_in(&directory, Some("MasterFixture"), Region::Jp).is_err());
+        assert!(read_current_in(&directory, None, Region::Jp).is_err());
+        assert!(read_current_in(&directory, Some("MasterFixture"), Region::Jp).is_err());
         let manifest: registry::PublishedManifest = serde_json::from_slice(
             &registry::manifest(&directory, None, global_scope(region))
                 .unwrap()

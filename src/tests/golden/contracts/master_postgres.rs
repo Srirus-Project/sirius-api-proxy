@@ -5,11 +5,9 @@ use super::{
     master_routes::{services, Services, CONTENT_SHA256, OTHER_SHA256, TABLE_SHA256},
     master_store,
 };
-use crate::{
-    master_database as db,
-    tests::support::{test_database, POSTGRES_TEST_LOCK},
-};
+use crate::tests::support::{test_database, POSTGRES_TEST_LOCK};
 use serde_json::{json, Map, Value};
+use sirius_master_db as db;
 
 const RECORD: &str = "master-routes-postgres.json";
 

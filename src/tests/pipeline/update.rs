@@ -26,7 +26,7 @@ async fn remote_master_flow_downloads_verifies_publishes_and_skips_unchanged_ver
     let result = updater.update_once().await.unwrap();
     assert_eq!(result["action"], "updated");
     assert_eq!(result["receipt"]["source"], "remote");
-    let table = crate::master::read_current(root.path(), Some("MasterFixture")).unwrap();
+    let table = sirius_master::store::read_current(root.path(), Some("MasterFixture")).unwrap();
     assert_eq!(
         table.bytes,
         include_bytes!("../../../tests/fixtures/master-synthetic.json")
@@ -85,7 +85,7 @@ async fn remote_master_errors_preserve_installed_snapshot_and_clean_staging() {
         .unwrap();
         std::fs::write(input.path().join("MasterFixture.bin"), bytes).unwrap();
         let original =
-            crate::master::import_directory(input.path(), root.path(), &decoder).unwrap();
+            sirius_master::import::import_directory(input.path(), root.path(), &decoder).unwrap();
         let mut first = Reply::version();
         if mode == "unknown-cdn" {
             first = first.header("x-sirius-env", "https://unconfigured.example");
@@ -218,7 +218,8 @@ async fn master_update_records_asset_version_from_the_same_version_observation()
     )
     .unwrap();
     std::fs::write(input.path().join("MasterFixture.bin"), bytes).unwrap();
-    let legacy = crate::master::import_directory(input.path(), root.path(), &decoder).unwrap();
+    let legacy =
+        sirius_master::import::import_directory(input.path(), root.path(), &decoder).unwrap();
     assert!(legacy.resource_version.is_none());
     let legacy_manifest = registry::manifest(root.path(), None, registry_scope()).unwrap();
     assert!(!String::from_utf8_lossy(&legacy_manifest.bytes).contains("resource_version"));
@@ -254,7 +255,7 @@ async fn master_update_records_asset_version_from_the_same_version_observation()
     assert_eq!(result["action"], "updated");
     assert_eq!(result["receipt"]["resource_version"], "a1");
     let status: Value = serde_json::from_slice(
-        &crate::master::read_current(root.path(), None)
+        &sirius_master::store::read_current(root.path(), None)
             .unwrap()
             .bytes,
     )

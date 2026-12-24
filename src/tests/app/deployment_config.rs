@@ -587,7 +587,7 @@ fn hk_is_canonical_and_the_deprecated_alias_is_configuration_input_only() {
     assert_ne!(legacy, example);
     let parsed = crate::config::DeploymentConfig::parse(&legacy).unwrap();
     assert_eq!(parsed.single().unwrap().region, Region::Hk);
-    let standalone: crate::registry_service::Config = yaml_serde::from_str(
+    let standalone: sirius_registry::Config = yaml_serde::from_str(
         "listen: 127.0.0.1:0\ntoken_env: SIRIUS_UNUSED\nscope: {region: tw, environment: release, platform: Android}\nbackend: {kind: files, directory: data/hk/master}\n",
     )
     .unwrap();
@@ -599,7 +599,7 @@ fn hk_is_canonical_and_the_deprecated_alias_is_configuration_input_only() {
                 platform: crate::region::Platform::Android,
             }
     );
-    assert!(yaml_serde::from_str::<crate::registry_service::Config>(
+    assert!(yaml_serde::from_str::<sirius_registry::Config>(
         "listen: 127.0.0.1:0\ntoken_env: SIRIUS_UNUSED\nscope: {region: global, environment: release, platform: Android}\nbackend: {kind: files, directory: data/hk/master}\n",
     )
     .is_err());
@@ -689,8 +689,7 @@ fn http_compression_config_is_strict() {
             panic!("multi-region example");
         };
         assert_eq!(m.http_compression.unwrap().enabled, enabled);
-        let r: crate::registry_service::Config =
-            yaml_serde::from_str(&with(&registry, &block)).unwrap();
+        let r: sirius_registry::Config = yaml_serde::from_str(&with(&registry, &block)).unwrap();
         assert_eq!(r.http_compression.unwrap().enabled, enabled);
     }
     for block in [
@@ -708,8 +707,7 @@ fn http_compression_config_is_strict() {
             "{block}"
         );
         assert!(
-            yaml_serde::from_str::<crate::registry_service::Config>(&with(&registry, block))
-                .is_err(),
+            yaml_serde::from_str::<sirius_registry::Config>(&with(&registry, block)).is_err(),
             "{block}"
         );
     }

@@ -5,12 +5,11 @@ use crate::{
     master_notify,
     master_registry::Scope,
     master_sync, master_update,
-    peer_transport::{self, Policy},
     region::{Platform, Region},
     tests::support::standalone_syncer,
 };
 use sirius_dispatch::jobs;
-use sirius_internal::peer;
+use sirius_internal::peer::{self, client::Policy};
 use sirius_testkit::env::TempEnv;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -101,7 +100,7 @@ async fn peer_queries_keep_their_bytes() {
         (true, "/internal/v1/en/peer/query"),
     ] {
         let (origin, request) = record().await;
-        let client = peer_transport::Client::new(
+        let client = peer::client::Client::new(
             &origin,
             "peer-token",
             Region::En,
@@ -113,7 +112,7 @@ async fn peer_queries_keep_their_bytes() {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         assert!(matches!(
             client.call(&query(), deadline).await,
-            Err(peer_transport::Error::Status(404))
+            Err(peer::client::Error::Status(404))
         ));
         assert_eq!(
             request.await.unwrap(),
@@ -299,7 +298,7 @@ async fn errors(lengths: fn(usize) -> (Option<usize>, usize)) -> [String; 4] {
         max_response_bytes: 1024,
         ..Policy::default()
     };
-    let client = peer_transport::Client::new(&origin, "token", Region::En, false, true, policy);
+    let client = peer::client::Client::new(&origin, "token", Region::En, false, true, policy);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let peer = client.unwrap().call(&query(), deadline).await;
 
@@ -361,7 +360,7 @@ fn accepted_origin(origin: &str, allow_http: bool) -> [bool; 4] {
         ..sync_policy(origin, "OWNER_TOKEN", false)
     };
     [
-        peer_transport::Client::new(
+        peer::client::Client::new(
             origin,
             "token",
             Region::Jp,
@@ -443,7 +442,7 @@ fn every_caller_accepts_the_same_tokens() {
         let policy = sync_policy(origin, environment.name(), false);
         let syncer = standalone_syncer(policy, scope(Region::Jp), output.path().to_owned(), None);
         let accepted = [
-            peer_transport::Client::new(origin, token, Region::Jp, false, false, Policy::default())
+            peer::client::Client::new(origin, token, Region::Jp, false, false, Policy::default())
                 .is_ok(),
             syncer.is_ok(),
             master_notify::Target::new(origin, token, scope(Region::Jp), false, false, 2_000)

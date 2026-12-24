@@ -7,7 +7,7 @@
 //! A rule compares the contents of the variables. Of the credentials that belong to somebody else
 //! an unset one is passed over: whoever needs it reports it.
 use super::Config;
-use crate::{client_auth, error::AppError, region::Region, registry_service};
+use crate::{client_auth, error::AppError, region::Region};
 use sirius_core::secret::secret;
 
 /// The tokens that callers of one region present.
@@ -281,13 +281,13 @@ pub(super) fn protected(configs: &[&Config]) -> Vec<String> {
 /// The rules of the standalone registry, which has a configuration of its own: its two tokens,
 /// the one for its source and the database password all differ, and no consumer gets any of them.
 pub(crate) fn registry(
-    config: &registry_service::Config,
-    secrets: &registry_service::Secrets,
+    config: &sirius_registry::Config,
+    secrets: &sirius_registry::Secrets,
 ) -> Result<(), AppError> {
     let mut own = vec![secrets.token.clone()];
     own.extend(secrets.internal.clone());
     own.extend(secrets.source.clone());
-    if let registry_service::Backend::Postgres { connection } = &config.backend {
+    if let sirius_registry::Backend::Postgres { connection } = &config.backend {
         own.push(secret(&connection.password_env)?);
     }
     if !distinct(&own) || secrets.consumers.iter().any(|token| own.contains(token)) {

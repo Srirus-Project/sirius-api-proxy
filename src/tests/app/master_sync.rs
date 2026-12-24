@@ -46,7 +46,7 @@ async fn master_scheduler_runs_checks_then_stops_without_overlapping_writers() {
         .unwrap();
     assert_eq!(game.received.lock().unwrap().len(), 3);
     assert_eq!(cdn.received.lock().unwrap().len(), 2);
-    assert!(crate::master::WriterLock::acquire(root.path()).is_ok());
+    assert!(sirius_master::store::WriterLock::acquire(root.path()).is_ok());
     let app = c.router("api", "internal");
     for (token, status) in [("api", 401), ("internal", 200)] {
         let response = app
@@ -97,20 +97,22 @@ async fn master_sync_propagates_owner_asset_version_without_redownloading_tables
     )
     .unwrap();
     std::fs::write(input.path().join("MasterFixture.bin"), data).unwrap();
-    crate::master::import_directory_with_resource_version(
+    sirius_master::import::import_directory_with_resource_version(
         input.path(),
         &output,
         &decoder,
         Some("owner-asset-7"),
     )
     .unwrap();
-    assert!(crate::master::import_directory_with_resource_version(
-        input.path(),
-        &output,
-        &decoder,
-        Some("../bad")
-    )
-    .is_err());
+    assert!(
+        sirius_master::import::import_directory_with_resource_version(
+            input.path(),
+            &output,
+            &decoder,
+            Some("../bad")
+        )
+        .is_err()
+    );
     let owner = installed(&output);
     assert_eq!(owner.resource_version.as_deref(), Some("owner-asset-7"));
     assert_eq!(owner.content_sha256, first["content_sha256"]);

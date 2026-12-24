@@ -162,7 +162,7 @@ async fn git_status_documents_are_recorded() {
 
 fn database_worker(
     cfg: &mut Config,
-    connection: crate::master_database::Config,
+    connection: sirius_master_db::Config,
 ) -> (ServedRegion, crate::master_database_worker::Worker) {
     cfg.master_database = Some(crate::master_database_worker::Config {
         connection,

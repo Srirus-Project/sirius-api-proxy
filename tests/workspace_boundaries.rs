@@ -109,9 +109,6 @@ const CRATES: &[Crate] = &[
 ];
 const ROOT: &str = "api-proxy";
 const TESTKIT: &str = "testkit";
-/// Further edges of the root package while modules move out of `src/`: it re-exports them under
-/// their old paths until the last caller has moved too. Delete this list together with those.
-const ROOT_WHILE_MOVING: &[&str] = &["protocol", "postgres", "master-http"];
 
 /// External crates that stand for a responsibility, and the only library crates that may link them.
 /// The root package is left out until the code of every crate has left `src/`.
@@ -223,10 +220,9 @@ fn problems(krate: &Crate, text: &str) -> Vec<String> {
             problem("enables test-support outside of [dev-dependencies]");
         }
         if let Some(name) = dependency.name.strip_prefix("sirius-") {
-            let moving = krate.name == ROOT && ROOT_WHILE_MOVING.contains(&name);
             // The tests of the root package may use every crate.
             let for_tests = !dependency.normal && (name == TESTKIT || krate.name == ROOT);
-            if !krate.uses.contains(&name) && !moving && !for_tests {
+            if !krate.uses.contains(&name) && !for_tests {
                 problem("is not an allowed edge, see tests/workspace_boundaries.rs");
             }
         } else if dependency.normal && krate.name != ROOT && krate.name != TESTKIT {

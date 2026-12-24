@@ -84,7 +84,7 @@ pub(super) struct Services {
     _store: tempfile::TempDir,
     _game: Fixture,
 }
-pub(super) async fn services(connection: crate::master_database::Config) -> Services {
+pub(super) async fn services(connection: sirius_master_db::Config) -> Services {
     let store = master_store();
     let game = fixture(vec![]).await;
     let gate = || Gate::new(1, Duration::from_millis(20));
@@ -125,20 +125,20 @@ pub(super) async fn services(connection: crate::master_database::Config) -> Serv
         api_database: api("api_database", "/api/v1/master-data/database"),
         registry_files: registry(
             "registry_files",
-            crate::registry_service::Backend::Files {
+            sirius_registry::Backend::Files {
                 directory: store.path().to_owned(),
             },
         ),
         registry_postgres: registry(
             "registry_postgres",
-            crate::registry_service::Backend::Postgres { connection },
+            sirius_registry::Backend::Postgres { connection },
         ),
         _store: store,
         _game: game,
     }
 }
 /// A database that nothing listens for: a request that reaches it answers 503.
-pub(super) fn unreachable_database() -> crate::master_database::Config {
+pub(super) fn unreachable_database() -> sirius_master_db::Config {
     let mut connection = master_database_config();
     connection.port = 1;
     connection.timeout_seconds = 1;

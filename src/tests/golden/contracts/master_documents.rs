@@ -2,10 +2,10 @@
 
 use super::{contract_scope, fixtures, master_store, rejects_unknown_fields, round_trip, samples};
 use crate::{
-    master::{ImportReceipt, Manifest},
     master_registry::{self as registry, Inventory, Publication, PublishedManifest},
     region::Region,
 };
+use sirius_master::{manifest::Manifest, snapshot::ImportReceipt};
 
 const PUBLISHED: &str = "published-manifests.jsonl";
 

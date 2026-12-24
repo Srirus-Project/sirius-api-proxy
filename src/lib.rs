@@ -11,9 +11,7 @@ pub mod client;
 pub mod client_auth;
 pub mod error;
 pub mod game_settings;
-pub mod master;
 pub mod master_update;
-pub mod protocol;
 
 #[cfg(test)]
 mod tests;
@@ -40,8 +38,6 @@ pub mod asset_outbox;
 
 pub mod asset_dispatch;
 
-pub mod peer_transport;
-
 pub mod node_routing;
 
 pub mod master_registry;
@@ -52,7 +48,4 @@ pub mod master_notify;
 
 pub mod master_git_worker;
 
-pub mod master_database;
 pub mod master_database_worker;
-
-pub mod registry_service;

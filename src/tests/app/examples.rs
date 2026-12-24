@@ -137,20 +137,20 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
         .unwrap();
     assert!(git.commit.signing.is_some() && git.remote.is_some());
     let registry = &lf(include_str!("../../../docs/examples/master-registry.yaml"));
-    yaml_serde::from_str::<crate::registry_service::Config>(registry).unwrap();
+    yaml_serde::from_str::<sirius_registry::Config>(registry).unwrap();
     for block in ["tls:", "access_log:", "http_compression:"] {
         let uncommented = uncomment_block(registry, block);
         assert!(uncommented.contains(&format!("\n{block}\n")), "{block}");
-        yaml_serde::from_str::<crate::registry_service::Config>(&uncommented).unwrap();
+        yaml_serde::from_str::<sirius_registry::Config>(&uncommented).unwrap();
     }
     let notify = uncomment_block(registry, "notify:");
     assert!(notify.contains("\nnotify:\n"));
-    let parsed: crate::registry_service::Config = yaml_serde::from_str(&notify).unwrap();
+    let parsed: sirius_registry::Config = yaml_serde::from_str(&notify).unwrap();
     assert_eq!(parsed.notify.unwrap().targets.len(), 1);
     // The two documented owner variants (synchronizing and local-only) parse one at a time.
     for (occurrence, synchronizing) in [(0, true), (1, false)] {
         let owner = uncomment_blocks(registry, "owner:", Some(occurrence));
-        let parsed: crate::registry_service::Config = yaml_serde::from_str(&owner).unwrap();
+        let parsed: sirius_registry::Config = yaml_serde::from_str(&owner).unwrap();
         let owner = parsed.owner.unwrap();
         assert_eq!(owner.source.is_some(), synchronizing);
         assert_eq!(owner.local_interval_seconds.is_some(), !synchronizing);
@@ -160,15 +160,15 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
     let files = "backend:\n  kind: files\n  directory: ./master\n";
     assert!(registry.contains(files));
     let postgres = uncomment_block(&registry.replace(files, ""), "backend:");
-    let parsed: crate::registry_service::Config = yaml_serde::from_str(&postgres).unwrap();
+    let parsed: sirius_registry::Config = yaml_serde::from_str(&postgres).unwrap();
     assert!(matches!(
         parsed.backend,
-        crate::registry_service::Backend::Postgres { .. }
+        sirius_registry::Backend::Postgres { .. }
     ));
     let database = &lf(include_str!("../../../docs/examples/master-database.yaml"));
-    yaml_serde::from_str::<crate::master_database::Import>(database).unwrap();
+    yaml_serde::from_str::<sirius_master_db::Import>(database).unwrap();
     let certificate = database.replace("  # root_certificate:", "  root_certificate:");
     assert_ne!(certificate, *database);
-    let parsed: crate::master_database::Import = yaml_serde::from_str(&certificate).unwrap();
+    let parsed: sirius_master_db::Import = yaml_serde::from_str(&certificate).unwrap();
     assert!(parsed.database.root_certificate.is_some());
 }

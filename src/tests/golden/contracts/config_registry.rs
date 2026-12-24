@@ -8,12 +8,10 @@ use super::{
     },
     config_sections::{self as sections, fields},
 };
-use crate::{
-    master_database::Config as Connection,
-    registry_service::{Backend, Config},
-    tests::support::{master_database_config, prepare_registry, standalone_registry_config},
-};
+use crate::tests::support::{master_database_config, prepare_registry, standalone_registry_config};
 use serde_json::{json, Value};
+use sirius_master_db::Config as Connection;
+use sirius_registry::{Backend, Config};
 
 fn registry(c: &Config) -> Value {
     fields!(c, Config {

@@ -96,7 +96,7 @@ pub(crate) fn notification_policy(origin: String) -> crate::master_notify::Confi
 }
 
 /// Valid settings for tests that reach no server or name another port.
-pub(crate) fn master_database_config() -> crate::master_database::Config {
+pub(crate) fn master_database_config() -> sirius_master_db::Config {
     sirius_master_db::fixtures::local_config(
         postgres::DATABASE,
         postgres::USER,
@@ -104,7 +104,7 @@ pub(crate) fn master_database_config() -> crate::master_database::Config {
     )
 }
 /// The server of the ignored tests.
-pub(crate) fn test_database() -> crate::master_database::Config {
+pub(crate) fn test_database() -> sirius_master_db::Config {
     let mut config = master_database_config();
     config.port = postgres::port();
     config

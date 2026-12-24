@@ -204,7 +204,7 @@ fn routing(c: &crate::node_routing::Config) -> Value {
         max_inflight,
         failure_threshold,
         cooldown_ms,
-        transport = fields!(transport, crate::peer_transport::Policy {
+        transport = fields!(transport, sirius_internal::peer::client::Policy {
             connect_timeout_ms, request_timeout_ms, max_response_bytes,
         }),
     })

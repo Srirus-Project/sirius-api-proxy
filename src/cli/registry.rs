@@ -3,7 +3,8 @@ use super::{
     service::{stop_signal, Service},
     Outcome,
 };
-use crate::{assembly, region::warn_deprecated_alias, registry_service::Config};
+use crate::{assembly, region::warn_deprecated_alias};
+use sirius_registry::Config;
 use std::path::Path;
 
 pub async fn serve(args: &[&str]) -> Outcome {

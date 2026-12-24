@@ -400,7 +400,7 @@ async fn a_registry_shares_a_credential_only_between_its_consumers() {
         consumers.targets[0].token_env.clone(),
         consumers.targets[1].token_env.clone(),
     ];
-    cfg.backend = crate::registry_service::Backend::Postgres { connection };
+    cfg.backend = sirius_registry::Backend::Postgres { connection };
     cfg.notify = Some(consumers);
     for (i, name) in variables.iter().enumerate() {
         std::env::set_var(name, format!("secret-{i}"));
@@ -469,7 +469,7 @@ fn registry_notification_credentials_are_separate_and_policy_is_bounded() {
         change(bad.notify.as_mut().unwrap());
         assert!(prepare_registry(&bad).is_err());
     }
-    let parsed: Result<crate::registry_service::Config, _> = yaml_serde::from_str(
+    let parsed: Result<sirius_registry::Config, _> = yaml_serde::from_str(
         "listen: 127.0.0.1:0\ntoken_env: X\nscope: {region: jp, environment: production, platform: Android}\nbackend: {kind: files, directory: m}\nnotify: {targets: [], unknown: 1}\n",
     );
     assert!(parsed.is_err());

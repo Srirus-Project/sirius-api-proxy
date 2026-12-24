@@ -350,7 +350,8 @@ async fn peer_rejection_statuses(
 
 #[tokio::test]
 async fn peer_executor_non_200_statuses_occur_only_before_dispatch() {
-    use crate::{config::DeploymentConfig, peer_transport::PRE_DISPATCH_STATUSES, region::Region};
+    use crate::{config::DeploymentConfig, region::Region};
+    use sirius_internal::peer::client::PRE_DISPATCH_STATUSES;
     let expected = PRE_DISPATCH_STATUSES
         .iter()
         .copied()
@@ -401,7 +402,7 @@ async fn master_current_conditional_read_works_on_regional_routes() {
     let (_, decoder, _) = master_fixture();
     let directory = tempfile::tempdir().unwrap();
     let master = directory.path().join("hk");
-    crate::master::import_directory_for_region(&input, &master, &decoder, None, Region::Hk)
+    sirius_master::import::import_directory_for_region(&input, &master, &decoder, None, Region::Hk)
         .unwrap();
     let mut hk = regional_config(Region::Hk);
     hk.master_directory = Some(master);
@@ -459,7 +460,7 @@ async fn hk_routes_serve_hk_and_alias_paths_are_not_found() {
     let (_, decoder, _) = master_fixture();
     let directory = tempfile::tempdir().unwrap();
     let master = directory.path().join("hk");
-    crate::master::import_directory_for_region(&input, &master, &decoder, None, Region::Hk)
+    sirius_master::import::import_directory_for_region(&input, &master, &decoder, None, Region::Hk)
         .unwrap();
     let mut registry_cfg = standalone_registry_config(master);
     registry_cfg.scope = global_scope(Region::Hk);
