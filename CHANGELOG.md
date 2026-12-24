@@ -256,6 +256,9 @@ labels, and an unknown error code of the game is `other`.
   | `asset_dispatch_replaced` | info | An outdated delivery was dropped |
   | `internal_token_narrow` | info | A token of `internal_token_envs` is in use |
 
+- `registry-serve` that ends with an error writes the event `operation_failed` (`error_code`, level error,
+  `Sirius API Proxy stopped with an error`) as the service does. Before, only standard error had it.
+
 ### Log targets
 
 Messages, codes and fields that are not named above are the same.
