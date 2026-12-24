@@ -118,6 +118,8 @@ async fn a_registry_shares_a_credential_only_between_its_consumers() {
     let owner = cfg.owner.as_mut().unwrap();
     owner.staging_directory = Some(root.path().join("staging"));
     let metrics = TempEnv::new("SIRIUS_REGISTRY_METRICS", "").keep();
+    let notify = TempEnv::new("SIRIUS_REGISTRY_NOTIFY", "").keep();
+    owner.internal_token_envs.master_notify = Some(notify.clone());
     let variables = [
         cfg.token_env.clone(),
         owner.internal_token_env.clone(),
@@ -126,6 +128,7 @@ async fn a_registry_shares_a_credential_only_between_its_consumers() {
         consumers.targets[0].token_env.clone(),
         consumers.targets[1].token_env.clone(),
         metrics.clone(),
+        notify,
     ];
     let settings = [
         "token_env",
@@ -135,6 +138,7 @@ async fn a_registry_shares_a_credential_only_between_its_consumers() {
         "notify.targets[0].token_env",
         "notify.targets[1].token_env",
         "metrics.token_env",
+        "owner.internal_token_envs.master_notify",
     ];
     cfg.backend = sirius_registry::Backend::Postgres { connection };
     cfg.notify = Some(consumers);

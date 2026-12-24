@@ -6,6 +6,7 @@ use super::{
     refs::{Kind, SecretRef},
     secret::Secret,
 };
+use sirius_internal::capability::Capability;
 use Compare::{Inner, InnerOther, InnerOwn, Values};
 use Place::{Anywhere, OtherRegion, SameRegion};
 
@@ -53,6 +54,8 @@ pub(super) enum Verdict {
 pub(super) const PROTECTED: &[Kind] = &[
     Kind::Public,
     Kind::Internal,
+    RESOURCE_READ,
+    MASTER_NOTIFY,
     Kind::Peer,
     Kind::Cdn,
     Kind::Account,
@@ -65,7 +68,11 @@ pub(super) const PROTECTED: &[Kind] = &[
     Kind::MasterIv,
     Kind::CdnProxy,
 ];
-/// Every kind that is a secret, but the token for the metrics itself.
+const RESOURCE_READ: Kind = Kind::Narrow(Capability::ResourceRead);
+const MASTER_NOTIFY: Kind = Kind::Narrow(Capability::MasterNotify);
+const NARROW: &[Kind] = &[RESOURCE_READ, MASTER_NOTIFY];
+/// Every kind that is a secret, but the tokens that 1.3.7 did not have: the narrow ones and the one for
+/// the metrics.
 const ALL: &[Kind] = &[
     Kind::Public,
     Kind::Internal,
@@ -171,6 +178,10 @@ pub(super) const DEPLOYMENT: Rules = Rules {
             InnerOther,
         ),
         Refusal(&[Kind::Metrics], ALL, Anywhere, InnerOther),
+        Refusal(&[Kind::Metrics], NARROW, Anywhere, Values),
+        // Whoever has one of them can do the one thing alone.
+        Refusal(NARROW, ALL, Anywhere, InnerOther),
+        Refusal(&[RESOURCE_READ], &[MASTER_NOTIFY], Anywhere, Values),
         Refusal(
             &[Kind::ClientKey, Kind::ClientDatabase],
             PROTECTED,
@@ -187,6 +198,9 @@ pub(super) const DEPLOYMENT: Rules = Rules {
     permitted: &[
         Permission(&[Kind::Public], &[Kind::Public], Anywhere),
         Permission(&[Kind::Internal], &[Kind::Internal], Anywhere),
+        // The other service may be the same one for several regions.
+        Permission(&[RESOURCE_READ], &[RESOURCE_READ], Anywhere),
+        Permission(&[MASTER_NOTIFY], &[MASTER_NOTIFY], Anywhere),
         Permission(&[Kind::Updater], &[Kind::Updater], Anywhere),
         // The owner takes its API token on its public routes.
         Permission(&[Kind::Owner], &[Kind::Owner, Kind::Public], Anywhere),
@@ -208,6 +222,7 @@ pub(super) const DEPLOYMENT: Rules = Rules {
 const OWN: &[Kind] = &[
     Kind::Public,
     Kind::Internal,
+    MASTER_NOTIFY,
     Kind::Owner,
     Kind::Metrics,
     Kind::Database,

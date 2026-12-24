@@ -59,12 +59,20 @@ fn parts(
     let workers = WorkerSet::for_region(config, &client, &hub)?;
     let api_prefix = paths::public(config.region, process.regional_paths);
     let internal_prefix = paths::internal(config.region, process.regional_paths);
+    for capability in tokens.internal.narrowed() {
+        tracing::info!(
+            event = "internal_token_narrow",
+            region = config.region.name(),
+            setting = profile.setting(&credentials::narrow(capability)),
+            "Internal route has a token of its own"
+        );
+    }
     let mut routes = Router::new();
     for (_, worker) in &workers.asset_dispatchers {
         routes = routes.merge(dispatch::router(
             worker.control(),
             &format!("{internal_prefix}/asset-dispatch"),
-            tokens.internal.clone(),
+            tokens.internal.full().to_owned(),
         ));
     }
     // Whatever wraps the routes of a region later must keep to the rule of `peer::router`.
@@ -79,7 +87,7 @@ fn parts(
             tokens.public,
             process.http_compression,
         ))
-        .merge(router::internal(&state, &internal_prefix, tokens.internal));
+        .merge(router::internal(&state, &internal_prefix, &tokens.internal));
     let router = request_id::in_region(router, config.region.name());
     Ok(Region {
         router,

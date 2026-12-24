@@ -228,12 +228,14 @@ fn every_variable_of_a_configuration_is_on_the_list_of_credentials() {
             }
             _ => return,
         };
+        // Its keys say what a token is for.
+        let variables = path.ends_with("internal_token_envs");
         for (path, value) in entries {
             if path.ends_with("cdn_credential_env") {
                 let variables = value.as_object().unwrap().values();
                 let variables = variables.map(|v| v.as_str().unwrap().to_owned());
                 found.extend(variables.map(|variable| (path.clone(), variable)));
-            } else if path.ends_with("_env") {
+            } else if variables || path.ends_with("_env") {
                 found.extend(value.as_str().map(|v| (path.clone(), v.to_owned())));
             } else {
                 named(value, &path, found);

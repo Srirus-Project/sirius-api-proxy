@@ -42,6 +42,9 @@ regions:
     session_lock: false
     api_token_env: CONTRACT_JP_API_TOKEN
     internal_token_env: CONTRACT_JP_INTERNAL_TOKEN
+    internal_token_envs:
+      resource_read: CONTRACT_JP_RESOURCE_READ_TOKEN
+      master_notify: CONTRACT_JP_MASTER_NOTIFY_TOKEN
     peer_token_env: CONTRACT_JP_PEER_TOKEN
     client_auth:
       signing_key_env: CONTRACT_CLIENT_SIGNING_KEY

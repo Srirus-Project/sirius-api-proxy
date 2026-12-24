@@ -30,6 +30,7 @@ pub fn owner_config(source: sync::Config, internal_token_env: String) -> OwnerCo
         source: Some(source),
         local_interval_seconds: None,
         internal_token_env,
+        internal_token_envs: Default::default(),
         staging_directory: None,
         retention: None,
     }

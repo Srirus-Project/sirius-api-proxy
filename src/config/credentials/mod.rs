@@ -20,12 +20,13 @@ use sirius_core::{
     secret::SecretError,
 };
 use sirius_http::metrics;
+use sirius_internal::capability::{Capability, InternalTokens};
 use sirius_registry::Backend;
 
 /// The tokens that callers of one region present.
 pub(crate) struct Inbound {
     pub public: String,
-    pub internal: String,
+    pub internal: InternalTokens,
     /// Absent when the region answers no other node.
     pub peer: Option<String>,
 }
@@ -37,10 +38,21 @@ pub(crate) struct Accepted {
     pub metrics: Option<String>,
 }
 
-/// The peer token and the secrets of the client authorization have variables of their own.
+/// The setting that names the variable of the token for `capability` alone.
+pub(crate) fn narrow(capability: Capability) -> String {
+    format!("internal_token_envs.{}", capability.name())
+}
+/// The narrow internal tokens, the peer token and the secrets of the client authorization have
+/// variables of their own.
 pub(super) fn check_references(problems: &mut Problems, config: &Config) {
     const OWN: &str = "must name a variable of its own";
-    let tokens = [&config.api_token_env, &config.internal_token_env];
+    let mut tokens = vec![&config.api_token_env, &config.internal_token_env];
+    for (capability, variable) in config.internal_token_envs.named() {
+        let setting = narrow(capability);
+        problems.present(&setting, variable);
+        problems.unless(!tokens.contains(&variable), &setting, OWN);
+        tokens.push(variable);
+    }
     if let Some(peer) = &config.peer_token_env {
         problems.present("peer_token_env", peer);
         problems.unless(!tokens.contains(&peer), "peer_token_env", OWN);
@@ -101,9 +113,12 @@ pub(crate) fn separate(
         };
         let regions = profiles.iter().map(|Profile { config, .. }| {
             let region = Some(config.region);
+            let narrow = config.internal_token_envs.named();
+            let narrow = narrow.map(|(c, _)| Some((c, token(region, Kind::Narrow(c))?)));
+            let full = token(region, Kind::Internal)?;
             Some(Inbound {
                 public: token(region, Kind::Public)?,
-                internal: token(region, Kind::Internal)?,
+                internal: InternalTokens::new(full, narrow.collect::<Option<_>>()?),
                 peer: token(region, Kind::Peer),
             })
         });

@@ -401,6 +401,40 @@ async fn equal_public_and_internal_tokens_stop_the_start() {
     }
 }
 
+/// It would open every route that the full token opens, and not one.
+#[tokio::test]
+async fn a_narrow_token_equal_to_the_full_one_stops_the_start() {
+    const VARIABLE: &str = "SIRIUS_MASTER_NOTIFY_TOKEN";
+    for (service, section, full) in [
+        (Service::Api, "", "SIRIUS_HK_INTERNAL_TOKEN"),
+        (
+            Service::Registry,
+            "owner.",
+            "SIRIUS_REGISTRY_INTERNAL_TOKEN",
+        ),
+    ] {
+        let mut config = service.config(ANY_PORT.into());
+        let parent = match service {
+            Service::Api => &mut config,
+            Service::Registry => &mut config["owner"],
+        };
+        parent["internal_token_envs"] = json!({ "master_notify": VARIABLE });
+        let reason = format!(
+            "Error: invalid configuration: {section}internal_token_envs.master_notify: must not \
+             hold the same credential as {section}internal_token_env\n"
+        );
+        let directory = tempfile::tempdir().unwrap();
+        service
+            .spawn(
+                directory.path(),
+                &config,
+                &[(VARIABLE, REUSED), (full, REUSED)],
+            )
+            .refuses(&[&reason])
+            .await;
+    }
+}
+
 #[tokio::test]
 async fn equal_tokens_across_regions_stop_the_start() {
     for (variables, setting, other) in [

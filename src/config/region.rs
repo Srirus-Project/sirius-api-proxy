@@ -11,6 +11,7 @@ use sirius_game::{
     AccountConfig, GameSettings, LoginConfig, PoolPolicy, ResourceSnapshotConfig, UpstreamConfig,
 };
 use sirius_http::{access_log, compression, health::regions, listener::TlsConfig, metrics};
+use sirius_internal::capability::Capability;
 use sirius_master::retention::Retention;
 use sirius_master_pipeline::{
     database_stage, git_stage,
@@ -80,6 +81,9 @@ pub struct Config {
     pub response_cache: sirius_cache::Config,
     pub api_token_env: String,
     pub internal_token_env: String,
+    /// Internal tokens that open one route each. None is needed, because the one above opens all.
+    #[serde(default)]
+    pub internal_token_envs: InternalTokenEnvs,
     #[serde(default)]
     pub accounts: Vec<AccountConfig>,
     #[serde(default)]
@@ -103,6 +107,27 @@ pub struct Config {
     pub default_cdn_root: String,
     /// Exact HTTPS roots mapped to environment variable references, never secrets.
     pub cdn_credential_env: BTreeMap<String, String>,
+}
+
+/// The variables of the tokens for one [`Capability`] each.
+#[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InternalTokenEnvs {
+    pub resource_read: Option<String>,
+    pub master_notify: Option<String>,
+}
+impl InternalTokenEnvs {
+    /// Those that the document names.
+    pub(crate) fn named(&self) -> impl Iterator<Item = (Capability, &String)> {
+        let named = Capability::ALL.map(|capability| {
+            let variable = match capability {
+                Capability::ResourceRead => &self.resource_read,
+                Capability::MasterNotify => &self.master_notify,
+            };
+            Some((capability, variable.as_ref()?))
+        });
+        named.into_iter().flatten()
+    }
 }
 
 fn default_session_lock() -> bool {

@@ -296,7 +296,8 @@ publication with the `indented_root` layout runs in production for JP/HK/EN/KR.
 ## Consumer update notifications
 
 An internal caller may `POST /internal/v1/master-data/sync` (or the configured regional
-internal prefix) with the internal bearer and a JSON hint:
+internal prefix) with the internal bearer, or with the token that
+[opens only this route](DEPLOYMENT_CHECKS.md#internal-tokens-for-one-route), and a JSON hint:
 
 ```json
 {"scope":{"region":"jp","environment":"release","platform":"iOS"},"content_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
@@ -339,7 +340,8 @@ master_notify:
       allow_http: false
 ```
 
-The token must authorize the consumer's internal endpoint. It must differ from every
+The token must authorize the consumer's internal endpoint; the consumer's
+`internal_token_envs.master_notify` does that and nothing else. It must differ from every
 local profile's API/internal/peer/game/CDN/owner-read/updater/outgoing-node and proxy
 credentials; only environment variable references belong in configuration. Target names
 are unique, 1–64 ASCII letters/digits/underscores/hyphens. Configure 1–16 targets, a

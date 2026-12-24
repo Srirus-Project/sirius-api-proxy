@@ -34,7 +34,7 @@ impl ServedRegion {
         router::public(&self.state, "/api/v1", api_token.into(), None).merge(router::internal(
             &self.state,
             "/internal/v1",
-            internal_token.into(),
+            &internal_token.to_owned().into(),
         ))
     }
 }

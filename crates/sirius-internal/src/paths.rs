@@ -1,4 +1,5 @@
 //! Where the services mount their routes, and the routes that one calls on another.
+use crate::capability::Capability;
 use sirius_core::region::Region;
 
 /// `root` of a service with one region, `root/{region}` of one that serves several.
@@ -23,7 +24,7 @@ pub fn peer_query(region: Region, regional: bool) -> String {
 }
 /// Where a Master consumer takes an [`UpdateHint`](crate::hint::UpdateHint).
 pub fn master_sync(region: Region, regional: bool) -> String {
-    internal(region, regional) + "/master-data/sync"
+    internal(region, regional) + Capability::MasterNotify.route()
 }
 /// The directory of a Master owner with its manifest and its tables.
 pub fn master_data(region: Region, regional: bool) -> String {

@@ -15,7 +15,7 @@ use sirius_master::{
     fixtures::{registry_fixture, registry_scope},
     published::{self, PublishedManifest},
 };
-use sirius_testkit::{env::TempEnv, http::negotiated, locks::BUNDLE_TEST_LOCK};
+use sirius_testkit::{capture::logged, env::TempEnv, http::negotiated, locks::BUNDLE_TEST_LOCK};
 use std::path::Path;
 use tower::ServiceExt;
 
@@ -84,6 +84,55 @@ async fn each_token_opens_its_own_routes_and_no_other() {
         }
         // Only the document of the process needs none.
         assert_eq!(status(&app, "GET", "/health", "", String::new()).await, 200);
+    }
+}
+
+#[tokio::test]
+async fn a_notifier_with_a_token_of_its_own_can_only_announce() {
+    let hint = serde_json::json!({
+        "scope": registry_scope(), "content_sha256": "0".repeat(64)
+    });
+    let mut cfg = registry_owner_config("http://127.0.0.1:1".into(), "master".into());
+    cfg.notify = Some(notification_policy("http://127.0.0.1:1".into()));
+    let notify = TempEnv::new("SIRIUS_REGISTRY_NOTIFY", "registry-notify").keep();
+    for configured in [false, true] {
+        let variable = configured.then(|| notify.clone());
+        cfg.owner
+            .as_mut()
+            .unwrap()
+            .internal_token_envs
+            .master_notify = variable;
+        let (prepared, lines) = logged(async { prepare_registry(&cfg).unwrap() }).await;
+        let told = lines.iter().filter(|l| l.contains("internal_token_narrow"));
+        let told: Vec<_> = told.collect();
+        assert_eq!(told.len(), usize::from(configured));
+        assert!(told
+            .iter()
+            .all(|l| l.contains("owner.internal_token_envs.master_notify")));
+        assert!(!lines.concat().contains("registry-notify"));
+        for (method, path) in INTERNAL {
+            let opens = configured && path == "/sync";
+            let full = format!("/internal/v1/master-data{path}");
+            let accepted = if method == "GET" { 200 } else { 202 };
+            for (token, expected) in [
+                ("registry-notify", if opens { 202 } else { 401 }),
+                ("registry-admin", accepted),
+                ("registry-read", 401),
+                ("", 401),
+            ] {
+                let status = status(&prepared.router, method, &full, token, hint.to_string());
+                assert_eq!(status.await, expected, "{token} {path}");
+            }
+        }
+        let public = "/api/v1/master-data/manifest";
+        let status = status(
+            &prepared.router,
+            "GET",
+            public,
+            "registry-notify",
+            String::new(),
+        );
+        assert_eq!(status.await, 401);
     }
 }
 

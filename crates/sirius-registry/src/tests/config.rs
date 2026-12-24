@@ -5,10 +5,11 @@ use super::support::{
 };
 use crate::{
     owner::{Owner, Settings},
-    prepare, Backend, Config, OwnerConfig, Program,
+    prepare, Backend, Config, OwnerConfig, Program, Secrets,
 };
 use sirius_core::{error::AppError, problems::ConfigProblem, region::Region};
 use sirius_http::{access_log, listener::TlsConfig, metrics};
+use sirius_internal::capability::Capability;
 use sirius_master::{admission::Gate, fixtures::registry_scope, retention::Retention};
 use sirius_testkit::env::TempEnv;
 use std::path::PathBuf;
@@ -71,7 +72,7 @@ fn every_part_of_the_text_has_its_bounds() {
         change(&mut c);
         assert_eq!(refused(c.validate()), "", "accepted {i}");
     }
-    let refusals: [(&str, Change); 22] = [
+    let refusals: [(&str, Change); 23] = [
         ("scope.region", |c| c.scope.region = Region::Cn),
         ("scope.environment", |c| c.scope.environment = String::new()),
         ("scope.environment", |c| {
@@ -117,6 +118,9 @@ fn every_part_of_the_text_has_its_bounds() {
         ("owner.internal_token_env", |c| {
             owner(c).internal_token_env = "A-B".into()
         }),
+        ("owner.internal_token_envs.master_notify", |c| {
+            owner(c).internal_token_envs.master_notify = Some(String::new())
+        }),
         ("metrics.token_env", |c| {
             c.metrics = Some(metrics::Config {
                 token_env: String::new(),
@@ -157,7 +161,7 @@ fn every_part_of_the_text_has_its_bounds() {
     let expected = "scope.region scope.environment token_env logging.queue_capacity \
                     tls.private_key_file access_log.trusted_proxies[0] metrics.token_env \
                     backend.connection.password_env owner.internal_token_env \
-                    owner.staging_directory owner.local_interval_seconds notify notify.interval_seconds";
+                    owner.internal_token_envs.master_notify owner.staging_directory owner.local_interval_seconds notify notify.interval_seconds";
     every.backend = database("A-B");
     owner(&mut every).staging_directory = None;
     assert_eq!(refused(every.validate()), expected);
@@ -207,11 +211,15 @@ fn an_owner_prunes_only_what_it_has_synchronized() {
 
 #[test]
 fn a_token_for_callers_fits_into_a_header() {
-    let c = local();
+    let mut c = local();
+    let narrow = &mut c.owner.as_mut().unwrap().internal_token_envs;
+    let notify = TempEnv::new("SIRIUS_REGISTRY_NOTIFY", "registry-notify").keep();
+    narrow.master_notify = Some(notify.clone());
     let admin = &c.owner.as_ref().unwrap().internal_token_env;
     for (setting, name) in [
         ("token_env", &c.token_env),
         ("owner.internal_token_env", admin),
+        ("owner.internal_token_envs.master_notify", &notify),
     ] {
         for (token, accepted) in [
             ("!".to_owned(), true),
@@ -244,9 +252,18 @@ fn every_credential_beside_the_database_password_is_handed_out() {
     c.notify = Some(policy);
     let token_env = TempEnv::new("SIRIUS_REGISTRY_METRICS", "registry-metrics").keep();
     c.metrics = Some(metrics::Config { token_env });
+    let internal = |secrets: &Secrets| {
+        let tokens = secrets.internal.as_ref().unwrap();
+        let tokens = tokens.opening(Capability::MasterNotify);
+        tokens.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(internal(&c.secrets().unwrap()), ["registry-admin"]);
+    let notify = TempEnv::new("SIRIUS_REGISTRY_NOTIFY", "registry-notify").keep();
+    c.owner.as_mut().unwrap().internal_token_envs.master_notify = Some(notify);
     let secrets = c.secrets().unwrap();
     assert_eq!(secrets.token, "registry-read");
-    assert_eq!(secrets.internal.as_deref(), Some("registry-admin"));
+    assert_eq!(secrets.internal.as_ref().unwrap().full(), "registry-admin");
+    assert_eq!(internal(&secrets), ["registry-admin", "registry-notify"]);
     assert_eq!(secrets.source.as_deref(), Some("owner-read"));
     assert_eq!(secrets.consumers, ["consumer-admin", "second-admin"]);
     assert_eq!(secrets.metrics.as_deref(), Some("registry-metrics"));

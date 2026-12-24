@@ -82,6 +82,7 @@ Original: `BackendConfig`, `Haruki-Sekai-API@07da6b80:src/config.rs:63-80`.
 | `log_level` | ADAPTED | `logging.level` (off/error/warn/info/debug/trace, `crates/sirius-telemetry/src/config.rs`) | The original let `RUST_LOG` override it (`Haruki-Sekai-API@07da6b80:src/logging.rs:24-31`). Sirius ignores `RUST_LOG` (`docs/APPLICATION_LOG.md`). |
 | `sekai_user_jwt_signing_key` | ADAPTED | `client_auth.signing_key_env` (`crates/sirius-client-auth/src/config.rs`) | HS256 per-client JWT restored ([CLIENT_AUTH.md](CLIENT_AUTH.md)). The original ran open when the key or the user database was absent (`Haruki-Sekai-API@07da6b80:src/api/middleware.rs:44-55`). Sirius fails closed: the static bearer `api_token_env` is always required unless a verified user token is presented. The header is `X-Sirius-Token` instead of `x-haruki-sekai-token` (`crates/sirius-client-auth/src/lib.rs`). |
 | `internal_token` | ADAPTED | `internal_token_env` (required, `src/config/region.rs`) | Original: an empty token disabled `/internal/*`. Sirius always requires it from an env reference. Peer reads use a separate `peer_token_env` (`src/config/region.rs`), which must differ from the API and internal references (`src/config/credentials/mod.rs`). |
+| `internal_tokens` (`Haruki-Sekai-API@9953c4d:src/config.rs:41-46`) | ADAPTED | `internal_token_envs.{resource_read, master_notify}` (`src/config/region.rs`), in a registry `owner.internal_token_envs.master_notify` | Two of the seven purposes of the original have a counterpart; see [Decision 30](#decisions). |
 
 ## `redis`
 
@@ -647,6 +648,19 @@ These generic capabilities are intentionally not restored in their original form
    stay ambiguous because an intermediary can produce them after forwarding. The status still counts
    as a target fault, the body is never read, and node routing events carry the bare `status`. No
    wire change and no configuration surface.
+30. **Two internal routes can have a token of their own; the internal token stays required.** The
+   original has a token for each of seven purposes beside an optional one for all
+   (`Haruki-Sekai-API@9953c4d:crates/sekai-internal/src/auth.rs:28-62`), and a table of its routes with
+   their purposes. In Sirius other nodes have `peer_token_env`, readers of Master data the public token
+   and Prometheus the token of `metrics`, and accounts are not pushed. What is left are the asset
+   updater, which reads one snapshot, and the owner of Master data, which sends one hint:
+   `internal_token_envs.resource_read` and `.master_notify`. The table
+   (`crates/sirius-internal/src/capability.rs`) has the one route of each. A service mounts a route for a
+   purpose only from this table and protects every other internal route with the full token alone
+   (`crates/sirius-api/src/internal/mod.rs`, `crates/sirius-registry/src/internal.rs`). All accepted
+   tokens are compared to the end, before the body is read (`crates/sirius-http/src/bearer.rs`). A narrow
+   token must differ from every other credential; the same purpose in another region is the exception,
+   as with the internal token (`src/config/credentials/rules.rs`).
 
 ## Original fields that were ignored by the original itself
 
@@ -672,7 +686,7 @@ re-checked against the current code; the 1.2.1 additions are listed field by fie
 
 | Section | Fields | Read at |
 | --- | --- | --- |
-| Root profile (`src/config/region.rs`) | `region`, `platform`, `protocol_directory`, `environment`, `endpoint`, `client_version`, `session_lock`, `api_token_env`, `internal_token_env`, `peer_token_env`, `player_id_env`, `player_credential_env`, `master_directory`, `default_cdn_root`, `cdn_credential_env` and the section fields below | `crates/sirius-game/src/client.rs`, `crates/sirius-game/src/rpc/request.rs` and `crates/sirius-game/src/cache_keys.rs` (scope, headers, CDN state), `src/config/credentials/mod.rs`, `crates/sirius-game/src/accounts/credentials.rs` |
+| Root profile (`src/config/region.rs`) | `region`, `platform`, `protocol_directory`, `environment`, `endpoint`, `client_version`, `session_lock`, `api_token_env`, `internal_token_env`, `internal_token_envs.{resource_read, master_notify}` (after 1.3.7), `peer_token_env`, `player_id_env`, `player_credential_env`, `master_directory`, `default_cdn_root`, `cdn_credential_env` and the section fields below | `crates/sirius-game/src/client.rs`, `crates/sirius-game/src/rpc/request.rs` and `crates/sirius-game/src/cache_keys.rs` (scope, headers, CDN state), `src/config/credentials/mod.rs`, `crates/sirius-game/src/accounts/credentials.rs` |
 | | `master_retention.keep_snapshots` (1.3.0, `src/config/region.rs`) | `MasterUpdater::new` (`crates/sirius-master-pipeline/src/update/updater.rs`) and `Syncer::new` (`crates/sirius-master-pipeline/src/sync/syncer.rs`), applied by `retain` (`crates/sirius-master/src/retention.rs`) after each settled pass; rejected without `master_directory` or a writer (`src/config/validate.rs`) ([Decision 19](#decisions)) |
 | `upstream` (`crates/sirius-game/src/settings.rs`) | all, including `anonymous_max_inflight`, `coalesce_public_reads`, `http2_keepalive_interval_ms`, `http2_keepalive_timeout_ms` and `version_max_age_seconds` (1.3.0) | `crates/sirius-game/src/transport.rs` (with the keepalive derived in `crates/sirius-game/src/settings.rs`), `crates/sirius-game/src/client.rs`, `crates/sirius-game/src/calls.rs`, `crates/sirius-game/src/rpc/exchange.rs`, version age in `crates/sirius-game/src/version/mod.rs`, SDK proxy in `crates/sirius-game/src/login/revalidate.rs`; `coalesces` also gates `Router::call` (`crates/sirius-routing/src/router.rs`) |
 | `master_update` (`crates/sirius-master-pipeline/src/update/config.rs`) and `network` (`crates/sirius-net/src/download.rs`) | all, including `cdn_authorization` (1.2.1) | `crates/sirius-master-pipeline/src/update/download.rs`, `crates/sirius-net/src/download.rs` |

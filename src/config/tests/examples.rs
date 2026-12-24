@@ -52,6 +52,18 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
         panic!("multi-region example");
     };
     assert!(parsed.http_compression.unwrap().enabled);
+    // A commented block inside of a region.
+    let tokens = multi
+        .replace(
+            "\n    # internal_token_envs:\n",
+            "\n    internal_token_envs:\n",
+        )
+        .replace("\n    #   ", "\n      ");
+    let DeploymentConfig::Multi(parsed) = DeploymentConfig::parse(&tokens).unwrap() else {
+        panic!("multi-region example");
+    };
+    let tokens = &parsed.regions["jp"].internal_token_envs;
+    assert!(tokens.resource_read.is_some() && tokens.master_notify.is_some());
     for (region, source) in [
         ("en", include_str!("../../../docs/examples/en.yaml")),
         ("hk", include_str!("../../../docs/examples/hk.yaml")),
@@ -132,6 +144,7 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
         "master_git:",
         "master_database:",
         "client_auth:",
+        "internal_token_envs:",
     ] {
         let uncommented = uncomment_block(single, block);
         assert!(uncommented.contains(&format!("\n{block}\n")), "{block}");
@@ -165,6 +178,8 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
         assert_eq!(owner.source.is_some(), synchronizing);
         assert_eq!(owner.local_interval_seconds.is_some(), !synchronizing);
         assert_eq!(owner.retention.is_some(), synchronizing);
+        let notify = &owner.internal_token_envs.master_notify;
+        assert_eq!(notify.is_some(), synchronizing);
     }
     // The documented PostgreSQL backend replaces the files backend.
     let files = "backend:\n  kind: files\n  directory: ./master\n";

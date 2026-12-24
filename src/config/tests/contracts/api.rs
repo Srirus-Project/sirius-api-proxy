@@ -71,6 +71,9 @@ fn profile(c: &Config) -> Value {
         response_cache = cache(response_cache),
         api_token_env,
         internal_token_env,
+        internal_token_envs = fields!(internal_token_envs, crate::config::InternalTokenEnvs {
+            resource_read, master_notify,
+        }),
         accounts = list(accounts, |account| {
             fields!(account, sirius_game::AccountConfig {
                 name, player_id_env, credential_env, credentials_file, global_identity_file,

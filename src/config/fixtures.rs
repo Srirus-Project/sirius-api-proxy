@@ -62,6 +62,7 @@ pub(crate) fn config() -> Config {
         response_cache: Default::default(),
         api_token_env: "unused".into(),
         internal_token_env: "unused".into(),
+        internal_token_envs: Default::default(),
         accounts: Vec::new(),
         account_pool: Default::default(),
         global_login: None,

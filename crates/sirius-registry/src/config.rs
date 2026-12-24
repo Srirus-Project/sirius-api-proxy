@@ -11,6 +11,7 @@ use sirius_http::{
     listener::TlsConfig,
     metrics,
 };
+use sirius_internal::capability::{Capability, InternalTokens};
 use sirius_master::retention::Retention;
 use sirius_master_db as db;
 use sirius_master_pipeline::{notify, sync};
@@ -112,6 +113,9 @@ impl Config {
                     problems.within("source", |problems| source.check(problems));
                 }
                 problems.variable("internal_token_env", &owner.internal_token_env, 128);
+                if let Some(name) = &owner.internal_token_envs.master_notify {
+                    problems.variable("internal_token_envs.master_notify", name, 128);
+                }
                 problems.unless(
                     owner.staging_directory.is_some() == staged,
                     "staging_directory",
@@ -133,7 +137,14 @@ impl Config {
             let token = inbound(problems, "token_env", &self.token_env);
             let internal = self.owner.as_ref().map(|owner| {
                 let name = &owner.internal_token_env;
-                inbound(problems, "owner.internal_token_env", name)
+                let full = inbound(problems, "owner.internal_token_env", name);
+                let narrow = owner.internal_token_envs.master_notify.as_ref();
+                let narrow = narrow.map(|name| {
+                    let token = inbound(problems, NOTIFY_SETTING, name)?;
+                    Some((Capability::MasterNotify, token))
+                });
+                let narrow = read(narrow)?.into_iter().collect();
+                Some(InternalTokens::new(full?, narrow))
             });
             let source = self.owner.as_ref().and_then(|owner| owner.source.as_ref());
             let source = source.map(|source| problems.keep("owner.source", source.token()));
@@ -151,6 +162,8 @@ impl Config {
         })
     }
 }
+/// The setting of the token that only announces snapshots.
+pub(crate) const NOTIFY_SETTING: &str = "owner.internal_token_envs.master_notify";
 /// The token that callers present for the setting `key`.
 fn inbound(problems: &mut Problems, key: &str, name: &str) -> Option<String> {
     let token = problems.secret(key, name)?;
@@ -173,6 +186,13 @@ pub(crate) fn invalid() -> AppError {
     AppError::Config("invalid standalone registry configuration")
 }
 
+/// The variables of the internal tokens that open one route each. Of the routes that a token can be for
+/// alone, a registry has only this one.
+#[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InternalTokenEnvs {
+    pub master_notify: Option<String>,
+}
 /// The section `owner`: this registry writes what it serves.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -181,6 +201,9 @@ pub struct OwnerConfig {
     /// Local-only reconciliation interval; rejected when a source is configured.
     pub local_interval_seconds: Option<u64>,
     pub internal_token_env: String,
+    /// Beside the token above, which opens every route of the owner.
+    #[serde(default)]
+    pub internal_token_envs: InternalTokenEnvs,
     /// Required for PostgreSQL; file backends use their serving directory.
     pub staging_directory: Option<PathBuf>,
     /// Retention of the directory this owner writes (the files backend directory or
@@ -221,7 +244,7 @@ pub struct Secrets {
     /// Opens the public routes.
     pub token: String,
     /// Opens the routes of the owner, if there is one.
-    pub internal: Option<String>,
+    pub internal: Option<InternalTokens>,
     /// For the service that the owner reads from.
     pub source: Option<String>,
     /// One for every target of `notify`.

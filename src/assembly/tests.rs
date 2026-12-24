@@ -5,6 +5,7 @@
 //! and the gates of the process for Master reads only work within one process.
 
 mod accounts;
+mod capabilities;
 mod compression;
 mod contracts;
 mod credentials;

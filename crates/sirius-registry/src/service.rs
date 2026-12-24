@@ -1,6 +1,6 @@
 //! Joins the parts of a registry. Nothing here listens or runs.
 use crate::{
-    config::{invalid, Backend, Config, OwnerConfig, Secrets},
+    config::{invalid, Backend, Config, OwnerConfig, Secrets, NOTIFY_SETTING},
     health as region_health, internal,
     notifier::Notifier,
     owner::{Owner, Settings},
@@ -11,7 +11,6 @@ use axum::Router;
 use sirius_core::{error::AppError, problems::ConfigProblem};
 use sirius_http::{
     access_log::AccessLog,
-    bearer::Tokens,
     compression,
     health::{self, regions::Access},
     listener::LoadedTls,
@@ -75,17 +74,28 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
     if let Some(health) = &config.region_health {
         let tokens = match health.access {
             Access::Public => None,
-            Access::Internal => Some(Tokens::from_iter(secrets.internal.clone())),
+            Access::Internal => {
+                let tokens = secrets.internal.iter();
+                Some(tokens.map(|tokens| tokens.full().to_owned()).collect())
+            }
         };
         let region = config.scope.region;
         router = router.merge(region_health::router(region, owner.clone(), tokens));
     }
     if let Some(owner) = &owner {
-        let token = secrets.internal.ok_or_else(invalid)?;
+        let tokens = secrets.internal.ok_or_else(invalid)?;
+        for _ in tokens.narrowed() {
+            tracing::info!(
+                event = "internal_token_narrow",
+                region = config.scope.region.name(),
+                setting = NOTIFY_SETTING,
+                "Internal route has a token of its own"
+            );
+        }
         let notices = notifier.as_ref().map(Notifier::status);
         router = router.nest(
             &paths::internal(config.scope.region, config.regional_paths),
-            internal::router(owner.clone(), notices, token),
+            internal::router(owner.clone(), notices, &tokens),
         );
     }
     if let Some(token) = secrets.metrics {

@@ -19,7 +19,7 @@ mod routes;
 mod service;
 mod source;
 
-pub use config::{Backend, Config, OwnerConfig, Secrets};
+pub use config::{Backend, Config, InternalTokenEnvs, OwnerConfig, Secrets};
 pub use notifier::Notifier;
 pub use owner::Owner;
 pub use service::{prepare, Prepared, Program};

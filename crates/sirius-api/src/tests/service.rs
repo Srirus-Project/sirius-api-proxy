@@ -252,7 +252,7 @@ async fn no_request_body_decompression() {
     let state = idle_region(&cfg).state;
     let compression = compression::Config { enabled: true };
     let public = router::public(&state, "/api/v1", "api".into(), Some(&compression));
-    let internal = router::internal(&state, "/internal/v1", "internal".into());
+    let internal = router::internal(&state, "/internal/v1", &"internal".to_owned().into());
     let app = json_client_errors(public.merge(internal));
     let hint =
         serde_json::to_vec(&json!({"scope":registry_scope(),"content_sha256":"0".repeat(64)}))

@@ -145,6 +145,12 @@ The PostgreSQL mirror keeps its own `keep_snapshots`, counted in distinct conten
 a files backend has been pruned, its history, lookup by content identity, bundles and pinned
 reads stop at the retention boundary, and pruned identities answer 404.
 
+`owner.internal_token_envs.master_notify` optionally names a second token for the producers that send
+[update hints](#outbound-consumer-notifications). It opens `POST /master-data/sync` and nothing else, so
+a producer needs no token that can start a refresh or a publication; see
+[internal tokens for one route](DEPLOYMENT_CHECKS.md#internal-tokens-for-one-route). It must differ from
+every other credential here.
+
 Public read, internal administration and source bearer values must all differ. Database passwords
 must also differ from all three. Source transport uses verified HTTPS, no ambient proxy, no redirects
 or hidden retries; explicit HTTP is limited to the existing loopback-only testing policy. No game
@@ -157,7 +163,8 @@ account, game server access or runtime proto bundle is needed. Restart to rotate
 | `POST /master-data/publish` | Queue local verification/database publication without contacting the source; return 202 |
 | `POST /master-data/sync` | Validate a bounded scoped `{scope, content_sha256}` hint, queue reconciliation; return 202 |
 
-These routes exist only with an owner configured and require its internal token. The update hint
+These routes exist only with an owner configured and require its internal token; the last one also takes
+the token of `internal_token_envs.master_notify`. The update hint
 matches the existing `master_notify` contract; point a producer's notification target at this registry.
 A hint never supplies a URL, content or authority: the configured source's current manifest remains
 authoritative. Acceptance means a wakeup was queued, not that publication finished. Hints during an
@@ -243,7 +250,7 @@ notify:
   targets:                    # 1–16, unique names
     - name: replica-a
       origin: https://replica-a.example.invalid
-      token_env: SIRIUS_REPLICA_A_INTERNAL_TOKEN # the consumer's internal token
+      token_env: SIRIUS_REPLICA_A_NOTIFY_TOKEN # the consumer's master_notify or internal token
       regional_paths: false
 ```
 

@@ -107,6 +107,12 @@
     "http_compression": null,
     "http_compression.enabled": "<required>",
     "internal_token_env": "<required>",
+    "internal_token_envs": {
+      "master_notify": null,
+      "resource_read": null
+    },
+    "internal_token_envs.master_notify": null,
+    "internal_token_envs.resource_read": null,
     "listen": null,
     "logging": null,
     "logging.format": "text",
@@ -367,6 +373,10 @@
     "notify.targets[].token_env": "<required>",
     "owner": null,
     "owner.internal_token_env": "<required>",
+    "owner.internal_token_envs": {
+      "master_notify": null
+    },
+    "owner.internal_token_envs.master_notify": null,
     "owner.local_interval_seconds": null,
     "owner.retention": null,
     "owner.retention.keep_snapshots": "<required>",

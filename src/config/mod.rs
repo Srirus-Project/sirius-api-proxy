@@ -32,6 +32,8 @@ pub(crate) use load::{
     config_path, read, read_for_command, read_import, read_logging, read_registry,
 };
 pub(crate) use region::Config;
+#[cfg(test)]
+pub(crate) use region::InternalTokenEnvs;
 
 /// The version of this program. The crates of this workspace have none of their own.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");

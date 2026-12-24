@@ -40,8 +40,10 @@ session ([Global accounts](ACCOUNTS.md#global-accounts)).
 Each route uses that region's API or internal token. Use distinct tokens across regions
 for independent authorization; deliberately reusing a token grants access to all
 regions configured with it. An API token equal to any region's internal token is
-rejected, including cross-region collisions. Tokens and clients are validated before
-listening. Changing regions, account identity or deployment settings requires restart.
+rejected, including cross-region collisions. A region can have two more
+[internal tokens for one route each](DEPLOYMENT_CHECKS.md#internal-tokens-for-one-route); regions may
+share those for the same purpose, and no other credential may equal one of them. Tokens and clients are
+validated before listening. Changing regions, account identity or deployment settings requires restart.
 
 Existing single-region files and `/api/v1/...`, `/internal/v1/...` routes remain supported.
 Omitted single-region `listen` defaults to `127.0.0.1:9999`. The `master-update` one-shot

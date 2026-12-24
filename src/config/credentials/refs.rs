@@ -1,9 +1,11 @@
 //! Every credential that a configuration names, with the setting that names it. A setting that is
 //! missing here is missing in every rule, so a test compares this list with the documents that have
 //! all keys.
+use super::narrow;
 use crate::config::{Config, Profile};
 use sirius_core::region::Region;
 use sirius_http::metrics;
+use sirius_internal::capability::Capability;
 use sirius_registry::Backend;
 
 /// What a credential is for.
@@ -13,6 +15,8 @@ pub(crate) enum Kind {
     Public,
     /// Opens the internal routes, and in a registry those of the owner.
     Internal,
+    /// Opens one of the internal routes.
+    Narrow(Capability),
     /// Opens the routes for other nodes.
     Peer,
     /// Opens `/metrics`.
@@ -162,6 +166,9 @@ pub(crate) fn of_region(path: &str, c: &Config) -> Vec<SecretRef> {
     let mut refs = Refs::new(path, Some(c.region));
     refs.start("api_token_env", Kind::Public, &c.api_token_env);
     refs.start("internal_token_env", Kind::Internal, &c.internal_token_env);
+    for (capability, variable) in c.internal_token_envs.named() {
+        refs.start(&narrow(capability), Kind::Narrow(capability), variable);
+    }
     refs.optional("peer_token_env", Kind::Peer, &c.peer_token_env);
     let variables = c.asset_dispatch.iter().flat_map(|d| &d.targets);
     let variables = variables.map(|t| &t.token_env);
@@ -269,6 +276,10 @@ pub(crate) fn of_registry(c: &sirius_registry::Config) -> Vec<SecretRef> {
     if let Some(owner) = &c.owner {
         let variable = &owner.internal_token_env;
         refs.start("owner.internal_token_env", Kind::Internal, variable);
+        let capability = Capability::MasterNotify;
+        let setting = format!("owner.{}", narrow(capability));
+        let variable = &owner.internal_token_envs.master_notify;
+        refs.optional(&setting, Kind::Narrow(capability), variable);
         if let Some(source) = &owner.source {
             refs.start("owner.source.token_env", Kind::Owner, &source.token_env);
         }

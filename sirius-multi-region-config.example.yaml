@@ -14,6 +14,10 @@ regions:
     protocol_directory: "protocol/sirius/1.0.4"
     api_token_env: "SIRIUS_JP_API_TOKEN"
     internal_token_env: "SIRIUS_JP_INTERNAL_TOKEN"
+    # Optional, in every region: tokens for one internal route each. See docs/DEPLOYMENT_CHECKS.md.
+    # internal_token_envs:
+    #   resource_read: "SIRIUS_JP_RESOURCE_READ_TOKEN"
+    #   master_notify: "SIRIUS_JP_MASTER_NOTIFY_TOKEN"
     default_cdn_root: "https://static.bang-dream-on.jp"
     cdn_credential_env:
       "https://static.bang-dream-on.jp": "SIRIUS_JP_CDN_CREDENTIAL"

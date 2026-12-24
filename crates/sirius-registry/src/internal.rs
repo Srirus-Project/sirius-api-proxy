@@ -9,8 +9,14 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sirius_core::error::AppError;
-use sirius_http::{bearer, error::ApiError};
-use sirius_internal::hint::UpdateHint;
+use sirius_http::{
+    bearer::{self, Tokens},
+    error::ApiError,
+};
+use sirius_internal::{
+    capability::{Capability, InternalTokens},
+    hint::UpdateHint,
+};
 use sirius_master_pipeline::status::StatusDocument;
 use std::sync::Arc;
 
@@ -18,7 +24,7 @@ use std::sync::Arc;
 pub(crate) fn router(
     owner: Arc<Owner>,
     notices: Option<Arc<StatusDocument>>,
-    token: String,
+    tokens: &InternalTokens,
 ) -> Router {
     let notices = Router::new()
         .route("/master-data/notifications", get(notification_status))
@@ -27,13 +33,17 @@ pub(crate) fn router(
         .route("/master-data/updater", get(owner_status))
         .route("/master-data/refresh", post(owner_refresh))
         .route("/master-data/publish", post(owner_publish))
-        .route(
-            "/master-data/sync",
-            post(owner_hint).layer(DefaultBodyLimit::max(4096)),
-        )
-        .with_state(owner)
+        .with_state(owner.clone())
         .merge(notices);
-    bearer::protect(routes, token)
+    // The only one of the routes with a capability that a registry has.
+    let capability = Capability::MasterNotify;
+    let hint = post(owner_hint).layer(DefaultBodyLimit::max(4096));
+    let hint = Router::new()
+        .route(capability.route(), hint)
+        .with_state(owner);
+    let accepted = tokens.opening(capability).map(str::to_owned);
+    bearer::protect(routes, tokens.full().to_owned())
+        .merge(bearer::protect(hint, Tokens::from_iter(accepted)))
 }
 
 type Accepted = (StatusCode, Json<Value>);

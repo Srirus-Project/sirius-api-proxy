@@ -82,7 +82,7 @@ impl DeploymentConfig {
         let internal = accepted
             .regions
             .iter()
-            .map(|tokens| tokens.internal.clone());
+            .map(|tokens| tokens.internal.full().to_owned());
         let internal = Tokens::from_iter(internal);
         for (profile, tokens) in regions.iter().zip(accepted.regions) {
             let name = profile.config.region.name();

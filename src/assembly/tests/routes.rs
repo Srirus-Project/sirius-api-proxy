@@ -29,11 +29,11 @@ const GET: &str = "GET,HEAD";
 const POST: &str = "POST";
 
 /// The kinds of tokens. A region has a token of each.
-const TOKENS: [&str; 3] = ["public", "internal", "peer"];
+pub(super) const TOKENS: [&str; 3] = ["public", "internal", "peer"];
 
 /// Every route of a region that has everything: the kind of its token, what it answers to, and its
 /// path below the prefix of the region.
-const ROUTES: [(&str, &str, &str); 43] = [
+pub(super) const ROUTES: [(&str, &str, &str); 43] = [
     ("public", GET, "/announcements"),
     ("public", GET, "/announcements/{id}"),
     (
@@ -96,7 +96,7 @@ const ROUTES: [(&str, &str, &str); 43] = [
 ];
 
 /// Where the routes of a kind are. `region` is empty where a service has only one.
-fn prefix(kind: &str, region: &str) -> String {
+pub(super) fn prefix(kind: &str, region: &str) -> String {
     let root = match kind {
         "public" => "/api/v1",
         _ => "/internal/v1",
@@ -108,7 +108,7 @@ fn prefix(kind: &str, region: &str) -> String {
 }
 
 /// A region with the routes that are not there by default: those for peers and for its dispatcher.
-fn complete(region: Region, state: &Path) -> Config {
+pub(super) fn complete(region: Region, state: &Path) -> Config {
     let variable = |kind: &str| {
         let token = format!("{kind}-{}", region.name());
         TempEnv::new("SIRIUS_TEST_ROUTES", token).keep()
@@ -134,13 +134,13 @@ fn complete(region: Region, state: &Path) -> Config {
     });
     config
 }
-fn single(config: Config) -> Router {
+pub(super) fn single(config: Config) -> Router {
     let mut config = config;
     config.listen = Some("127.0.0.1:0".parse().unwrap());
     let deployment = DeploymentConfig::Single(Box::new(config));
     deployment.prepare().unwrap().router
 }
-fn multi(configs: Vec<Config>) -> Router {
+pub(super) fn multi(configs: Vec<Config>) -> Router {
     multi_with(configs, None, None)
 }
 fn multi_with(
@@ -163,7 +163,7 @@ fn multi_with(
 }
 
 /// The paths of a router. Its debug output is the only place where axum tells them.
-fn paths(router: &Router) -> BTreeSet<String> {
+pub(super) fn paths(router: &Router) -> BTreeSet<String> {
     let text = format!("{router:?}");
     let quoted = text.split('"').skip(1).step_by(2);
     let paths = quoted.filter(|text| text.starts_with('/'));
@@ -172,7 +172,7 @@ fn paths(router: &Router) -> BTreeSet<String> {
     paths.map(str::to_owned).collect()
 }
 /// Those that a service with these regions must have.
-fn expected(regions: &[&str]) -> BTreeSet<String> {
+pub(super) fn expected(regions: &[&str]) -> BTreeSet<String> {
     let of_a_region = |region: &&str| {
         let region = region.to_string();
         ROUTES.map(|(kind, _, path)| prefix(kind, &region) + path)
@@ -200,7 +200,7 @@ async fn a_service_has_exactly_the_listed_routes() {
     assert_eq!(paths(&single(regional_config(Region::Jp))), fewer);
 }
 
-async fn send(app: &Router, method: &str, path: &str, token: Option<&str>) -> Response {
+pub(super) async fn send(app: &Router, method: &str, path: &str, token: Option<&str>) -> Response {
     let mut request = Request::builder().method(method).uri(path);
     if let Some(token) = token {
         request = request.header("authorization", format!("Bearer {token}"));

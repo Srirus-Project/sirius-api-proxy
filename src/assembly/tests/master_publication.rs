@@ -342,7 +342,7 @@ async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region()
         .merge(router::internal(
             &c.state,
             &format!("/internal/v1/{n}"),
-            format!("internal-{n}"),
+            &format!("internal-{n}").into(),
         ));
         let (status, body) = get_json(
             &app,

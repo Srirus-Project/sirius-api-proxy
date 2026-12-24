@@ -42,6 +42,8 @@ backend:
 # Optional verified Master owner (credentials must all differ):
 # owner:
 #   internal_token_env: SIRIUS_REGISTRY_INTERNAL_TOKEN
+#   internal_token_envs: # optional; for producers that only announce, see docs/DEPLOYMENT_CHECKS.md
+#     master_notify: SIRIUS_REGISTRY_NOTIFY_TOKEN
 #   source:
 #     origin: https://owner.example.invalid
 #     token_env: SIRIUS_MASTER_OWNER_TOKEN
@@ -66,4 +68,4 @@ backend:
 #   targets:
 #     - name: replica-a
 #       origin: https://replica-a.example.invalid
-#       token_env: SIRIUS_REPLICA_A_INTERNAL_TOKEN
+#       token_env: SIRIUS_REPLICA_A_NOTIFY_TOKEN

@@ -105,6 +105,9 @@ the variable. These events have the following `error_code`:
 | `credential_reused` | The variables of two settings hold the same credential, so a leak of one is a leak of both |
 | `protocol_directory_replaced` | The setting names the default bundle of JP for another region, which uses its own |
 
+One event is no fault: `internal_token_narrow` at the start names each setting whose token
+[opens one internal route alone](DEPLOYMENT_CHECKS.md#internal-tokens-for-one-route).
+
 A CDN root is a URL, so an event about the credential of one has `cdn_credential_env` as the end of its
 path and does not say which root it is.
 

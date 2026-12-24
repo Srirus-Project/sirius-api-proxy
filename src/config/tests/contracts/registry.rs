@@ -33,6 +33,9 @@ fn registry(c: &Config) -> Value {
                 source = source.as_ref().map(sections::master_sync),
                 local_interval_seconds,
                 internal_token_env,
+                internal_token_envs = fields!(internal_token_envs, sirius_registry::InternalTokenEnvs {
+                    master_notify,
+                }),
                 staging_directory,
                 retention = retention.as_ref().map(sections::retention),
             })
@@ -80,6 +83,7 @@ async fn registry_yaml_is_read_into_its_fields() {
         "INTERNAL_",
         "CONSUMER_",
         "METRICS_",
+        "MASTER_NOTIFY_",
     ] {
         for kind in ["TOKEN", "PASSWORD"] {
             std::env::set_var(

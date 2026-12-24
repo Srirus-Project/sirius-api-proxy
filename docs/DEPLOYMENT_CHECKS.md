@@ -41,3 +41,42 @@ business responses still need valid live data; do not invent IDs to claim those 
 
 All snapshot files and the CURRENT pointer are flushed before publication. Unix additionally
 flushes parent directory handles; Windows retains atomic publication without a POSIX directory-fsync step.
+
+## Internal tokens for one route
+
+The token of `internal_token_env` opens every internal route of its region, also those with the identity
+and the data of the game accounts. Two of the routes are there for another service, which needs nothing
+else. Each of the two can have a token of its own:
+
+```yaml
+internal_token_env: SIRIUS_INTERNAL_TOKEN # still required, and still opens every internal route
+internal_token_envs:
+  resource_read: SIRIUS_RESOURCE_READ_TOKEN
+  master_notify: SIRIUS_MASTER_NOTIFY_TOKEN
+```
+
+| Key | The only route that it opens, below `/internal/v1` or `/internal/v1/{region}` | For whom |
+| --- | --- | --- |
+| `resource_read` | `GET /resources/snapshot` | An asset updater, as its `internal_token_env` |
+| `master_notify` | `POST /master-data/sync` | An owner of Master data, as the `token_env` of a target of `master_notify` or of `notify` |
+
+The section stands beside `internal_token_env`: in every region of a multi-region file, and in the
+`owner` of a [registry](REGISTRY_SERVICE.md#optional-owner-pull-and-publication), which only has
+`master_notify`. Both keys are optional. Without them nothing changes.
+
+- Each holds 1 to 4096 visible ASCII characters without spaces, and must differ from every other
+  credential in the configuration, also from the other one of the two. Otherwise the service does not
+  start.
+- Regions may share a token for the same purpose, as they may share the internal token. It then opens
+  the route of each of them. Use one per region unless the same service calls all of them.
+- At the start the log has a line with the `event` `internal_token_narrow` and the `setting` for each of
+  them, without the token.
+
+Change a running deployment in this order. Neither the updater nor the owner needs a new version:
+
+1. Add the key and its variable to the service with the route and restart it. The internal token still
+   works for everybody.
+2. Give the updater, or the owner, the new token in place of the internal one and restart it. Check that
+   its next pass succeeds.
+3. When no other service has the internal token any more, replace it, so that the copies that were
+   handed out are worth nothing.

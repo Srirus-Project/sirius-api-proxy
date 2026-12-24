@@ -32,6 +32,8 @@ owner:
     timeout_seconds: 400
     request_timeout_ms: 30000
   internal_token_env: CONTRACT_REGISTRY_INTERNAL_TOKEN
+  internal_token_envs:
+    master_notify: CONTRACT_REGISTRY_MASTER_NOTIFY_TOKEN
   staging_directory: data/registry
   retention:
     keep_snapshots: 12

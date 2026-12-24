@@ -6,7 +6,7 @@ use crate::config::{
         client_auth_config, master_database_config, master_sync_settings, notification_policy,
         publication_hub, regional_config, routing_target,
     },
-    Config, Profile,
+    Config, InternalTokenEnvs, Profile,
 };
 use sirius_client_auth::Authenticator;
 use sirius_core::{error::AppError, region::Region};
@@ -21,7 +21,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 /// The pairs that share a secret, one row for each credential and one column for each of those
 /// above it. `+` is accepted and `x` refused, as it was when the rules were spread over the program:
-/// the places of `x` were recorded then. `w` was accepted without a word and is told by now.
+/// the places of `x` were recorded then. `w` was accepted without a word and is told by now. The two
+/// tokens for one internal route came later: they are refused with everything but the same one of
+/// another region.
 const SHARED: &str = "\
 jp api
 jp internal           x
@@ -41,28 +43,34 @@ jp consumer           xxxxxxxxwwxxxx
 jp database           xxxxxxxxw+xxxxx
 jp git                xxxxxxxxwwxxxxxx
 jp git proxy          wwww+wwwww+wwwwxw
-hk api                +xxwwxxwwwwwwwxxxw
-hk internal           x+xwwxxwwwwwwwxxxwx
-hk peer               xxxxwxxxwwwwwwxxxwxx
-hk cdn                wwx+wxxwwwwwwwxxxwwwx
-hk game proxy         wwww+wwwww+wwwxxx+wwww
-hk other node         xxxxwxxxwwwwwwxxxwxx+xw
-hk updater            xxxxwx+wwwwwwwxxxwxxxxwx
-hk owner              +xxxwxxxwwwwwwxxxw+xxxwxx
-hk consumer           xxxxxxxxwwxxxxxxxwxxxxxxxx
-hk database           xxxxxxxxw+xxxxx+xxxxxxxxxxx
-hk git                xxxxxxxxwwxxxxxxxwxxxxxxxxxx
-hk git proxy          wwww+wwwww+wwwwxw+wwww+wwwwxw
-hk sdk key            wwwwwwwwwwwwwwwwwwwwwwwwwwwwww
-hk cache              wwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
-hk snapshot user      wwwwwwwwwww+wwwwwwwwwwwwwwwwwwww
-hk snapshot proxy     wwww+wwwww+wwwwww+wwww+wwwwww+www
+jp resource read      xxxxxxxxxxxxxxxxxx
+jp master notify      xxxxxxxxxxxxxxxxxxx
+hk api                +xxwwxxwwwwwwwxxxwxx
+hk internal           x+xwwxxwwwwwwwxxxwxxx
+hk peer               xxxxwxxxwwwwwwxxxwxxxx
+hk cdn                wwx+wxxwwwwwwwxxxwxxwwx
+hk game proxy         wwww+wwwww+wwwxxx+xxwwww
+hk other node         xxxxwxxxwwwwwwxxxwxxxx+xw
+hk updater            xxxxwx+wwwwwwwxxxwxxxxxxwx
+hk owner              +xxxwxxxwwwwwwxxxwxx+xxxwxx
+hk consumer           xxxxxxxxwwxxxxxxxwxxxxxxxxxx
+hk database           xxxxxxxxw+xxxxx+xxxxxxxxxxxxx
+hk git                xxxxxxxxwwxxxxxxxwxxxxxxxxxxxx
+hk git proxy          wwww+wwwww+wwwwxw+xxwwww+wwwwxw
+hk sdk key            wwwwwwwwwwwwwwwwwwxxwwwwwwwwwwww
+hk cache              wwwwwwwwwwwwwwwwwwxxwwwwwwwwwwwww
+hk snapshot user      wwwwwwwwwww+wwwwwwxxwwwwwwwwwwwwww
+hk snapshot proxy     wwww+wwwww+wwwwww+xxwwww+wwwwww+www
+hk resource read      xxxxxxxxxxxxxxxxxx+xxxxxxxxxxxxxxxxx
+hk master notify      xxxxxxxxxxxxxxxxxxx+xxxxxxxxxxxxxxxxx
 ";
 /// The settings of the credentials below in their region.
-const SETTINGS: [(&str, &str); 23] = [
+const SETTINGS: [(&str, &str); 25] = [
     ("api", "api_token_env"),
     ("internal", "internal_token_env"),
     ("peer", "peer_token_env"),
+    ("resource read", "internal_token_envs.resource_read"),
+    ("master notify", "internal_token_envs.master_notify"),
     ("cdn", "cdn_credential_env"),
     ("game proxy", "upstream.proxy_authorization_env"),
     ("other node", "node_routing.targets[0].token_env"),
@@ -251,6 +259,10 @@ fn every_credential(root: &std::path::Path) -> (Vec<Config>, Vec<Credential>) {
                 },
             });
         }
+        c.internal_token_envs = InternalTokenEnvs {
+            resource_read: Some(variable("resource read", Form::Plain)),
+            master_notify: Some(variable("master notify", Form::Plain)),
+        };
         c
     });
     (configs.into(), credentials)
@@ -323,6 +335,43 @@ async fn only_the_recorded_pairs_of_credentials_may_be_equal() {
     let known = credentials.iter_mut().find(|c| c.name == "jp account");
     known.unwrap().setting = "regions.jp.player_credential_env".into();
     assert_eq!(shared(&configs, &credentials).await, SHARED);
+}
+
+/// The text alone already tells it, before anything is read.
+#[test]
+fn a_token_for_one_route_has_a_variable_of_its_own() {
+    let refused = |own: &str, read: &str, notify: &str| {
+        let mut c = regional_config(Region::Jp);
+        c.internal_token_env = "FULL".into();
+        c.peer_token_env = Some("PEER".into());
+        c.internal_token_envs = InternalTokenEnvs {
+            resource_read: Some(read.into()),
+            master_notify: Some(notify.into()),
+        };
+        if own == "api" {
+            c.api_token_env = read.into();
+        }
+        c.validate().err().map(|error| error.to_string())
+    };
+    let own = "must name a variable of its own";
+    let read = format!("internal_token_envs.resource_read: {own}");
+    let notify = format!("internal_token_envs.master_notify: {own}");
+    let peer = format!("peer_token_env: {own}");
+    let empty = "internal_token_envs.resource_read: must not be empty".to_owned();
+    for (values, expected) in [
+        (("", "READ", "NOTIFY"), None),
+        (("", "FULL", "NOTIFY"), Some(read.clone())),
+        (("api", "READ", "NOTIFY"), Some(read)),
+        (("", "READ", "READ"), Some(notify)),
+        (("", "PEER", "NOTIFY"), Some(peer)),
+        (("", "", "NOTIFY"), Some(empty)),
+    ] {
+        assert_eq!(
+            refused(values.0, values.1, values.2),
+            expected,
+            "{values:?}"
+        );
+    }
 }
 
 /// Unlike the pairs above, this has no exceptions.

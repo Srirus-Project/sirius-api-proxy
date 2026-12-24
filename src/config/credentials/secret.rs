@@ -12,7 +12,12 @@ pub(super) fn fault(kind: Kind, content: &str) -> Option<&'static str> {
             !content.bytes().any(|b| b.is_ascii_whitespace()),
             "must hold a token without spaces",
         ),
-        Kind::Metrics | Kind::Node | Kind::Updater | Kind::Owner | Kind::Consumer => (
+        Kind::Narrow(_)
+        | Kind::Metrics
+        | Kind::Node
+        | Kind::Updater
+        | Kind::Owner
+        | Kind::Consumer => (
             short && content.bytes().all(|b| b.is_ascii_graphic()),
             "must hold 1 to 4096 visible ASCII characters without spaces",
         ),

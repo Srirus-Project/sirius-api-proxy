@@ -11,7 +11,8 @@ peer_token_env: SIRIUS_JP_PEER_TOKEN
 
 Use a dedicated Bearer token per region. Deployment startup rejects reuse across regions
 or with public API, administrative, configured game credential environment values, CDN or
-asset-updater tokens. Peer authorization does not grant account inspection, protocol reload,
+asset-updater tokens. Administrative tokens are the internal token and those
+[for one route](DEPLOYMENT_CHECKS.md#internal-tokens-for-one-route), none of which opens this one. Peer authorization does not grant account inspection, protocol reload,
 resource snapshot or updater control. Protect the listener with the existing TLS configuration
 or a trusted encrypted private transport; this setting does not configure transport encryption.
 

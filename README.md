@@ -117,7 +117,11 @@ a per-client `X-Sirius-Token` when [client authorization](docs/CLIENT_AUTH.md) i
 | `GET /internal/v1/master-data/updater` | Internal | Last update status; does not trigger an update |
 | `GET /internal/v1/account` | Internal | Verify the configured account identity |
 | `GET /internal/v1/account/player-data` | Internal | Read the service account's private data |
-| `GET /internal/v1/resources/snapshot` | Internal | Last observed resource snapshot |
+| `GET /internal/v1/resources/snapshot` | Internal or `resource_read` | Last observed resource snapshot |
+
+`resource_read` is a token that [opens this one route](docs/DEPLOYMENT_CHECKS.md#internal-tokens-for-one-route),
+for an asset updater. The route that takes [announcements of Master data](docs/MASTER_REGISTRY.md#consumer-update-notifications)
+can have such a token, too.
 
 Both current Master reads answer `Cache-Control: private, no-cache` and verify the snapshot
 before evaluating `If-None-Match`, so a corrupted table answers 503, never 304.
