@@ -2,3 +2,5 @@
 
 mod bootstrap;
 mod client;
+mod identity;
+mod session;
