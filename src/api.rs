@@ -17,7 +17,7 @@ use sirius_core::{
     family::Family,
     names::safe_component,
     region::Region,
-    rpc::{strip_account_fields, PLAYER_DATA, WHOAMI},
+    rpc::{PLAYER_DATA, WHOAMI},
 };
 use sirius_http::compression;
 use std::sync::Arc;
@@ -473,10 +473,7 @@ async fn public_ranking(
     if id <= 0 {
         return Err(AppError::InvalidRequest.into());
     }
-    let (route, _) = operation.rpc()?;
-    let mut response = c.queries().call(operation).await?;
-    strip_account_fields(route, &mut response);
-    Ok(Json(response))
+    Ok(Json(c.queries().call(operation).await?))
 }
 async fn music_ranking(
     State(c): State<Arc<RegionRuntime>>,

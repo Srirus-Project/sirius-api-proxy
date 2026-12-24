@@ -103,18 +103,9 @@ impl Router {
             Err(e) => return Execution::error(e),
         };
         self.flights
-            .run(
-                key,
-                deadline,
-                Execution::error(AppError::Timeout),
-                || async {
-                    let mut execution = self.ask(local, operation, route, identity, deadline).await;
-                    if let Ok(value) = &mut execution.result {
-                        rpc::strip_account_fields(route, value);
-                    }
-                    execution
-                },
-            )
+            .run(key, deadline, Execution::error(AppError::Timeout), || {
+                self.ask(local, operation, route, identity, deadline)
+            })
             .await
     }
     /// Asks one node after the other until one answers or the rules forbid to go on.

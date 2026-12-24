@@ -26,6 +26,29 @@ async fn queries_run_on_any_local_executor_with_and_without_a_router() {
 }
 
 #[tokio::test]
+async fn no_public_ranking_shows_the_place_of_the_account_that_read_it() {
+    let answer = json!({"myRank": 99, "myScore": 88, "ranking": []});
+    let rankings: [fn() -> Operation; 2] = [
+        || Operation::MusicRanking { music_id: 1 },
+        || Operation::ChallengeRanking {
+            challenge_music_id: 1,
+        },
+    ];
+    for coalesced in [false, true] {
+        let node = FakeExecutor::new(Ok(answer.clone())).coalescing_rankings(coalesced);
+        for queries in both(&Arc::new(node)) {
+            for ranking in rankings {
+                let public = queries.call(ranking()).await.unwrap();
+                assert_eq!(public, json!({"ranking": []}));
+            }
+            // Only these two RPCs have such fields.
+            let other = queries.call(Operation::Version {}).await.unwrap();
+            assert_eq!(other, answer);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_router_refuses_an_impossible_query_before_any_node() {
     let node = Arc::new(FakeExecutor::new(Ok(json!({}))));
     let queries = routed(&node, Config::default());
