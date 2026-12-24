@@ -41,7 +41,7 @@ impl Targets {
                 Ok(sent) => delivered += usize::from(sent),
                 Err(_) => {
                     failed = true;
-                    tracing::warn!(target_name = %name, "Master notification was not accepted");
+                    tracing::warn!(target = %name, "Master notification was not accepted");
                 }
             }
         }

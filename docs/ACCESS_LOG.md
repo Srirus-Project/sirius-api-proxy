@@ -27,7 +27,10 @@ created. Allowed queue sizes are 1–65,536; retention is 1–3,650 files.
 
 Each record contains a timestamp, server-generated UUID request ID, HTTP method, matched
 route template, peer/client IP, status, outcome, duration and queue-drop counter. The
-response includes `x-request-id`; a caller-supplied value is not reused. Route parameters
+response includes `x-request-id`; a caller-supplied value is not reused. Events of the
+[application log](APPLICATION_LOG.md#context) that belong to a request have the same
+`request_id` and `route`. Without `access_log` they have them too, but the response has no
+`x-request-id`. Route parameters
 (player IDs, job IDs), raw URLs, query strings, request/response bodies, authorization,
 cookies and arbitrary headers are excluded. Unmatched routes are `<unmatched>`. Unknown
 HTTP extension methods are `OTHER`. Text format quotes route templates; JSON is one object
