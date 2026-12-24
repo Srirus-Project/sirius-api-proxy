@@ -5,20 +5,16 @@
 //! functions therefore take types, so that nothing else can become one: no account, no player and
 //! nothing that the game answers. Without a recorder all of this does nothing.
 use crate::{
-    accounts::{AccountState, Suspension},
-    login::SdkLogin,
-    path::{End, Request, Upstream},
-    path_health::{Phase, Transition},
-    rpc::{RpcKind, UNDER_MAINTENANCE},
+    codes::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH, UNDER_MAINTENANCE},
+    kind::RpcKind,
+    upstream::{End, Phase, Request, SdkLogin, Transition, Upstream},
+    verdict::{AccountState, Suspension},
 };
 use metrics::{
     counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram, Counter,
     Gauge, Histogram,
 };
-use sirius_core::{
-    region::Region,
-    rpc::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH},
-};
+use sirius_core::region::Region;
 use std::{
     future::Future,
     time::{Duration, Instant},

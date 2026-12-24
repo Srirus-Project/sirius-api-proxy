@@ -1,15 +1,14 @@
 //! A game session for a Global account: the PlayerLogin call, what it sends and what it answers.
 use super::{state::Session, GlobalAccount};
 use crate::{
-    accounts::{Account, Auth, SessionGuard},
+    accounts::{Account, SessionGuard},
     client::GameClient,
-    rpc::{sendable, Caller, Exchange},
+    codes::CLIENT_UPDATE_REQUIRED,
+    player::{sendable, Auth},
+    rpc::{Caller, Exchange},
 };
 use serde_json::{json, Value};
-use sirius_core::{
-    error::AppError,
-    rpc::{CLIENT_UPDATE_REQUIRED, PLAYER_LOGIN},
-};
+use sirius_core::{error::AppError, rpc::PLAYER_LOGIN};
 use sirius_global_sdk::{Device, SdkAccount};
 use sirius_protocol::ProtocolBundle;
 use std::time::Instant;

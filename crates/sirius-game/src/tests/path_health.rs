@@ -6,8 +6,9 @@ use std::time::Duration;
 #[test]
 fn path_health_attributes_streaks_and_admits_one_probe_at_a_time() {
     use crate::{
-        accounts::Charge,
-        path_health::{Outcome, PathHealth, Transition},
+        path_health::{Outcome, PathHealth},
+        upstream::Transition,
+        verdict::Charge,
     };
     let policy = crate::PoolPolicy {
         failure_threshold: 2,

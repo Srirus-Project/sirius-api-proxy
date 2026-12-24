@@ -9,14 +9,12 @@
 //! - A `cache.login` needs the `RevalidationGuard` of the SDK identity, which several regions and
 //!   processes may use. The SDK keepalive takes only this one: it leaves the game session alone.
 mod account;
-mod config;
 mod player_login;
 mod revalidate;
 mod state;
 mod verify;
 
 pub(crate) use account::{GlobalAccount, LoginStatus};
-pub use config::LoginConfig;
 #[cfg(test)]
 pub(crate) use player_login::{login_request, parse_login};
-pub(crate) use revalidate::{sdk_client, SdkLogin};
+pub(crate) use revalidate::sdk_client;

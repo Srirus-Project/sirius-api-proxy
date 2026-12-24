@@ -2,14 +2,11 @@
 //!
 //! Every call goes through [`GameClient::execute_once`](crate::client::GameClient::execute_once),
 //! the calls without an account through `execute`, which may repeat them. Nothing else sends a
-//! request to the game. The [`RpcKind`] of the call decides which headers the request carries, and
+//! request to the game. The [`RpcKind`](crate::kind::RpcKind) of the call decides which headers the request carries, and
 //! `classify` what the answer says.
 mod classify;
 mod exchange;
-mod kind;
 mod request;
 
-pub(crate) use classify::{header, UNDER_MAINTENANCE};
 pub(crate) use exchange::Exchange;
-pub(crate) use kind::{MasterVersion, RpcKind};
-pub(crate) use request::{sendable, Caller};
+pub(crate) use request::Caller;

@@ -20,11 +20,11 @@ use crate::{
     calls::Answer,
     login::sdk_client,
     metrics,
-    path::Upstream,
     path_health::PathHealth,
     settings::GameSettings,
     state::{Cdn, State},
     transport::{http_client, HttpClient},
+    upstream::Upstream,
 };
 use sirius_cache::Cache;
 use sirius_core::{error::AppError, secret::secret, single_flight::SingleFlight};

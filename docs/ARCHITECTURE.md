@@ -20,7 +20,7 @@ repository.
 
 | Layer | Crate | Responsibility | Uses |
 | --- | --- | --- | --- |
-| L0 | `sirius-core` | Facts and small tools that every layer shares: regions and protocol families, scopes, the error type with its codes, the RPC table, names, digests, secrets, private files, shared in-flight calls. No network, HTTP server, SQL or logging | none |
+| L0 | `sirius-core` | Facts and small tools that every layer shares: regions and protocol families, scopes, the error type with its codes, the list of configuration problems, the RPC table, names, header values, digests, secrets, private files and their durable replacement, file locks, shared in-flight calls, the future type of the ports. No network, HTTP server, SQL or logging | none |
 | L0 | `sirius-telemetry` | The process log: outputs with rotation, which events and fields are written, and the context of an event; the recorder of the metrics | none |
 | L1 | `sirius-net` | Rules for requests to every service that is not the game: proxies, downloads with limits and retries, CDN authorization, origins, service tokens, the one HTTP client constructor | `core` |
 | L1 | `sirius-postgres` | PostgreSQL connection policy: TLS, loopback, refused libpq variables, deadlines | none |

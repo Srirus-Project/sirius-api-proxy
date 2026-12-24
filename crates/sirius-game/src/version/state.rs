@@ -1,10 +1,10 @@
 //! Which versions the requests state and when a Version call has to renew them. Rules only: every
 //! event and every question says when it happens, and nothing here waits, sends or logs.
-use crate::rpc::{MasterVersion, RpcKind};
-use sirius_core::{
-    family::Family,
-    rpc::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH},
+use crate::{
+    codes::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH},
+    kind::{MasterVersion, RpcKind},
 };
+use sirius_core::family::Family;
 use std::time::Duration;
 use tokio::time::Instant;
 

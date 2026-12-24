@@ -1,47 +1,17 @@
 //! Which attempts count for or against an upstream path, and who pays for a path that fails: the
 //! account that saw the fault or nobody. The decision itself is made in [`crate::path_health`].
 use crate::{
-    accounts::{Account, Charge},
+    accounts::Account,
     client::GameClient,
-    login::SdkLogin,
+    kind::RpcKind,
     metrics,
-    path_health::{Outcome, Ticket, Transition},
-    rpc::RpcKind,
+    path_health::{Outcome, Ticket},
+    upstream::{End, Request, SdkLogin, Transition, Upstream},
+    verdict::Charge,
 };
 use sirius_core::error::AppError;
 use sirius_global_sdk::SdkError;
 use std::time::Instant;
-
-/// The two paths of a region. Each has a health of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Upstream {
-    Game,
-    Sdk,
-}
-/// What is sent.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Request {
-    Game(RpcKind),
-    SdkLogin(SdkLogin),
-}
-impl Request {
-    fn upstream(self) -> Upstream {
-        match self {
-            Self::Game(_) => Upstream::Game,
-            Self::SdkLogin(_) => Upstream::Sdk,
-        }
-    }
-}
-
-/// How a request ended that was sent.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum End {
-    Succeeded,
-    /// With the stable code of an error.
-    Failed(&'static str),
-    /// Its caller went away before the deadline.
-    Cancelled,
-}
 
 /// One upstream attempt on a path. Its outcome is recorded when it is dropped, so an attempt
 /// abandoned at the logical deadline still counts as a timeout; one cancelled earlier, or never

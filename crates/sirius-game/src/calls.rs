@@ -2,9 +2,10 @@
 //! cache, the session and the RPC, all within one deadline.
 use crate::{
     client::GameClient,
+    kind::RpcKind,
     metrics::{waiting, Lock},
     precheck::Precheck,
-    rpc::{Caller, Exchange, RpcKind},
+    rpc::{Caller, Exchange},
     version::Announcement,
 };
 use chrono::Utc;

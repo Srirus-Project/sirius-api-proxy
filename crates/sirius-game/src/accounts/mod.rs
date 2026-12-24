@@ -4,14 +4,9 @@
 //! identity file and obtain their game credential lazily with `PlayerLogin`, under the account's
 //! session lock (see [`crate::login`]).
 mod account;
-mod config;
 mod credentials;
 mod health;
 mod pool;
 
-pub(crate) use account::{Account, AccountState, SessionGuard};
-pub(crate) use config::{check, validate};
-pub use config::{AccountConfig, PoolPolicy};
-pub(crate) use credentials::Auth;
-pub(crate) use health::{Charge, Suspension, Verdict};
+pub(crate) use account::{Account, SessionGuard};
 pub(crate) use pool::Pool;

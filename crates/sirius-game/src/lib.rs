@@ -20,13 +20,16 @@ mod cache_keys;
 mod calls;
 mod catalog;
 mod client;
+mod codes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 pub mod keepalive;
+mod kind;
 mod login;
 pub mod metrics;
 mod path;
 mod path_health;
+mod player;
 mod precheck;
 mod queries;
 mod reload;
@@ -41,17 +44,17 @@ mod test_hooks;
 mod tests;
 mod transport;
 mod unknown;
+mod upstream;
+mod verdict;
 mod version;
 
-pub use accounts::{AccountConfig, PoolPolicy};
 /// For the test that compares the bytes of all requests to other services.
 #[cfg(any(test, feature = "test-support"))]
 pub use catalog::fetch_catalog_hash;
 pub use client::GameClient;
-pub use login::LoginConfig;
 pub use settings::{
-    protocol_directory, GameSettings, ResourceSnapshotConfig, UpstreamConfig,
-    DEFAULT_PROTOCOL_DIRECTORY,
+    protocol_directory, AccountConfig, GameSettings, LoginConfig, PoolPolicy,
+    ResourceSnapshotConfig, UpstreamConfig, DEFAULT_PROTOCOL_DIRECTORY,
 };
 pub use status::Health;
 pub use version::AnnouncedMaster;

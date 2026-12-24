@@ -1,7 +1,6 @@
 //! A call as an HTTP/2 request. The names, values and order of the headers are what the game sees,
 //! so the transcripts of `tests/fixtures/game-wire` pin them.
-use super::kind::RpcKind;
-use crate::{accounts::Auth, client::GameClient, version::VersionHeaders};
+use crate::{client::GameClient, kind::RpcKind, player::Auth, version::VersionHeaders};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{header::HeaderValue, Request};
@@ -40,10 +39,6 @@ impl<'a> Caller<'a> {
             Self::Login { bid, .. } => Some(bid),
         }
     }
-}
-/// Whether `value` can be sent as the ID or the credential of a player.
-pub(crate) fn sendable(value: &str) -> bool {
-    !value.trim().is_empty() && header_value(value).is_some()
 }
 fn header(value: &str) -> Result<HeaderValue, AppError> {
     header_value(value).ok_or(AppError::Protocol)

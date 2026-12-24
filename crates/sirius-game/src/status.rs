@@ -1,6 +1,9 @@
 //! What a client tells about itself: its protocol bundle, its last observation and its accounts.
 use crate::{
-    accounts::AccountState, client::GameClient, metrics, path::Upstream, path_health::Phase,
+    client::GameClient,
+    metrics,
+    upstream::{Phase, Upstream},
+    verdict::AccountState,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};

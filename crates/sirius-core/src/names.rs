@@ -23,21 +23,8 @@ pub fn safe_version(value: &str) -> bool {
         && hash.is_none_or(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
         && parts.next().is_none()
 }
-/// An HTTPS origin: no path, query, fragment or user information and no trailing slash.
-pub fn https_root(value: &str) -> bool {
-    url::Url::parse(value).is_ok_and(|u| {
-        u.scheme() == "https"
-            && u.host_str().is_some()
-            && u.username().is_empty()
-            && u.password().is_none()
-            && u.query().is_none()
-            && u.fragment().is_none()
-            && u.path() == "/"
-            && !value.ends_with('/')
-    })
-}
-/// An HTTPS base URL that other paths are appended to: like [`https_root`], with plain path
-/// components allowed.
+/// An HTTPS base URL that other paths are appended to: no query, fragment or user information, no
+/// trailing slash and plain path components only.
 pub fn cdn_root(value: &str) -> bool {
     url::Url::parse(value).is_ok_and(|u| {
         u.scheme() == "https"
@@ -93,11 +80,13 @@ mod tests {
 
     #[test]
     fn roots_are_plain_https_urls_without_a_trailing_slash() {
-        for origin in ["https://cdn.example", "https://cdn.example:8443"] {
-            assert!(https_root(origin) && cdn_root(origin), "{origin}");
+        for good in [
+            "https://cdn.example",
+            "https://cdn.example:8443",
+            "https://cdn.example/prod/en_fixture",
+        ] {
+            assert!(cdn_root(good), "{good}");
         }
-        assert!(cdn_root("https://cdn.example/prod/en_fixture"));
-        assert!(!https_root("https://cdn.example/prod/en_fixture"));
         for bad in [
             "",
             "cdn.example",
@@ -107,10 +96,6 @@ mod tests {
             "https://user:password@cdn.example",
             "https://cdn.example?token=x",
             "https://cdn.example#x",
-        ] {
-            assert!(!https_root(bad) && !cdn_root(bad), "{bad}");
-        }
-        for bad in [
             "https://cdn.example/prod/../en",
             "https://cdn.example/prod/./en",
             "https://cdn.example/prod/%2e%2e/en",

@@ -1,10 +1,13 @@
 //! The accounts of a region: loading them, choosing one for a call and their status.
 use super::{
-    account::{Account, AccountState, Lease},
+    account::{Account, Lease},
     credentials::{unusable, Credentials},
-    validate, AccountConfig, PoolPolicy,
 };
-use crate::{login::LoginStatus, settings::GameSettings};
+use crate::{
+    login::LoginStatus,
+    settings::{AccountConfig, GameSettings, PoolPolicy},
+    verdict::AccountState,
+};
 use serde::Serialize;
 use sirius_core::error::AppError;
 use sirius_global_sdk::{OriginPolicy, SdkSessions};
@@ -47,7 +50,7 @@ impl Pool {
         sessions: &SdkSessions,
         origins: OriginPolicy,
     ) -> Result<Self, AppError> {
-        validate(settings, origins)?;
+        settings.validate_accounts(origins)?;
         let legacy;
         let entries = if settings.accounts.is_empty() {
             legacy = match (&settings.player_id_env, &settings.player_credential_env) {

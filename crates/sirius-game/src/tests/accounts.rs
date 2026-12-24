@@ -351,7 +351,7 @@ async fn jp_player_not_found_outside_the_proven_case_is_unchanged() {
 
 #[test]
 fn account_path_charges_are_withdrawn_only_for_their_streak() {
-    use crate::accounts::{Charge, PoolPolicy};
+    use crate::{settings::PoolPolicy, verdict::Charge};
     let policy = PoolPolicy {
         failure_threshold: 2,
         cooldown_seconds: 60,

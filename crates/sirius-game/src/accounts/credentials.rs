@@ -1,25 +1,17 @@
 //! Where the game credential of an account comes from. The configuration allows one kind of account
 //! per region, and this is the only place that tells them apart: everybody else asks the account.
-use super::{health::Verdict, AccountConfig, PoolPolicy};
 use crate::{
+    codes::{version_signal, UNDER_MAINTENANCE},
     login::{GlobalAccount, LoginStatus},
-    rpc::{sendable, UNDER_MAINTENANCE},
-    settings::GameSettings,
+    player::{sendable, Auth},
+    settings::{AccountConfig, GameSettings, PoolPolicy},
+    verdict::Verdict,
 };
 use serde::Deserialize;
-use sirius_core::{error::AppError, files::read_private_file, rpc::version_signal, secret::secret};
+use sirius_core::{error::AppError, files::read_private_file, secret::secret};
 use sirius_global_sdk::SdkSessions;
 use std::time::Instant;
 
-/// The player that an authenticated call names. Built per call; never stored or logged.
-pub(crate) struct Auth {
-    /// Configured account name (not a secret): the source of path-health attribution.
-    pub account: String,
-    pub player_id: String,
-    pub credential: String,
-    /// Global only: the SDK uid sent as `x-player-bid`.
-    pub bid: Option<String>,
-}
 pub(super) enum Credentials {
     /// JP: the same credential for every call.
     Static(StaticCredentials),
@@ -158,7 +150,7 @@ impl Credentials {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sirius_core::rpc::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH};
+    use crate::codes::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH};
     use AppError::{Grpc, Maintenance, NotFound, Protocol, Timeout, Transport};
 
     #[test]

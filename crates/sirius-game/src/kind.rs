@@ -1,4 +1,4 @@
-//! The kinds of calls and the headers that depend on them.
+//! The kinds of calls and the headers that depend on them. No other module compares routes for that.
 use sirius_core::{
     family::Family,
     rpc::{authenticated, PLAYER_LOGIN, VERSION},

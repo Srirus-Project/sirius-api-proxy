@@ -6,7 +6,11 @@
 //! then its faults are charged to the one account that saw them. An attributed streak of
 //! `account_pool.failure_threshold` faults opens the path: new logical calls are refused before
 //! any upstream contact, and one probe per interval is let through. Any gRPC answer closes it.
-use crate::accounts::{Charge, PoolPolicy};
+use crate::{
+    settings::PoolPolicy,
+    upstream::{Phase, Transition},
+    verdict::Charge,
+};
 use serde_json::{json, Value};
 use std::{
     sync::{Mutex, MutexGuard},
@@ -23,25 +27,6 @@ pub(crate) enum Outcome {
     Healthy,
     /// No usable answer; holds the stable error code for logs.
     Fault(&'static str),
-}
-/// A state change worth an operator log line; logged after the lock is released.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) enum Transition {
-    #[default]
-    None,
-    Opened,
-    ProbeFailed,
-    Recovered,
-}
-/// What a new call meets, for the metrics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Phase {
-    /// It is sent.
-    Closed,
-    /// It is refused.
-    Open,
-    /// The interval is over: it is the probe, or refused as long as another one is.
-    HalfOpen,
 }
 #[derive(Debug, Default)]
 pub(crate) struct Change {

@@ -1,5 +1,5 @@
 //! The response cache in front of admission, and what a call reads from it later.
-use crate::{accounts::Account, client::GameClient, rpc::RpcKind, version::VersionNeed};
+use crate::{accounts::Account, client::GameClient, kind::RpcKind, version::VersionNeed};
 use serde_json::Value;
 use sirius_cache::Cached;
 use sirius_core::rpc::strip_account_fields;

@@ -3,7 +3,7 @@
 use crate::{
     catalog::{fetch_catalog_hash, global_catalog_urls, select_platform},
     client::GameClient,
-    rpc::header,
+    codes::header,
     state::Cdn,
 };
 use chrono::Utc;

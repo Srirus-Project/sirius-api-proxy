@@ -1,12 +1,11 @@
 //! One account: whether it may be used, who uses it, and what the outcome of a call does to it.
-use super::{
-    credentials::{Auth, Credentials},
-    health::{Health, Suspension, Verdict},
-    Charge, PoolPolicy,
-};
+use super::{credentials::Credentials, health::Health};
 use crate::{
     login::{GlobalAccount, LoginStatus},
     metrics,
+    player::Auth,
+    settings::PoolPolicy,
+    verdict::{AccountState, Charge, Verdict},
 };
 use sirius_core::{error::AppError, region::Region};
 use std::{
@@ -17,14 +16,6 @@ use std::{
     time::Instant,
 };
 
-/// What an account can do for the next call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AccountState {
-    Ready,
-    /// It has no game session. The call logs in first.
-    LoginNeeded,
-    Suspended(Suspension),
-}
 pub(crate) struct Account {
     pub name: String,
     region: Region,

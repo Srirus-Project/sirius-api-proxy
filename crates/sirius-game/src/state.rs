@@ -6,7 +6,7 @@
 //! between.
 use crate::{
     catalog::resource_version_component,
-    rpc::{header, UNDER_MAINTENANCE},
+    codes::{header, UNDER_MAINTENANCE},
     unknown::Findings,
     version::{Renewal, Signal, VersionState},
 };
@@ -252,7 +252,8 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sirius_core::{region::Region, rpc::MASTER_VERSION_MISMATCH};
+    use crate::codes::MASTER_VERSION_MISMATCH;
+    use sirius_core::region::Region;
 
     const ROOT: &str = "https://cdn.example";
 

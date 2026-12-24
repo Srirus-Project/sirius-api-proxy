@@ -1,11 +1,12 @@
 //! Sending a call and receiving its answer, with the repetitions that anonymous reads may have.
 use super::{
     classify::{classify, RawAnswer},
-    kind::RpcKind,
     request::Caller,
 };
 use crate::{
     client::GameClient,
+    codes::{target_not_found, version_signal},
+    kind::RpcKind,
     metrics,
     path::UpstreamAttempt,
     state::{Observed, Report},
@@ -18,7 +19,7 @@ use hyper::{body::Incoming, header::HeaderMap, Response};
 use serde_json::Value;
 use sirius_core::{
     error::AppError,
-    rpc::{target_not_found, version_signal, SERVER_LIST, VERSION, WHOAMI},
+    rpc::{SERVER_LIST, VERSION, WHOAMI},
 };
 use sirius_protocol::{normalize_servers, Decoded, ProtocolBundle};
 use std::time::Duration;

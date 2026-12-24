@@ -1,16 +1,15 @@
 //! One configured Global account: its SDK identity and what follows from it. The fields stay inside
 //! of `login`; the rest of the crate sees the player to call as, a status and verdicts.
-use super::{
-    state::{LoginState, Session},
-    LoginConfig,
-};
+use super::state::{LoginState, Session};
 use crate::{
-    accounts::{Auth, PoolPolicy, Verdict},
-    rpc::UNDER_MAINTENANCE,
+    codes::{version_signal, UNDER_MAINTENANCE},
+    player::Auth,
+    settings::{LoginConfig, PoolPolicy},
+    verdict::Verdict,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sirius_core::{error::AppError, region::Region, rpc::version_signal};
+use sirius_core::{error::AppError, region::Region};
 use sirius_global_sdk::{Identity, Refusal, SdkSession, SdkSessions};
 use std::{
     path::Path,
@@ -218,7 +217,7 @@ fn seconds(seconds: u64) -> chrono::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sirius_core::rpc::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH};
+    use crate::codes::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH};
     use sirius_testkit::sdk::identity_file;
     use AppError::{Grpc, Protocol, Timeout, Transport};
 

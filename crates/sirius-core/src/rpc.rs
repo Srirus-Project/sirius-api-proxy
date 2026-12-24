@@ -1,6 +1,6 @@
 //! The RPCs of the game this project knows, and facts about single calls. The build script of the
 //! protocol codecs reads the same tables.
-use crate::{error::AppError, family::Family};
+use crate::family::Family;
 use serde_json::Value;
 
 pub const VERSION: &str = "/app.masterdata.MasterdataService/Version";
@@ -85,36 +85,6 @@ pub fn authenticated(route: &str) -> bool {
             | PLAYER_DATA
     )
 }
-/// `PLAYER_NOT_FOUND` on a lookup of another player names the target, not the account's own
-/// player: it must not drop the session or count toward disabling the account. Global: live
-/// (2026-09-27) on profile and event_deck, any gRPC status. JP: static evidence only (iOS 1.0.3
-/// client): FindByProfileID is the read whose wrapper expects PLAYER_NOT_FOUND, and the client
-/// reads application codes only on gRPC 2 or 7.
-pub fn target_not_found(
-    family: Family,
-    route: &str,
-    response: &Result<Value, AppError>,
-    code: Option<&str>,
-) -> bool {
-    let matched = match family {
-        Family::Global => {
-            matches!(route, PROFILE | EVENT_DECK) && matches!(response, Err(AppError::Grpc(_)))
-        }
-        Family::Jp => route == PROFILE && matches!(response, Err(AppError::Grpc(2 | 7))),
-        Family::Cn => false,
-    };
-    matched && code == Some("PLAYER_NOT_FOUND")
-}
-/// `x-sirius-error-code` of a request whose `x-master-version` is no longer current.
-pub const MASTER_VERSION_MISMATCH: &str = "MASTER_VERSION_MISMATCH";
-/// `x-sirius-error-code` of a request whose `x-client-version` the game no longer accepts.
-pub const CLIENT_UPDATE_REQUIRED: &str = "CLIENT_UPDATE_REQUIRED";
-/// Application codes that describe this proxy's version headers, not the game account: both
-/// literals are in the JP 1.0.3 and Global 1.0.1 clients, next to their version check. They are
-/// recognized whatever gRPC status comes with them, which is not statically known.
-pub fn version_signal(code: Option<&str>) -> bool {
-    matches!(code, Some(MASTER_VERSION_MISMATCH | CLIENT_UPDATE_REQUIRED))
-}
 /// Removes the fields of a ranking that describe the shared service account, not the queried
 /// players. They never leave shared response storage, shared executions or the public API.
 pub fn strip_account_fields(route: &str, value: &mut Value) {
@@ -130,43 +100,6 @@ pub fn strip_account_fields(route: &str, value: &mut Value) {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn target_not_found_is_region_route_status_and_code_specific() {
-        let grpc = |status| Err(AppError::Grpc(status));
-        let code = Some("PLAYER_NOT_FOUND");
-        for route in [PROFILE, EVENT_DECK] {
-            for status in [2, 5, 7] {
-                assert!(target_not_found(Family::Global, route, &grpc(status), code));
-            }
-        }
-        assert!(target_not_found(Family::Jp, PROFILE, &grpc(2), code));
-        assert!(target_not_found(Family::Jp, PROFILE, &grpc(7), code));
-        for status in [3, 5, 13, 14, 16] {
-            assert!(!target_not_found(Family::Jp, PROFILE, &grpc(status), code));
-        }
-        assert!(!target_not_found(Family::Jp, EVENT_DECK, &grpc(2), code));
-        for route in [PROFILE, EVENT_DECK] {
-            assert!(!target_not_found(Family::Cn, route, &grpc(2), code));
-        }
-        for family in [Family::Global, Family::Jp, Family::Cn] {
-            for route in [PROFILE, EVENT_DECK, WHOAMI, PLAYER_DATA] {
-                for response in [
-                    Err(AppError::Maintenance(2)),
-                    Err(AppError::Timeout),
-                    Ok(json!({})),
-                ] {
-                    assert!(!target_not_found(family, route, &response, code));
-                }
-                for other in [None, Some("PLAYER_NOT_EXISTS")] {
-                    assert!(!target_not_found(family, route, &grpc(2), other));
-                }
-            }
-            for route in [WHOAMI, PLAYER_DATA] {
-                assert!(!target_not_found(family, route, &grpc(2), code));
-            }
-        }
-    }
 
     /// The two families differ only in the login, the server list and Whoami.
     #[test]
@@ -201,19 +134,5 @@ mod tests {
         let mut text = json!("myRank");
         strip_account_fields(MUSIC_RANKING, &mut text);
         assert_eq!(text, "myRank");
-    }
-
-    #[test]
-    fn version_signals_are_exactly_the_two_header_codes() {
-        assert!(version_signal(Some("MASTER_VERSION_MISMATCH")));
-        assert!(version_signal(Some("CLIENT_UPDATE_REQUIRED")));
-        for other in [
-            None,
-            Some(""),
-            Some("UNDER_MAINTENANCE"),
-            Some("PLAYER_NOT_FOUND"),
-        ] {
-            assert!(!version_signal(other));
-        }
     }
 }

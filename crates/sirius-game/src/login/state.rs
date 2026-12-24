@@ -1,6 +1,6 @@
 //! What a Global account remembers about its logins: the game session, the attempts that its limits
 //! count, and the last failure.
-use super::LoginConfig;
+use crate::settings::LoginConfig;
 use chrono::{DateTime, Utc};
 use std::{
     collections::VecDeque,

@@ -7,19 +7,15 @@ pub(crate) use state::{Renewal, Signal, VersionHeaders, VersionNeed, VersionStat
 use crate::{
     catalog::select_platform,
     client::GameClient,
+    codes::{header, CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH},
+    kind::RpcKind,
     path_health::Ticket,
-    rpc::{header, RpcKind},
     state::{Cdn, Observed, Report},
 };
 use chrono::Utc;
 use hyper::header::HeaderMap;
 use serde_json::{json, Value};
-use sirius_core::{
-    error::AppError,
-    header::header_value,
-    names::safe_version,
-    rpc::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH, VERSION},
-};
+use sirius_core::{error::AppError, header::header_value, names::safe_version, rpc::VERSION};
 use sirius_protocol::ProtocolBundle;
 use std::sync::Arc;
 use tokio::time::Instant;

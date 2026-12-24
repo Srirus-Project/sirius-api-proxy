@@ -1,14 +1,14 @@
 //! What an answer means for the call and for the path, before its message is decoded. Rules only:
 //! the same answer always means the same.
-use crate::path_health::Outcome;
+use crate::{
+    codes::{header, UNDER_MAINTENANCE},
+    path_health::Outcome,
+};
 use hyper::{
     header::{HeaderMap, HeaderValue},
     StatusCode,
 };
 use sirius_core::error::AppError;
-
-/// `x-sirius-error-code` of every call while the game is under maintenance.
-pub(crate) const UNDER_MAINTENANCE: &str = "UNDER_MAINTENANCE";
 
 /// An answer as it arrived.
 pub(super) struct RawAnswer {
@@ -67,9 +67,6 @@ pub(super) fn classify(answer: &RawAnswer) -> Class<'_> {
         path,
         message,
     }
-}
-pub(crate) fn header<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
-    headers.get(key)?.to_str().ok()
 }
 fn grpc_status(metadata: &HeaderMap) -> Option<u16> {
     header(metadata, "grpc-status")

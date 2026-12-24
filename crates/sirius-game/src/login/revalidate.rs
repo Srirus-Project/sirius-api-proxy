@@ -8,6 +8,7 @@ use crate::{
     path::UpstreamAttempt,
     path_health::{Outcome, PathHealth},
     settings::GameSettings,
+    upstream::SdkLogin,
 };
 use chrono::Utc;
 use sirius_core::{error::AppError, file_lock::Exclusive, secret::secret};
@@ -15,13 +16,6 @@ use sirius_global_sdk::{OriginPolicy, SdkAccount, SdkClient, SdkError, CAPTCHA_C
 use sirius_net::proxy::http_proxy;
 use std::time::{Duration, Instant};
 
-/// Why a `cache.login` is sent.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum SdkLogin {
-    /// A call needs a game session.
-    Call,
-    Keepalive,
-}
 /// SDK client for Global identity accounts. It uses the upstream proxy of game calls, if any.
 pub(crate) fn sdk_client(
     settings: &GameSettings,
@@ -247,7 +241,7 @@ impl GameClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::login::LoginConfig;
+    use crate::settings::LoginConfig;
     use sirius_core::region::Region;
     use sirius_global_sdk::SdkSessions;
     use sirius_testkit::sdk::identity_file;
