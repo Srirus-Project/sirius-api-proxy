@@ -68,6 +68,9 @@ fn an_unusable_connection_setting_is_refused_by_name() {
     ];
     tls_connection("P").validate().unwrap();
     for (error, changes) in changes {
+        // The text reaches the operator with the refusal, so it has to say what is wanted.
+        let text = error.to_string();
+        assert!(text.contains(" must ") || text.contains(" may "), "{text}");
         for (index, change) in changes.iter().enumerate() {
             let mut bad = tls_connection("P");
             change(&mut bad);
