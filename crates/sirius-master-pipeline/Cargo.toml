@@ -23,7 +23,7 @@ sirius-master.workspace = true
 sirius-master-git.workspace = true
 sirius-master-db.workspace = true
 chrono = { workspace = true, features = ["serde"] }
-futures-util.workspace = true # declared ahead
+futures-util.workspace = true
 metrics.workspace = true # declared ahead
 reqwest.workspace = true
 serde.workspace = true

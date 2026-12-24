@@ -349,13 +349,16 @@ paths, URL credentials, queries or fragments. Notifications are disabled when om
 
 The worker reconciles committed CURRENT immediately at startup, after successful in-process
 CDN/consumer publication and periodically. Polling also discovers independent CLI imports.
-Targets are visited sequentially; the interval starts after the pass finishes, so a full
-pass can take up to the target count times the request timeout plus local manifest reads.
-Each failed target retries on a later pass, while accepted targets skip unchanged content.
-One failed target does not prevent later targets from being tried. Local manifest failure
-sends no hint; delivery failures never change CURRENT or roll back a publication.
-Shutdown cancels active network work. Manifest reads run off the async executor and may
-finish after cancellation, but perform no writes or notification transmission themselves.
+At most four targets are contacted at a time, in no fixed order. A target that does not answer
+keeps one of these places until its request times out, and the others are reached meanwhile. The
+interval starts after the pass finishes; a pass takes at most a quarter of the target count,
+rounded up, times the request timeout, plus local manifest reads. Every target is tried even when
+others fail, and each has its own acknowledged content: failed targets retry on a later pass, while
+accepted targets skip unchanged content. The warning `Master notification was not accepted` has the
+configured name in its field `target`. Local manifest failure sends no hint; delivery failures
+never change CURRENT or roll back a publication. Shutdown cancels active network work. Manifest
+reads run off the async executor and may finish after cancellation, but perform no writes or
+notification transmission themselves.
 
 Acknowledgements are transient. The durable source is CURRENT: restart resends its current
 content, and intermediate versions can coalesce to the newest committed state. There is
