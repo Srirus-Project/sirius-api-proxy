@@ -182,42 +182,55 @@ async fn only_failures_of_the_version_itself_prolong_its_wait() {
         manifest = manifest.replace("master-fixture", std::str::from_utf8(bytes).unwrap());
         cdn_reply(manifest.into_bytes())
     };
+    // Two in a row of each: the second one is what a failure of the version would wait after.
     let mut replies = vec![
         refusal(503),
+        refusal(503),
+        refusal(429),
         refusal(429),
         // The CDN is behind the game.
         changed(b"older"),
+        changed(b"older"),
     ];
-    replies.extend(healthy());
-    replies.extend(healthy());
+    for _ in 0..3 {
+        replies.extend(healthy());
+    }
     let mut passes = Passes::new(root.path(), replies, |target| {
         let changed = MasterTarget {
             version: "newer".into(),
             ..target.clone()
         };
-        vec![
-            Ok(target.clone()),
-            Ok(target.clone()),
-            Ok(target.clone()),
+        let mut announcements = vec![Ok(target.clone()); 6];
+        announcements.extend([
+            Err(TargetError::Maintenance),
             Err(TargetError::Maintenance),
             Err(TargetError::Unavailable),
+            Err(TargetError::Unavailable),
             // The game changes its mind during the download.
+            Ok(target.clone()),
+            Ok(changed.clone()),
             Ok(target.clone()),
             Ok(changed),
             Ok(target.clone()),
             Ok(target),
-        ]
+        ]);
+        announcements
     })
     .await;
-    for minute in 0..6 {
-        let (result, _) = passes.at(minute).await;
+    // How often the CDN has been asked after each pass.
+    let asked = [1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 8, 10];
+    for (minute, asked) in (0..).zip(asked) {
+        let (result, requests) = passes.at(minute).await;
         assert!(
             !matches!(result, Ok(_) | Err(UpdateError::Held)),
             "{minute}"
         );
+        assert_eq!(requests, asked, "{minute}");
         assert!(passes.status().get("retry_at").is_none(), "{minute}");
     }
-    assert_eq!(passes.at(6).await.0.unwrap()["action"], "updated");
+    let (result, requests) = passes.at(12).await;
+    assert_eq!(result.unwrap()["action"], "updated");
+    assert_eq!(requests, 12);
 }
 
 #[tokio::test]

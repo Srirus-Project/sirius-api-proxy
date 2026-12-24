@@ -86,3 +86,47 @@ impl From<DownloadError> for UpdateError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_status_blames_the_version_unless_the_cdn_is_overloaded_or_broken() {
+        for (status, blames) in [
+            (400, true),
+            (403, true),
+            (404, true),
+            (410, true),
+            (428, true),
+            (429, false),
+            (430, true),
+            (499, true),
+            (500, false),
+            (503, false),
+            (599, false),
+        ] {
+            let error = UpdateError::from(DownloadError::Http(status));
+            assert_eq!(error.blames_version(), blames, "{status}");
+        }
+        for error in [
+            UpdateError::Download,
+            UpdateError::Timeout,
+            UpdateError::Changed,
+            UpdateError::Target,
+            UpdateError::Maintenance,
+            UpdateError::Internal,
+            UpdateError::Master(MasterError::Busy),
+        ] {
+            assert!(!error.blames_version(), "{error:?}");
+        }
+        for error in [
+            MasterError::Format,
+            MasterError::Limit,
+            MasterError::Integrity,
+            MasterError::Cipher,
+        ] {
+            assert!(UpdateError::Master(error).blames_version());
+        }
+    }
+}
