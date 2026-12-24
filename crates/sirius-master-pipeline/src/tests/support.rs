@@ -76,7 +76,11 @@ struct Script(Mutex<VecDeque<Announcement>>);
 impl MasterTargetSource for Script {
     fn current(&self) -> BoxFuture<'_, Announcement> {
         let next = self.0.lock().unwrap().pop_front();
-        Box::pin(async { next.expect("one question more than announcements") })
+        Box::pin(async {
+            // The first poll never has the answer, so a test can look at a pass that is running.
+            tokio::task::yield_now().await;
+            next.expect("one question more than announcements")
+        })
     }
 }
 pub(super) fn script(announcements: Vec<Announcement>) -> Box<dyn MasterTargetSource> {

@@ -158,7 +158,7 @@ async fn a_failed_and_a_running_update_keep_the_last_success() {
         assert_eq!(failure["consecutive_failures"], failures);
     }
     let failure = hub.update_status();
-    // Polled once, the next pass has said that it runs and works in the background.
+    // Polled once, the next pass has said that it runs and waits for the game.
     {
         let mut update = std::pin::pin!(updater.update_once());
         assert!(futures::poll!(update.as_mut()).is_pending());
