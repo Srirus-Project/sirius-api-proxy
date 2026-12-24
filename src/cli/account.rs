@@ -63,7 +63,7 @@ async fn verify(options: &Options<'_>) -> Outcome {
     let account = options.required("--account")?;
     let deployment = config::read()?;
     let config = region(&deployment, options.value("--region"))?;
-    let (client, _region) = assembly::for_command(config)?;
+    let (client, _hub) = assembly::for_command(config)?;
     let summary = client
         .verify_global_account(account, options.any(&["--show-player-id"]))
         .await?;

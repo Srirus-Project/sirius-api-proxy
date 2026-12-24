@@ -1,7 +1,6 @@
-//! Account administration while accounts or the path fail.
+//! What the routes and the application log say while accounts or the path fail.
 
 use crate::{
-    api,
     client::{GameClient, VERSION},
     error::AppError,
     tests::support::{
@@ -14,63 +13,6 @@ use hyper::Request;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tower::ServiceExt;
-
-#[tokio::test]
-async fn pool_disables_failed_auth_without_replaying_request_or_changing_private_identity() {
-    let mut denied = empty_profile_reply();
-    denied.trailers.insert("grpc-status", "16".parse().unwrap());
-    let f = fixture(vec![Reply::version(), denied, empty_profile_reply()]).await;
-    let c = client(&f, pool_config());
-    assert!(matches!(
-        c.call(crate::client::PROFILE, json!({"playerProfileId":"1"}))
-            .await,
-        Err(AppError::Grpc(16))
-    ));
-    assert_eq!(f.received.lock().unwrap().len(), 2); // no failover retry
-    assert_eq!(c.account_status().unwrap()["accounts"][0]["disabled"], true);
-    assert!(matches!(
-        c.call(crate::client::WHOAMI, json!({})).await,
-        Err(AppError::AccountUnavailable)
-    ));
-    c.call(crate::client::PROFILE, json!({"playerProfileId":"2"}))
-        .await
-        .unwrap();
-    assert_eq!(f.received.lock().unwrap()[2].1["x-player-id"], "player-two");
-    assert!(matches!(
-        c.call_account("missing", crate::client::WHOAMI).await,
-        Err(AppError::NotFound)
-    ));
-    let app = api::router(
-        region_around(&pool_config(), c),
-        "public".into(),
-        "private".into(),
-    );
-    for (path, method, token, expected) in [
-        ("/internal/v1/accounts", "GET", "public", 401),
-        ("/internal/v1/accounts/reload", "POST", "public", 401),
-        (
-            "/internal/v1/accounts/one/player-data",
-            "GET",
-            "public",
-            401,
-        ),
-        ("/internal/v1/accounts", "GET", "private", 200),
-    ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .header("authorization", format!("Bearer {token}"))
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), expected);
-    }
-}
 
 /// An application log file subscriber made the thread default for the returned guard.
 fn capture_application_log(
@@ -140,11 +82,7 @@ async fn path_faults_from_two_accounts_open_the_path_and_leave_accounts_healthy(
         Err(AppError::UpstreamUnavailable)
     ));
     assert_eq!(f.received.lock().unwrap().len(), 3);
-    let app = api::router(
-        region_around(&cfg, c.clone()),
-        "api".into(),
-        "internal".into(),
-    );
+    let app = region_around(&cfg, c.clone()).router("api", "internal");
     let get = |path: &'static str, token: &'static str| {
         app.clone().oneshot(
             Request::get(path)
@@ -214,11 +152,7 @@ async fn mismatch_with_grpc_16_and_7_keeps_jp_account_enabled_and_refreshes_firs
         let cfg = single_account_config();
         let c = client(&f, cfg.clone());
         c.call(VERSION, json!({})).await.unwrap();
-        let app = api::router(
-            region_around(&cfg, c.clone()),
-            "api".into(),
-            "internal".into(),
-        );
+        let app = region_around(&cfg, c.clone()).router("api", "internal");
         let get = |path: &'static str, token: &'static str| {
             app.clone().oneshot(
                 Request::get(path)

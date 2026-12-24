@@ -1,21 +1,19 @@
 //! The table read gate behind the API routes.
 
-use crate::{
-    api,
-    region_runtime::RegionRuntime,
-    tests::support::{
-        api_region, conditional_get, config, fixture, idle_region, master_database_config,
-        regional_config, registry_fixture, registry_scope, table_admission_get, Fixture,
-    },
+use super::support::{
+    client, conditional_get, config, fixture, idle_client, master_database_config,
+    region_with_gate, registry_fixture, registry_scope, table_admission_get, Fixture,
 };
 use http_body_util::BodyExt;
 use serde_json::Value;
+use sirius_master::{admission::Gate, published};
+use sirius_master_pipeline::database_stage;
 use std::time::Duration;
 use tower::ServiceExt;
 
 /// A proxy router over `registry_fixture()` whose table reads use `gate`.
 async fn table_admission_proxy(
-    gate: sirius_master::admission::Gate,
+    gate: Gate,
 ) -> (
     tempfile::TempDir,
     std::path::PathBuf,
@@ -27,12 +25,10 @@ async fn table_admission_proxy(
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let mut c = api_region(&f, cfg);
-    RegionRuntime::set_test_table_gate(&mut c, gate);
-    let app = api::router(c, "api".into(), "internal".into());
-    let manifest = crate::master_registry::manifest(&output, None, registry_scope()).unwrap();
-    let manifest: crate::master_registry::PublishedManifest =
-        serde_json::from_slice(&manifest.bytes).unwrap();
+    let region = region_with_gate(&cfg, client(&f, cfg.clone()), gate);
+    let app = region.router("api", "internal");
+    let manifest = published::manifest(&output, None, registry_scope()).unwrap();
+    let manifest: published::PublishedManifest = serde_json::from_slice(&manifest.bytes).unwrap();
     let pinned = format!(
         "/api/v1/master-data/snapshots/{}/tables/MasterFixture/{}",
         receipt.snapshot, manifest.files[0].sha256
@@ -44,7 +40,7 @@ const TABLE_ADMISSION_CURRENT: &str = "/api/v1/master-data/tables/MasterFixture"
 
 #[tokio::test]
 async fn master_table_admission_saturation_rejects_tables_but_serves_manifests() {
-    let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
+    let gate = Gate::new(1, Duration::from_millis(50));
     let (_root, snapshot, pinned, app, f) = table_admission_proxy(gate.clone()).await;
     let held = app
         .clone()
@@ -81,7 +77,7 @@ async fn master_table_admission_saturation_rejects_tables_but_serves_manifests()
     let bytes = held.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(
         bytes.as_ref(),
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
+        include_bytes!("../../../../tests/fixtures/master-synthetic.json")
     );
     assert_eq!(gate.available(), 1);
     for path in [TABLE_ADMISSION_CURRENT, pinned.as_str()] {
@@ -93,7 +89,7 @@ async fn master_table_admission_saturation_rejects_tables_but_serves_manifests()
 
 #[tokio::test]
 async fn master_table_admission_releases_on_304_error_and_disconnect() {
-    let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
+    let gate = Gate::new(1, Duration::from_millis(50));
     let (_root, snapshot, pinned, app, _f) = table_admission_proxy(gate.clone()).await;
     for path in [TABLE_ADMISSION_CURRENT, pinned.as_str()] {
         let (status, headers, _) = conditional_get(&app, path, "api", None).await;
@@ -143,9 +139,9 @@ async fn master_table_admission_releases_on_304_error_and_disconnect() {
 #[tokio::test]
 async fn master_table_admission_keeps_content_length() {
     use axum::body::HttpBody;
-    let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
+    let gate = Gate::new(1, Duration::from_millis(50));
     let (_root, _snapshot, pinned, app, _f) = table_admission_proxy(gate.clone()).await;
-    let fixture = include_bytes!("../../../tests/fixtures/master-synthetic.json");
+    let fixture = include_bytes!("../../../../tests/fixtures/master-synthetic.json");
     for path in [TABLE_ADMISSION_CURRENT, pinned.as_str()] {
         let response = app
             .clone()
@@ -166,7 +162,7 @@ async fn master_table_admission_keeps_content_length() {
 
 #[tokio::test]
 async fn master_table_admission_waits_fifo_before_rejecting() {
-    let gate = sirius_master::admission::Gate::new(1, Duration::from_secs(2));
+    let gate = Gate::new(1, Duration::from_secs(2));
     let (_root, _snapshot, _pinned, app, _f) = table_admission_proxy(gate.clone()).await;
     let held = app
         .clone()
@@ -195,9 +191,9 @@ async fn master_table_admission_waits_fifo_before_rejecting() {
 
 #[tokio::test]
 async fn master_table_admission_cancelled_request_releases_permit() {
-    let gate = sirius_master::admission::Gate::new(1, Duration::from_secs(2));
+    let gate = Gate::new(1, Duration::from_secs(2));
     let (_root, _snapshot, pinned, app, _f) = table_admission_proxy(gate.clone()).await;
-    let released = |gate: sirius_master::admission::Gate| async move {
+    let released = |gate: Gate| async move {
         tokio::time::timeout(Duration::from_secs(2), async {
             while gate.available() != 1 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -243,7 +239,7 @@ async fn master_table_admission_cancelled_request_releases_permit() {
 /// connection stands in for the database, and records the free permits at each attempt.
 #[tokio::test]
 async fn master_database_table_admission_precedes_the_read() {
-    let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(200));
+    let gate = Gate::new(1, Duration::from_millis(200));
     let database = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut connection = master_database_config();
     connection.port = database.local_addr().unwrap().port();
@@ -260,15 +256,14 @@ async fn master_database_table_admission_precedes_the_read() {
         }
     });
     let directory = tempfile::tempdir().unwrap();
-    let mut cfg = regional_config(crate::region::Region::Jp);
+    let mut cfg = config();
     cfg.master_directory = Some(directory.path().to_path_buf());
-    cfg.master_database = Some(crate::master_database_worker::Config {
+    cfg.master_database = Some(database_stage::Config {
         connection,
         interval_seconds: 86400,
     });
-    let mut region = idle_region(&cfg);
-    RegionRuntime::set_test_table_gate(&mut region, gate.clone());
-    let app = api::router(region, "read".into(), "admin".into());
+    let region = region_with_gate(&cfg, idle_client(&cfg), gate.clone());
+    let app = region.router("read", "admin");
     let hash = "a".repeat(64);
     let table = format!("/api/v1/master-data/database/by-hash/{hash}/tables/MasterFixture");
     let manifest = format!("/api/v1/master-data/database/by-hash/{hash}/manifest");

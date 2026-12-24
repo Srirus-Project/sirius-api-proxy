@@ -1,15 +1,13 @@
 //! Master routes backed by the local snapshot store.
 
-use crate::{
-    api,
-    tests::support::{
-        api_region, body, conditional_get, config, fixture, idle_region, master_fixture,
-        registry_fixture, registry_scope,
-    },
+use super::support::{
+    api_region, body, conditional_get, config, fixture, idle_region, master_fixture,
+    registry_fixture, registry_scope,
 };
+use axum::http::Request;
 use http_body_util::BodyExt;
-use hyper::Request;
 use serde_json::{json, Value};
+use sirius_master::{error::MasterError, history, import, published, store};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -25,11 +23,11 @@ async fn master_http_serves_imported_raw_json_with_version_without_game_calls() 
     )
     .unwrap();
     std::fs::write(input.join("MasterFixture.bin"), data).unwrap();
-    crate::master::import_directory(&input, &output, &decoder).unwrap();
+    import::import_directory(&input, &output, &decoder).unwrap();
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
     let f = fixture(vec![]).await;
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     for (path, token, status) in [
         ("/api/v1/master-data", "internal", 401),
         ("/api/other/master", "api", 404),
@@ -58,7 +56,7 @@ async fn master_http_serves_imported_raw_json_with_version_without_game_calls() 
             if path.ends_with("MasterFixture") {
                 assert_eq!(
                     bytes.as_ref(),
-                    include_bytes!("../../../tests/fixtures/master-synthetic.json")
+                    include_bytes!("../../../../tests/fixtures/master-synthetic.json")
                 );
             } else {
                 assert_eq!(
@@ -69,7 +67,7 @@ async fn master_http_serves_imported_raw_json_with_version_without_game_calls() 
         }
     }
     std::fs::write(output.join("CURRENT"), "../escape").unwrap();
-    assert!(crate::master::read_current(&output, None).is_err());
+    assert!(store::read_current(&output, None).is_err());
     let response = app
         .oneshot(
             Request::builder()
@@ -90,7 +88,7 @@ async fn master_registry_http_auth_conditional_reads_and_pinned_bytes_work_witho
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     let get = |path: &str, token: &str, etag: Option<&str>| {
         let mut request = Request::get(path).header("authorization", format!("Bearer {token}"));
         if let Some(etag) = etag {
@@ -144,7 +142,7 @@ async fn master_registry_http_auth_conditional_reads_and_pinned_bytes_work_witho
             .unwrap()
             .to_bytes()
             .as_ref(),
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
+        include_bytes!("../../../../tests/fixtures/master-synthetic.json")
     );
     std::fs::write(
         output.join(&receipt.snapshot).join("MasterFixture.json"),
@@ -164,7 +162,7 @@ async fn master_current_reads_revalidate_with_content_etag() {
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     let (status, _, manifest) =
         conditional_get(&app, "/api/v1/master-data/manifest", "api", None).await;
     assert_eq!(status, 200);
@@ -174,7 +172,7 @@ async fn master_current_reads_revalidate_with_content_etag() {
     assert_eq!(status, 200);
     assert_eq!(
         bytes,
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
+        include_bytes!("../../../../tests/fixtures/master-synthetic.json")
     );
     // The current table ETag equals the pinned table ETag for the same content.
     assert_eq!(
@@ -220,12 +218,11 @@ async fn master_current_reads_revalidate_with_content_etag() {
 
 #[tokio::test]
 async fn master_current_conditional_read_never_hides_corruption() {
-    use crate::master;
     let (_root, _input, output, receipt) = registry_fixture();
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     let table = "/api/v1/master-data/tables/MasterFixture";
     let status_path = "/api/v1/master-data";
     let (_, headers, _) = conditional_get(&app, table, "api", None).await;
@@ -238,8 +235,8 @@ async fn master_current_conditional_read_never_hides_corruption() {
     )
     .unwrap();
     assert!(matches!(
-        master::read_current(&output, Some("MasterFixture")),
-        Err(master::MasterError::Integrity)
+        store::read_current(&output, Some("MasterFixture")),
+        Err(MasterError::Integrity)
     ));
     for condition in [etag.as_str(), "*"] {
         let (status, headers, bytes) = conditional_get(&app, table, "api", Some(condition)).await;
@@ -266,7 +263,7 @@ async fn master_current_etag_on_legacy_snapshot() {
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     let table = "/api/v1/master-data/tables/MasterFixture";
     let (status, headers, bytes) = conditional_get(&app, table, "api", None).await;
     assert_eq!(status, 200);
@@ -295,7 +292,7 @@ async fn master_current_etag_follows_current_switch() {
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     let table = "/api/v1/master-data/tables/MasterFixture";
     let status_path = "/api/v1/master-data";
     let (_, headers, _) = conditional_get(&app, table, "api", None).await;
@@ -309,7 +306,7 @@ async fn master_current_etag_follows_current_switch() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    let second = crate::master::import_directory(&input, &output, &decoder).unwrap();
+    let second = import::import_directory(&input, &output, &decoder).unwrap();
     assert_ne!(first.snapshot, second.snapshot);
     // Identical table bytes stay valid, and the 304 carries the new version.
     let (status, headers, _) = conditional_get(&app, table, "api", Some(&table_etag)).await;
@@ -352,10 +349,9 @@ async fn master_current_etag_follows_current_switch() {
 
 #[tokio::test]
 async fn master_content_hash_lookup_is_committed_scoped_and_conditionally_cached() {
-    use crate::{master, master_registry as registry};
     let (_root, input, output, first) = registry_fixture();
-    let initial = registry::manifest(&output, None, registry_scope()).unwrap();
-    let initial_value: registry::PublishedManifest =
+    let initial = published::manifest(&output, None, registry_scope()).unwrap();
+    let initial_value: published::PublishedManifest =
         serde_json::from_slice(&initial.bytes).unwrap();
     let (mut manifest, decoder, _) = master_fixture();
     manifest.version = "second-content".into();
@@ -364,17 +360,17 @@ async fn master_content_hash_lookup_is_committed_scoped_and_conditionally_cached
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    master::import_directory(&input, &output, &decoder).unwrap();
-    let latest = master::import_directory(&input, &output, &decoder).unwrap();
-    let latest_doc = registry::manifest(&output, None, registry_scope()).unwrap();
-    let latest_value: registry::PublishedManifest =
+    import::import_directory(&input, &output, &decoder).unwrap();
+    let latest = import::import_directory(&input, &output, &decoder).unwrap();
+    let latest_doc = published::manifest(&output, None, registry_scope()).unwrap();
+    let latest_value: published::PublishedManifest =
         serde_json::from_slice(&latest_doc.bytes).unwrap();
-    let old = registry::manifest_by_hash(&output, registry_scope(), &initial_value.content_sha256)
+    let old = history::manifest_by_hash(&output, registry_scope(), &initial_value.content_sha256)
         .unwrap();
-    let old_value: registry::PublishedManifest = serde_json::from_slice(&old.bytes).unwrap();
+    let old_value: published::PublishedManifest = serde_json::from_slice(&old.bytes).unwrap();
     assert_eq!(old_value.snapshot, first.snapshot);
-    let found = registry::manifest_by_hash(&output, registry_scope(), &latest_value.content_sha256)
-        .unwrap();
+    let found =
+        history::manifest_by_hash(&output, registry_scope(), &latest_value.content_sha256).unwrap();
     assert_eq!(found.bytes, latest_doc.bytes);
     // A fully staged snapshot not in CURRENT's predecessor chain is not published.
     manifest.version = "orphan-content".into();
@@ -383,27 +379,27 @@ async fn master_content_hash_lookup_is_committed_scoped_and_conditionally_cached
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    master::import_directory(&input, &output, &decoder).unwrap();
-    let orphan: registry::PublishedManifest = serde_json::from_slice(
-        &registry::manifest(&output, None, registry_scope())
+    import::import_directory(&input, &output, &decoder).unwrap();
+    let orphan: published::PublishedManifest = serde_json::from_slice(
+        &published::manifest(&output, None, registry_scope())
             .unwrap()
             .bytes,
     )
     .unwrap();
     std::fs::write(output.join("CURRENT"), &latest.snapshot).unwrap();
     assert!(matches!(
-        registry::manifest_by_hash(&output, registry_scope(), &orphan.content_sha256),
-        Err(master::MasterError::NotFound)
+        history::manifest_by_hash(&output, registry_scope(), &orphan.content_sha256),
+        Err(MasterError::NotFound)
     ));
     let mut other_scope = registry_scope();
     other_scope.environment = "review".into();
     assert!(matches!(
-        registry::manifest_by_hash(&output, other_scope, &initial_value.content_sha256),
-        Err(master::MasterError::NotFound)
+        history::manifest_by_hash(&output, other_scope, &initial_value.content_sha256),
+        Err(MasterError::NotFound)
     ));
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(idle_region(&cfg), "api".into(), "internal".into());
+    let app = idle_region(&cfg).router("api", "internal");
     let get = |hash: &str, token: &str, etag: Option<&str>| {
         let mut request = Request::get(format!("/api/v1/master-data/by-hash/{hash}/manifest"))
             .header("authorization", format!("Bearer {token}"));

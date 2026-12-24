@@ -17,11 +17,11 @@ use std::{error::Error, path::Path};
 pub async fn update() -> Outcome {
     let deployment = config::read()?;
     let config = deployment.single()?;
-    let (client, region) = for_command(config)?;
+    let (client, hub) = for_command(config)?;
     if config.master_update.is_none() {
         return Err("master_update configuration is required".into());
     }
-    let updater = master_updater(config, client, region.hub().clone())?;
+    let updater = master_updater(config, client, hub)?;
     println!("{}", updater.update_once().await?);
     Ok(())
 }
@@ -29,8 +29,8 @@ pub async fn update() -> Outcome {
 pub async fn sync() -> Outcome {
     let deployment = config::read()?;
     let config = deployment.single()?;
-    let (_client, region) = for_command(config)?;
-    let syncer = Syncer::new(config.sync_settings()?, Some(region.hub().clone()))?;
+    let (_client, hub) = for_command(config)?;
+    let syncer = Syncer::new(config.sync_settings()?, Some(hub))?;
     println!("{}", syncer.update_once().await?);
     Ok(())
 }

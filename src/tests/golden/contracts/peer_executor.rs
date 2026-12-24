@@ -1,11 +1,9 @@
 //! A running executor answers the recorded requests with the recorded bytes.
 
 use super::{round_trip, samples};
-use crate::{
-    peer::{Outcome, Reply, Request},
-    tests::support::{client, config, fixture, Reply as GameReply},
-};
+use crate::tests::support::{client, config, fixture, Reply as GameReply};
 use axum::body::Body;
+use sirius_internal::peer::{Outcome, Reply, Request};
 use tower::ServiceExt;
 
 /// Sends the exact bytes of a request to an executor of `client_version`.
@@ -13,7 +11,7 @@ async fn execute(client_version: &str, request: &str, game: Vec<GameReply>) -> S
     let game = fixture(game).await;
     let mut cfg = config();
     cfg.client_version = client_version.into();
-    let app = crate::peer::router(client(&game, cfg), "/internal/v1/peer", "peer".into());
+    let app = sirius_api::peer::router(client(&game, cfg), "/internal/v1/peer", "peer".into());
     let request = hyper::Request::post("/internal/v1/peer/query")
         .header("authorization", "Bearer peer")
         .header("content-type", "application/json")

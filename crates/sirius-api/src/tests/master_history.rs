@@ -1,14 +1,13 @@
 //! Installation history and pruned snapshots.
 
-use crate::{
-    api,
-    tests::support::{
-        api_region, body, config, fixture, master_fixture, registry_fixture, registry_scope,
-        retention_chain, retention_prune,
-    },
+use super::support::{
+    api_region, body, config, fixture, master_fixture, registry_fixture, registry_scope,
+    retention_chain, retention_prune,
 };
-use hyper::Request;
+use axum::http::Request;
 use serde_json::Value;
+use sirius_core::digest::digest;
+use sirius_master::{error::MasterError, history, import};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -17,7 +16,7 @@ async fn master_publication_history_http_is_authorized_bounded_and_local() {
     let game = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output);
-    let app = api::router(api_region(&game, cfg), "api".into(), "internal".into());
+    let app = api_region(&game, cfg).router("api", "internal");
     for (query, token, expected) in [
         ("", "wrong", 401),
         ("?limit=0", "api", 400),
@@ -52,16 +51,15 @@ async fn master_publication_history_http_is_authorized_bounded_and_local() {
 
 #[tokio::test]
 async fn master_history_pages_follow_commits_across_new_publications_and_reject_orphans() {
-    use crate::{master, master_registry as registry};
     let (_root, input, output, first) = registry_fixture();
     let (_, decoder, _) = master_fixture();
-    let second = master::import_directory(&input, &output, &decoder).unwrap();
-    let orphan = master::import_directory(&input, &output, &decoder).unwrap();
+    let second = import::import_directory(&input, &output, &decoder).unwrap();
+    let orphan = import::import_directory(&input, &output, &decoder).unwrap();
     std::fs::write(output.join("CURRENT"), &second.snapshot).unwrap();
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     let get = |query: &str, token: &str| {
         Request::get(format!("/api/v1/master-data/history?{query}"))
             .header("authorization", format!("Bearer {token}"))
@@ -87,7 +85,7 @@ async fn master_history_pages_follow_commits_across_new_publications_and_reject_
     assert_eq!(page["entries"][0]["snapshot"], second.snapshot);
     assert_eq!(page["next_before"], second.snapshot);
     assert_eq!(page["has_more"], true);
-    let third = master::import_directory(&input, &output, &decoder).unwrap();
+    let third = import::import_directory(&input, &output, &decoder).unwrap();
     let query = format!("limit=1&before={}", second.snapshot);
     for _ in 0..2 {
         let response = app.clone().oneshot(get(&query, "api")).await.unwrap();
@@ -99,7 +97,7 @@ async fn master_history_pages_follow_commits_across_new_publications_and_reject_
         assert_eq!(page["has_more"], false);
         assert!(page["next_before"].is_null());
     }
-    let page = registry::history_page(&output, registry_scope(), 1, Some(&first.snapshot)).unwrap();
+    let page = history::history_page(&output, registry_scope(), 1, Some(&first.snapshot)).unwrap();
     assert!(page.entries.is_empty() && !page.has_more && page.next_before.is_none());
     for cursor in [&orphan.snapshot, "master-missing"] {
         assert_eq!(
@@ -127,31 +125,29 @@ async fn master_history_pages_follow_commits_across_new_publications_and_reject_
             400
         );
     }
-    assert!(!registry::valid_history_cursor(&format!(
+    assert!(!history::valid_history_cursor(&format!(
         "master-{}",
         "a".repeat(129)
     )));
     // Legacy boundaries cannot be crossed by a cursor naming an existing directory.
     std::fs::remove_file(output.join(&second.snapshot).join("publication.json")).unwrap();
-    let page =
-        registry::history_page(&output, registry_scope(), 1, Some(&second.snapshot)).unwrap();
+    let page = history::history_page(&output, registry_scope(), 1, Some(&second.snapshot)).unwrap();
     assert!(page.entries.is_empty() && page.legacy_boundary && !page.has_more);
     assert!(matches!(
-        registry::history_page(&output, registry_scope(), 1, Some(&first.snapshot)),
-        Err(master::MasterError::NotFound)
+        history::history_page(&output, registry_scope(), 1, Some(&first.snapshot)),
+        Err(MasterError::NotFound)
     ));
     assert!(f.received.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn retention_history_pages_stop_at_boundary() {
-    use crate::{master::MasterError, master_registry as registry};
     let (_root, _input, output, chain) = retention_chain(6);
     assert_eq!(retention_prune(&output, 3), 3);
     let mut before = None::<String>;
     let mut seen = Vec::new();
     loop {
-        let page = registry::history_page(&output, registry_scope(), 1, before.as_deref()).unwrap();
+        let page = history::history_page(&output, registry_scope(), 1, before.as_deref()).unwrap();
         seen.extend(page.entries.iter().map(|e| e.snapshot.clone()));
         match page.next_before {
             Some(next) => {
@@ -165,17 +161,17 @@ async fn retention_history_pages_stop_at_boundary() {
         }
     }
     assert_eq!(seen, [&chain[5], &chain[4], &chain[3]].map(String::clone));
-    let last = registry::history_page(&output, registry_scope(), 1, Some(&chain[3])).unwrap();
+    let last = history::history_page(&output, registry_scope(), 1, Some(&chain[3])).unwrap();
     assert!(last.entries.is_empty() && !last.has_more && last.next_before.is_none());
     assert!(last.retention_boundary);
     assert!(matches!(
-        registry::history_page(&output, registry_scope(), 1, Some(&chain[1])),
+        history::history_page(&output, registry_scope(), 1, Some(&chain[1])),
         Err(MasterError::NotFound)
     ));
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     let get = |query: String| {
         Request::get(format!("/api/v1/master-data/history{query}"))
             .header("authorization", "Bearer api")
@@ -198,9 +194,8 @@ async fn retention_history_pages_stop_at_boundary() {
 
 #[tokio::test]
 async fn retention_by_hash_and_pinned_reads_return_404_for_pruned_content() {
-    use crate::{master::MasterError, master_registry as registry};
     let (_root, _input, output, chain) = retention_chain(4);
-    let before = registry::history(&output, registry_scope(), 100).unwrap();
+    let before = history::history(&output, registry_scope(), 100).unwrap();
     let hash_of = |snapshot: &str| {
         before
             .entries
@@ -212,19 +207,19 @@ async fn retention_by_hash_and_pinned_reads_return_404_for_pruned_content() {
     };
     let (kept, pruned) = (chain[2].clone(), chain[1].clone());
     let (kept_hash, pruned_hash) = (hash_of(&kept), hash_of(&pruned));
-    let table_sha = registry::digest(include_bytes!(
-        "../../../tests/fixtures/master-synthetic.json"
+    let table_sha = digest(include_bytes!(
+        "../../../../tests/fixtures/master-synthetic.json"
     ));
     assert_eq!(retention_prune(&output, 2), 2);
     assert!(matches!(
-        registry::manifest_by_hash(&output, registry_scope(), &pruned_hash),
+        history::manifest_by_hash(&output, registry_scope(), &pruned_hash),
         Err(MasterError::NotFound)
     ));
-    assert!(registry::manifest_by_hash(&output, registry_scope(), &kept_hash).is_ok());
+    assert!(history::manifest_by_hash(&output, registry_scope(), &kept_hash).is_ok());
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     for (path, expected) in [
         (format!("by-hash/{pruned_hash}/manifest"), 404),
         (format!("by-hash/{kept_hash}/manifest"), 200),

@@ -2,12 +2,11 @@
 
 use super::{assert_recorded, recorded_json, stable};
 use crate::{
-    api,
     config::Config,
     region::Region,
     tests::support::{
         api_region, config, fixture, get_json, global_snapshot_config, global_version_reply,
-        pool_config, regional_config, routing_target, Reply,
+        pool_config, regional_config, routing_target, service_routes, Reply,
     },
 };
 use http_body_util::BodyExt;
@@ -20,7 +19,7 @@ const RECORD: &str = "status-service.json";
 /// The answer of a client with this configuration. Only the version call contacts a game.
 async fn answer(cfg: Config, path: &str, replies: Vec<Reply>) -> Value {
     let game = fixture(replies).await;
-    let app = api::router(api_region(&game, cfg), "api".into(), "internal".into());
+    let app = service_routes(&api_region(&game, cfg));
     let token = if path.starts_with("/internal") {
         "internal"
     } else {
@@ -55,11 +54,7 @@ async fn region_documents_keep_their_bytes() {
     let game = fixture(vec![]).await;
     let recorded = recorded_json(RECORD);
     for region in [Region::Jp, Region::En] {
-        let app = api::router(
-            api_region(&game, regional_config(region)),
-            "api".into(),
-            "internal".into(),
-        );
+        let app = api_region(&game, regional_config(region)).router("api", "internal");
         let request = Request::get("/api/v1/regions")
             .header("authorization", "Bearer api")
             .body(axum::body::Body::empty())

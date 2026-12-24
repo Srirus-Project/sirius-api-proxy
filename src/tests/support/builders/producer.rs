@@ -7,9 +7,9 @@ use crate::{
     master_database_worker, master_git_worker, master_notify,
     master_sync::Syncer,
     master_update::{MasterUpdater, UpdateError},
-    region_runtime::RegionRuntime,
     tests::support::{config, regional_config, Fixture},
 };
+use sirius_api::fixtures::ServedRegion;
 use sirius_core::scope::Scope;
 #[cfg(unix)]
 pub(crate) use sirius_master_pipeline::fixtures::wait_git_status;
@@ -23,9 +23,9 @@ use std::{collections::BTreeMap, sync::Arc};
 /// The updater of a region, connected to its client as in the service.
 pub(crate) fn master_updater(
     cfg: &Config,
-    region: &RegionRuntime,
+    region: &ServedRegion,
 ) -> Result<Arc<MasterUpdater>, UpdateError> {
-    assembly::master_updater(cfg, region.client().clone(), region.hub().clone())
+    assembly::master_updater(cfg, region.client.clone(), region.hub.clone())
 }
 
 /// The other workers of a region around its hub, as in the service.

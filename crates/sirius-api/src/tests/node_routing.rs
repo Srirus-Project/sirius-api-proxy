@@ -1,26 +1,29 @@
 //! Routing between services that answer through their real routes.
 
-use crate::{
-    api,
-    client::VERSION,
-    error::AppError,
-    tests::support::{
-        account_config, api_region, body, client, config, empty_profile_reply, fixture,
-        idle_region, peer_http_server, peer_request, peer_send, protocol_failure_reply,
-        routing_mock, routing_target, wait_for_requests, Reply,
-    },
+use super::support::{
+    account_config, api_region, body, client, config, empty_profile_reply, fixture, idle_region,
+    peer_http_server, peer_request, peer_send, protocol_failure_reply, routing_mock,
+    routing_target, wait_for_requests, Reply,
 };
-use hyper::Request;
+use crate::peer;
+use axum::http::Request;
 use serde_json::json;
-use sirius_internal::{executor::LocalExecutor, peer::Operation};
+use sirius_core::{
+    error::AppError,
+    rpc::{PROFILE, VERSION},
+};
+use sirius_internal::{
+    executor::LocalExecutor,
+    peer::{Failure, Operation},
+};
 use std::sync::Arc;
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn open_path_answers_peers_unavailable_before_dispatch_and_routing_fails_over() {
     assert!(matches!(
-        crate::peer::Failure::from(AppError::UpstreamUnavailable),
-        crate::peer::Failure::UnavailableBeforeDispatch {}
+        Failure::from(AppError::UpstreamUnavailable),
+        Failure::UnavailableBeforeDispatch {}
     ));
     let f = fixture(vec![protocol_failure_reply(), protocol_failure_reply()]).await;
     let c = client(&f, config());
@@ -32,7 +35,7 @@ async fn open_path_answers_peers_unavailable_before_dispatch_and_routing_fails_o
         c.clone().run(&Operation::Version {}, Some(sha)).await,
         Err(AppError::PeerAccountUnavailable)
     ));
-    let app = crate::peer::router(c.clone(), "/internal/v1/peer", "peer".into());
+    let app = peer::router(c.clone(), "/internal/v1/peer", "peer".into());
     let request = peer_request(c.identity().unwrap(), json!({"type":"version"}));
     let reply = body(peer_send(app, "peer", request).await).await;
     assert_eq!(
@@ -44,7 +47,7 @@ async fn open_path_answers_peers_unavailable_before_dispatch_and_routing_fails_o
     // A router whose local path is open fails an authenticated read over to the remote.
     let upstream = fixture(vec![Reply::version(), empty_profile_reply()]).await;
     let remote = client(&upstream, account_config());
-    let (url, server) = peer_http_server(crate::peer::router(
+    let (url, server) = peer_http_server(peer::router(
         remote,
         "/internal/v1/peer",
         "node-secret".into(),
@@ -52,18 +55,19 @@ async fn open_path_answers_peers_unavailable_before_dispatch_and_routing_fails_o
     .await;
     let local = fixture(vec![protocol_failure_reply(), protocol_failure_reply()]).await;
     let mut cfg = account_config();
-    cfg.node_routing = Some(crate::node_routing::Config {
+    cfg.node_routing = Some(sirius_routing::Config {
         targets: vec![routing_target("remote", url, 10)],
         ..Default::default()
     });
     let region = api_region(&local, cfg);
-    let front = region.client();
+    let front = &region.client;
     for _ in 0..2 {
         assert!(front.call(VERSION, json!({})).await.is_err());
     }
     assert!(region
-        .queries()
-        .call(crate::peer::Operation::Profile { profile_id: 1 })
+        .state
+        .queries
+        .call(Operation::Profile { profile_id: 1 })
         .await
         .is_ok());
     assert_eq!(local.received.lock().unwrap().len(), 2);
@@ -79,7 +83,7 @@ async fn open_path_answers_peers_unavailable_before_dispatch_and_routing_fails_o
 async fn node_routing_public_system_uses_remote_observation_without_contaminating_local_state() {
     let upstream = fixture(vec![Reply::version()]).await;
     let remote = client(&upstream, config());
-    let (url, server) = peer_http_server(crate::peer::router(
+    let (url, server) = peer_http_server(peer::router(
         remote,
         "/internal/v1/peer",
         "node-secret".into(),
@@ -87,14 +91,14 @@ async fn node_routing_public_system_uses_remote_observation_without_contaminatin
     .await;
     let local = fixture(vec![]).await;
     let mut cfg = config();
-    cfg.node_routing = Some(crate::node_routing::Config {
+    cfg.node_routing = Some(sirius_routing::Config {
         local_priority: None,
         targets: vec![routing_target("remote", url, 10)],
         ..Default::default()
     });
     let region = api_region(&local, cfg);
-    let front = region.client().clone();
-    let app = api::router(region, "api".into(), "internal".into());
+    let front = region.client.clone();
+    let app = region.router("api", "internal");
     let result = app
         .oneshot(
             Request::get("/api/v1/system")
@@ -119,7 +123,7 @@ async fn node_routing_public_system_uses_remote_observation_without_contaminatin
 async fn node_routing_local_account_rejection_fails_over_before_game_dispatch() {
     let upstream = fixture(vec![Reply::version(), empty_profile_reply()]).await;
     let remote = client(&upstream, account_config());
-    let (url, server) = peer_http_server(crate::peer::router(
+    let (url, server) = peer_http_server(peer::router(
         remote,
         "/internal/v1/peer",
         "node-secret".into(),
@@ -127,14 +131,15 @@ async fn node_routing_local_account_rejection_fails_over_before_game_dispatch() 
     .await;
     let local = fixture(vec![]).await;
     let mut cfg = config();
-    cfg.node_routing = Some(crate::node_routing::Config {
+    cfg.node_routing = Some(sirius_routing::Config {
         targets: vec![routing_target("remote", url, 10)],
         ..Default::default()
     });
     let front = api_region(&local, cfg);
     assert!(front
-        .queries()
-        .call(crate::peer::Operation::Profile { profile_id: 1 })
+        .state
+        .queries
+        .call(Operation::Profile { profile_id: 1 })
         .await
         .is_ok());
     assert!(local.received.lock().unwrap().is_empty());
@@ -151,24 +156,24 @@ async fn node_routing_real_executor_token_or_path_mismatch_fails_over_to_local()
     ] {
         let upstream = fixture(vec![]).await;
         let remote = client(&upstream, account_config());
-        let (url, server) =
-            peer_http_server(crate::peer::router(remote, prefix, token.into())).await;
+        let (url, server) = peer_http_server(peer::router(remote, prefix, token.into())).await;
         let local = fixture(vec![Reply::version(), empty_profile_reply()]).await;
         let mut cfg = account_config();
-        cfg.node_routing = Some(crate::node_routing::Config {
+        cfg.node_routing = Some(sirius_routing::Config {
             local_priority: Some(10),
             targets: vec![routing_target("remote", url, 0)],
             ..Default::default()
         });
         let front = api_region(&local, cfg);
         assert!(front
-            .queries()
-            .call(crate::peer::Operation::Profile { profile_id: 1 })
+            .state
+            .queries
+            .call(Operation::Profile { profile_id: 1 })
             .await
             .is_ok());
         assert!(upstream.received.lock().unwrap().is_empty());
         assert_eq!(local.received.lock().unwrap().len(), 2);
-        assert_eq!(front.queries().status()["targets"][0]["failures"], 1);
+        assert_eq!(front.state.queries.status()["targets"][0]["failures"], 1);
         server.abort();
     }
 }
@@ -180,15 +185,16 @@ async fn node_routing_local_priority_tie_and_incoming_peer_never_forward() {
     let (url, server) = routing_mock("remote", Arc::new(AtomicUsize::new(0)), seen.clone()).await;
     let local = fixture(vec![Reply::version(), Reply::version()]).await;
     let mut cfg = config();
-    cfg.node_routing = Some(crate::node_routing::Config {
+    cfg.node_routing = Some(sirius_routing::Config {
         targets: vec![routing_target("remote", url, 0)],
         ..Default::default()
     });
     let front = api_region(&local, cfg.clone());
     assert_eq!(
         front
-            .queries()
-            .call(crate::peer::Operation::Version {})
+            .state
+            .queries
+            .call(Operation::Version {})
             .await
             .unwrap()["version"],
         "master-fixture"
@@ -197,14 +203,15 @@ async fn node_routing_local_priority_tie_and_incoming_peer_never_forward() {
     let front = api_region(&local, cfg);
     assert_eq!(
         front
-            .queries()
-            .call(crate::peer::Operation::Version {})
+            .state
+            .queries
+            .call(Operation::Version {})
             .await
             .unwrap()["node"],
         "remote"
     );
-    let front = front.client();
-    let app = crate::peer::router(front.clone(), "/internal/v1/peer", "peer".into());
+    let front = &front.client;
+    let app = peer::router(front.clone(), "/internal/v1/peer", "peer".into());
     let request = peer_request(front.identity().unwrap(), json!({"type":"version"}));
     assert_eq!(peer_send(app, "peer", request).await.status(), 200);
     assert_eq!(seen.load(Ordering::Relaxed), 1);
@@ -222,12 +229,12 @@ async fn node_routing_public_ranking_strips_remote_account_fields() {
     )
     .await;
     let mut cfg = config();
-    cfg.node_routing = Some(crate::node_routing::Config {
+    cfg.node_routing = Some(sirius_routing::Config {
         local_priority: None,
         targets: vec![routing_target("remote", url, 0)],
         ..Default::default()
     });
-    let app = api::router(idle_region(&cfg), "api".into(), "internal".into());
+    let app = idle_region(&cfg).router("api", "internal");
     let response = app
         .oneshot(
             Request::get("/api/v1/songs/1/rankings")
@@ -254,23 +261,21 @@ async fn a_routed_deadline_behind_a_busy_account_is_no_path_fault() {
     blocked.gate = Some(gate.clone());
     let f = fixture(vec![Reply::version(), blocked]).await;
     let mut cfg = account_config();
-    cfg.node_routing = Some(crate::node_routing::Config {
+    cfg.node_routing = Some(sirius_routing::Config {
         timeout_ms: 200,
         ..Default::default()
     });
     let region = api_region(&f, cfg);
-    let c = region.client();
+    let c = &region.client;
     c.call(VERSION, json!({})).await.unwrap();
     let a = c.clone();
-    let first = tokio::spawn(async move {
-        a.call(sirius_core::rpc::PROFILE, json!({"playerProfileId":"1"}))
-            .await
-    });
+    let first = tokio::spawn(async move { a.call(PROFILE, json!({"playerProfileId":"1"})).await });
     wait_for_requests(&f, 2).await;
     assert!(matches!(
         region
-            .queries()
-            .call(sirius_internal::peer::Operation::Profile { profile_id: 2 })
+            .state
+            .queries
+            .call(Operation::Profile { profile_id: 2 })
             .await,
         Err(AppError::Timeout)
     ));

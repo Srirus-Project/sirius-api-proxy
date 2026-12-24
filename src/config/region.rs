@@ -6,7 +6,7 @@ use crate::{
     game_settings::{GameSettings, ResourceSnapshotConfig, UpstreamConfig},
     master_database_worker, master_git_worker, master_notify, master_sync,
     master_update::{self, MasterUpdateConfig, UpdateError},
-    node_routing, region_runtime,
+    node_routing,
 };
 use serde::Deserialize;
 use sirius_core::{family::Family, scope::Scope};
@@ -144,7 +144,7 @@ impl Config {
     }
     /// What the routes work with. Reads the tokens for the other nodes, and with `client_auth`
     /// also the credentials that its own must differ from.
-    pub fn runtime_settings(&self) -> Result<region_runtime::Settings, AppError> {
+    pub fn api_settings(&self) -> Result<sirius_api::Settings, AppError> {
         let routing = match &self.node_routing {
             Some(policy) => Some(node_routing::Settings {
                 region: self.region,
@@ -156,17 +156,16 @@ impl Config {
         let client_auth = self
             .client_auth
             .clone()
-            .map(|policy| region_runtime::ClientAuth {
+            .map(|policy| sirius_api::ClientAuth {
                 policy,
                 protected: credentials::protected(&[self]),
             });
-        Ok(region_runtime::Settings {
+        Ok(sirius_api::Settings {
             scope: self.scope(),
             routing,
             client_auth,
             master_directory: self.master_directory.clone(),
             master_database: self.master_database.as_ref().map(|c| c.connection.clone()),
-            workers: self.workers(),
         })
     }
     /// The Master workers that the region has.

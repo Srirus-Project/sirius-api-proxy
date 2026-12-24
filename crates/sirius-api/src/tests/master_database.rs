@@ -1,18 +1,17 @@
 //! Master routes backed by PostgreSQL and the database worker.
 
-use crate::{
-    api,
-    region_runtime::RegionRuntime,
-    tests::support::{
-        config, idle_region, master_fixture, publication_hub, region_database_worker,
-        regional_config, registry_fixture, registry_scope, table_admission_get, test_database,
-        POSTGRES_TEST_LOCK,
-    },
+use super::support::{
+    config, idle_client, idle_region, master_fixture, publication_hub, region_database_worker,
+    region_with_gate, registry_fixture, registry_scope, table_admission_get, test_database,
+    POSTGRES_TEST_LOCK,
 };
+use axum::http::Request;
 use http_body_util::BodyExt;
-use hyper::Request;
 use serde_json::{json, Value};
-use sirius_master_pipeline::hub::PublicationHub;
+use sirius_core::scope::Scope;
+use sirius_master::{admission::Gate, import, published};
+use sirius_master_db::Reader;
+use sirius_master_pipeline::{database_stage, hub::PublicationHub};
 use std::time::Duration;
 use tower::ServiceExt;
 
@@ -37,19 +36,18 @@ async fn wait_database_status(hub: &PublicationHub, status: &str, old_hash: Opti
 #[ignore = "requires isolated PostgreSQL and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
     let _database_guard = POSTGRES_TEST_LOCK.lock().await;
-    use crate::{master, master_database_worker as worker};
     use sqlx::Connection;
     let (root, input, source, _) = registry_fixture();
     let version_suffix = uuid::Uuid::new_v4().simple().to_string();
-    let mut cfg = regional_config(crate::region::Region::Jp);
+    let mut cfg = config();
     cfg.master_directory = Some(source.clone());
     let connection = test_database();
-    cfg.master_database = Some(worker::Config {
+    cfg.master_database = Some(database_stage::Config {
         connection: connection.clone(),
         interval_seconds: 10,
     });
     let region = idle_region(&cfg);
-    let hub = region.hub().clone();
+    let hub = region.hub.clone();
     let (stop, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(region_database_worker(&cfg, hub.clone()).run(rx));
     let first = wait_database_status(&hub, "ready", None).await;
@@ -70,7 +68,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    master::import_directory(&input, &source, &decoder).unwrap();
+    import::import_directory(&input, &source, &decoder).unwrap();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
     hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
     tokio::time::timeout(Duration::from_secs(1), hub.installed_for_notices())
@@ -94,7 +92,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
         first["last_success"]["content_sha256"].as_str(),
     )
     .await;
-    let router = api::router(region, "read".into(), "admin".into());
+    let router = region.router("read", "admin");
     for (token, status) in [(None, 401), (Some("read"), 401), (Some("admin"), 200)] {
         let mut req = Request::builder().uri("/internal/v1/master-data/database");
         if let Some(token) = token {
@@ -125,7 +123,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    master::import_directory(&input, &source, &decoder).unwrap();
+    import::import_directory(&input, &source, &decoder).unwrap();
     hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
     wait_database_status(&hub, "running", None).await;
     stop.send(true).unwrap();
@@ -163,7 +161,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
 
 #[tokio::test]
 async fn database_read_routes_require_public_auth_and_never_fallback_when_disabled() {
-    let app = api::router(idle_region(&config()), "read".into(), "admin".into());
+    let app = idle_region(&config()).router("read", "admin");
     for (path, token, expected) in [
         ("/api/v1/master-data/database/manifest", None, 401),
         ("/api/v1/master-data/database/manifest", Some("admin"), 401),
@@ -208,25 +206,24 @@ async fn database_read_routes_require_public_auth_and_never_fallback_when_disabl
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn master_database_read_http_integrity_retention_history_and_scope() {
-    use crate::{master, master_database as db, master_registry as registry};
     use sqlx::Connection;
     let _database_guard = POSTGRES_TEST_LOCK.lock().await;
     let (_root, input, source, _) = registry_fixture();
-    let mut cfg = regional_config(crate::region::Region::Jp);
-    cfg.environment = format!("reader-{}", uuid::Uuid::new_v4().simple());
+    let mut cfg = config();
+    cfg.game.environment = format!("reader-{}", uuid::Uuid::new_v4().simple());
     cfg.master_directory = Some(source.clone());
     let connection = test_database();
-    cfg.master_database = Some(crate::master_database_worker::Config {
+    cfg.master_database = Some(database_stage::Config {
         connection: connection.clone(),
         interval_seconds: 86400,
     });
-    let scope = registry::Scope {
-        region: cfg.region,
-        environment: cfg.environment.clone(),
-        platform: cfg.platform(),
+    let scope = Scope {
+        region: cfg.game.region,
+        environment: cfg.game.environment.clone(),
+        platform: cfg.game.platform,
     };
     let scope_key = serde_json::to_string(&scope).unwrap();
-    let reader = db::Reader::new(&connection).unwrap();
+    let reader = Reader::new(&connection).unwrap();
     let mut hashes = Vec::new();
     let (mut manifest, decoder, _) = master_fixture();
     for n in 0..3 {
@@ -236,18 +233,17 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
-        master::import_directory(&input, &source, &decoder).unwrap();
+        import::import_directory(&input, &source, &decoder).unwrap();
         hashes.push(
-            db::publish(&connection, &source, scope.clone())
+            sirius_master_db::publish(&connection, &source, scope.clone())
                 .await
                 .unwrap()
                 .content_sha256,
         );
     }
-    let table_gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
-    let mut region = idle_region(&cfg);
-    RegionRuntime::set_test_table_gate(&mut region, table_gate.clone());
-    let app = api::router(region, "read".into(), "admin".into());
+    let table_gate = Gate::new(1, Duration::from_millis(50));
+    let region = region_with_gate(&cfg, idle_client(&cfg), table_gate.clone());
+    let app = region.router("read", "admin");
     let request = |path: String, etag: Option<String>| {
         let app = app.clone();
         async move {
@@ -271,7 +267,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
         request("/api/v1/master-data/database/manifest".into(), None).await;
     assert_eq!(status, 200);
     assert_eq!(headers["x-master-version"], "reader-v2");
-    let published: registry::PublishedManifest = serde_json::from_slice(&bytes).unwrap();
+    let published: published::PublishedManifest = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(published.content_sha256, hashes[2]);
     let etag = headers["etag"].to_str().unwrap().to_owned();
     assert_eq!(
@@ -294,7 +290,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
     assert_eq!(status, 200);
     assert_eq!(
         bytes.as_ref(),
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
+        include_bytes!("../../../../tests/fixtures/master-synthetic.json")
     );
     assert_eq!(headers["x-master-version"], "reader-v1");
     assert!(headers["cache-control"]
@@ -354,8 +350,8 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    master::import_directory(&input, &source, &decoder).unwrap();
-    let fourth = db::publish(&connection, &source, scope.clone())
+    import::import_directory(&input, &source, &decoder).unwrap();
+    let fourth = sirius_master_db::publish(&connection, &source, scope.clone())
         .await
         .unwrap();
     let remaining = reader.history(&scope, 200, Some(cursor)).await.unwrap();
@@ -374,7 +370,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
     let mut short = connection.clone();
     short.timeout_seconds = 600;
     short.read_timeout_seconds = Some(1);
-    let short_reader = db::Reader::new(&short).unwrap();
+    let short_reader = Reader::new(&short).unwrap();
     let mut locker = sqlx::PgConnection::connect_with(&connection.options().unwrap())
         .await
         .unwrap();
@@ -402,7 +398,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
         .entries
         .is_empty());
     assert!(
-        !db::publish(&connection, &source, scope.clone())
+        !sirius_master_db::publish(&connection, &source, scope.clone())
             .await
             .unwrap()
             .changed
@@ -423,7 +419,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
         reader
             .document(&other, Some(&fourth.content_sha256), None)
             .await,
-        Err(db::Error::NotFound)
+        Err(sirius_master_db::Error::NotFound)
     ));
     assert!(reader
         .history(&other, 200, None)
@@ -476,7 +472,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
         .unwrap()
         .connection
         .timeout_seconds = 1;
-    let unavailable = api::router(idle_region(&down), "read".into(), "admin".into());
+    let unavailable = idle_region(&down).router("read", "admin");
     let response = unavailable
         .oneshot(
             Request::builder()

@@ -3,6 +3,7 @@
 use crate::http::peer_http_server;
 use axum::{routing::post, Json, Router};
 use hyper::Request;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     sync::{
@@ -14,6 +15,10 @@ use std::{
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
+/// What another node sends to the node with this identity.
+pub fn peer_request(identity: impl Serialize, operation: Value) -> Value {
+    json!({"request_id":uuid::Uuid::new_v4().to_string(),"identity":identity,"operation":operation})
+}
 pub async fn peer_send(app: axum::Router, token: &str, payload: Value) -> axum::response::Response {
     app.oneshot(
         Request::builder()

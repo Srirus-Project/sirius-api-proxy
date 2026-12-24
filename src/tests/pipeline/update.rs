@@ -35,7 +35,7 @@ async fn remote_master_flow_downloads_verifies_publishes_and_skips_unchanged_ver
     let pointer = std::fs::read(root.path().join("CURRENT")).unwrap();
     assert_eq!(updater.update_once().await.unwrap()["action"], "unchanged");
     assert_eq!(std::fs::read(root.path().join("CURRENT")).unwrap(), pointer);
-    let status = c.hub().update_status();
+    let status = c.hub.update_status();
     assert_eq!(status["status"], "ready");
     assert!(!status.to_string().contains("fixture-cdn-secret"));
     let seen = cdn.received.lock().unwrap();
@@ -139,7 +139,7 @@ async fn remote_master_errors_preserve_installed_snapshot_and_clean_staging() {
                 .is_err(),
             "{mode}"
         );
-        assert_eq!(c.hub().update_status()["status"], "failed");
+        assert_eq!(c.hub.update_status()["status"], "failed");
         assert_eq!(
             std::fs::read_to_string(root.path().join("CURRENT")).unwrap(),
             original.snapshot,
@@ -173,7 +173,7 @@ async fn a_call_that_fails_beside_version_does_not_fail_the_update() {
     let cfg = remote_master_config(&cdn, root.path());
     let region = api_region(&game, cfg.clone());
     let updater = master_updater(&cfg, &region).unwrap();
-    let client = region.client();
+    let client = &region.client;
     // The updater joins a VERSION call that runs already. So the answer is complete before the
     // updater goes on, and the refusal comes in between.
     let leader = tokio::spawn({
@@ -194,7 +194,7 @@ async fn a_call_that_fails_beside_version_does_not_fail_the_update() {
     let updated = update.await.unwrap();
     assert_eq!(updated["action"], "updated");
     assert_eq!(updated["receipt"]["version"], "master-fixture");
-    assert_eq!(region.hub().update_status()["status"], "ready");
+    assert_eq!(region.hub.update_status()["status"], "ready");
     assert_eq!(paths(&game), [VERSION, ANNOUNCEMENTS, VERSION]);
 }
 

@@ -4,12 +4,13 @@
 use crate::{
     master_notify,
     master_registry::Scope,
-    master_sync, master_update, peer,
+    master_sync, master_update,
     peer_transport::{self, Policy},
     region::{Platform, Region},
     tests::support::standalone_syncer,
 };
 use sirius_dispatch::jobs;
+use sirius_internal::peer;
 use sirius_testkit::env::TempEnv;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

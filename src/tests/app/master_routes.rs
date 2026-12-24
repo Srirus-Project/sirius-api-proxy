@@ -1,11 +1,8 @@
 //! Master routes that the API and the registry must answer alike.
 
-use crate::{
-    api,
-    tests::support::{
-        api_region, body, config, fixture, master_fixture, prepare_registry, registry_fixture,
-        registry_scope, standalone_registry_config, unpack_master_bundle, BUNDLE_TEST_LOCK,
-    },
+use crate::tests::support::{
+    api_region, body, config, fixture, master_fixture, prepare_registry, registry_fixture,
+    registry_scope, standalone_registry_config, unpack_master_bundle, BUNDLE_TEST_LOCK,
 };
 use hyper::Request;
 use serde_json::Value;
@@ -40,7 +37,7 @@ async fn master_history_reports_resource_version() {
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
+    let app = api_region(&f, cfg).router("api", "internal");
     let response = app
         .oneshot(
             Request::get("/api/v1/master-data/history")
@@ -80,7 +77,7 @@ async fn master_bundle_file_http_auth_pinned_hash_conditional_and_corruption() {
     let game = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(source.clone());
-    let proxy = api::router(api_region(&game, cfg), "owner-read".into(), "admin".into());
+    let proxy = api_region(&game, cfg).router("owner-read", "admin");
     let standalone = prepare_registry(&standalone_registry_config(source.clone()))
         .unwrap()
         .router;

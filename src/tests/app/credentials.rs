@@ -330,7 +330,7 @@ fn answer(configs: &[&Config]) -> char {
         credentials::separate(configs)?;
         // The client authorization compares its own secrets when it is built.
         for c in configs {
-            if let Some(auth) = c.runtime_settings()?.client_auth {
+            if let Some(auth) = c.api_settings()?.client_auth {
                 Authenticator::new(&auth.policy, c.region, &auth.protected)?;
             }
         }
@@ -429,7 +429,7 @@ async fn a_component_refuses_another_number_of_tokens_than_of_targets() {
     let local = Arc::new(FakeExecutor::new(Err(AppError::NodeUnavailable)));
     for (tokens, accepted) in [(0, false), (1, true), (2, false)] {
         let tokens = vec!["token".to_owned(); tokens];
-        let mut routing = c.runtime_settings().unwrap().routing.unwrap();
+        let mut routing = c.api_settings().unwrap().routing.unwrap();
         routing.tokens = tokens.clone();
         let queries = QueryService::new(local.clone(), Some(routing));
         assert_eq!(queries.is_ok(), accepted);

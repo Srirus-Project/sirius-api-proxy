@@ -1,7 +1,6 @@
 //! Login secrets stay out of logs, status documents and errors.
 
 use crate::{
-    api,
     client::GameClient,
     region::Region,
     tests::support::{
@@ -32,11 +31,7 @@ async fn secrets_never_reach_logs_status_or_errors() {
     let _default = tracing::subscriber::set_default(subscriber);
     let e = env(Region::Hk).await;
     let c = GameClient::for_test(e.cfg.game_settings());
-    let app = api::router(
-        region_around(&e.cfg, c.clone()),
-        "api".into(),
-        "internal".into(),
-    );
+    let app = region_around(&e.cfg, c.clone()).router("api", "internal");
     let mut outputs = Vec::new();
     let get = |path: &'static str, token: &'static str| {
         let app = app.clone();

@@ -1,18 +1,16 @@
 //! The administrative routes of the asset dispatcher, over the control of its worker.
 use axum::{
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
+    middleware,
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-#[cfg(test)]
-pub(crate) use sirius_dispatch::control::{
-    channel, handle, DispatchStatus, ObservationStatus, ReconcileStatus,
-};
 use sirius_dispatch::control::{Control, Error};
+use sirius_http::bearer;
 use std::sync::Arc;
 
 #[derive(Deserialize)]
@@ -37,15 +35,15 @@ pub fn router(control: Control, prefix: &str, token: String) -> Router {
             .route("/entries/{key}", get(detail))
             .route(
                 "/entries/{key}/archive",
-                post(archive).layer(axum::extract::DefaultBodyLimit::max(4096)),
+                post(archive).layer(DefaultBodyLimit::max(4096)),
             )
             .route(
                 "/entries/{key}/adopt",
-                post(adopt).layer(axum::extract::DefaultBodyLimit::max(4096)),
+                post(adopt).layer(DefaultBodyLimit::max(4096)),
             )
-            .route_layer(axum::middleware::from_fn_with_state(
+            .route_layer(middleware::from_fn_with_state(
                 Arc::<str>::from(token),
-                crate::api::authorize,
+                bearer::authorize,
             ))
             .with_state(control),
     )

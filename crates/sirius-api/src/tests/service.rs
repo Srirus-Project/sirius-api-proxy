@@ -1,18 +1,18 @@
 //! Authorization, errors, maintenance and protocol administration.
 
-use crate::{
-    api,
-    client::VERSION,
-    error::AppError,
-    tests::support::{
-        api_region, body, client, compression_on, config, copy_protocol_bundle,
-        empty_profile_reply, fixture, idle_region, maintenance_reply, master_sync_config,
-        pool_config, region_around, registry_scope, unavailable_reply, Reply,
-    },
+use super::support::{
+    api_region, body, client, config, copy_protocol_bundle, empty_profile_reply, fixture,
+    idle_region, maintenance_reply, master_sync_config, pool_config, region_around, registry_scope,
+    unavailable_reply, Reply,
 };
-use http_body_util::BodyExt;
-use hyper::Request;
-use serde_json::{json, Value};
+use crate::router;
+use axum::http::Request;
+use serde_json::json;
+use sirius_core::{
+    error::AppError,
+    rpc::{PROFILE, VERSION},
+};
+use sirius_http::{compression, error::json_client_errors};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -27,7 +27,7 @@ async fn trailer_only_maintenance_is_observed_without_secret_or_message_leak() {
         .trailers
         .insert("x-sirius-error-code", "UNDER_MAINTENANCE".parse().unwrap());
     let f = fixture(vec![reply]).await;
-    let app = api::router(api_region(&f, config()), "api".into(), "internal".into());
+    let app = api_region(&f, config()).router("api", "internal");
     let r = app
         .oneshot(
             Request::get("/api/v1/system")
@@ -45,79 +45,10 @@ async fn trailer_only_maintenance_is_observed_without_secret_or_message_leak() {
 }
 
 #[tokio::test]
-async fn http_auth_scope_validation_and_rpc_allowlist_block_before_upstream() {
-    let f = fixture(vec![]).await;
-    let c = client(&f, config());
-    let app = api::router(
-        region_around(&config(), c.clone()),
-        "api".into(),
-        "internal".into(),
-    );
-    for (path, token, expected) in [
-        ("/health", "", 200),
-        ("/api/v1/system", "", 401),
-        ("/internal/v1/resources/snapshot", "api", 401),
-        ("/api/cbt/system", "api", 404),
-        ("/api/release/system", "api", 404),
-        ("/internal/release/resource-snapshot", "internal", 404),
-        ("/api/v2/system", "api", 404),
-        ("/internal/v2/resources/snapshot", "internal", 404),
-        ("/api/v1/profiles/1", "api", 404),
-        ("/api/v1/music/1/ranking", "api", 404),
-        ("/api/v1/players/by-profile-id/0", "api", 400),
-        ("/api/v1/players/by-profile-id/1", "internal", 401),
-        ("/api/v1/system", "internal", 401),
-        ("/api/v1/announcements?tab=99", "api", 400),
-        ("/api/v1/players/by-profile-id/1", "api", 503),
-        ("/internal/v1/resources/snapshot", "internal", 503),
-    ] {
-        let request = Request::get(path)
-            .header("authorization", format!("Bearer {token}"))
-            .body(axum::body::Body::empty())
-            .unwrap();
-        assert_eq!(
-            app.clone()
-                .oneshot(request)
-                .await
-                .unwrap()
-                .status()
-                .as_u16(),
-            expected,
-            "{path}"
-        );
-    }
-    let health = app
-        .clone()
-        .oneshot(
-            Request::get("/health")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let health: Value =
-        serde_json::from_slice(&health.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(health["status"], "ok");
-    assert_eq!(health["service"], "sirius-api-proxy");
-    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
-    assert!(health["uptime_secs"].is_u64());
-    // Liveness only: no readiness, account, Master or upstream data joins the body.
-    let mut keys: Vec<_> = health.as_object().unwrap().keys().cloned().collect();
-    keys.sort();
-    assert_eq!(keys, ["service", "status", "uptime_secs", "version"]);
-    assert!(matches!(
-        c.call("/app.player.PlayerService/Register", json!({}))
-            .await,
-        Err(AppError::InvalidRequest)
-    ));
-    assert!(f.received.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn proto_reload_errors_keep_previous_schema_and_auth_is_internal_only() {
     let directory = copy_protocol_bundle();
     let mut cfg = config();
-    cfg.protocol_directory = directory.path().into();
+    cfg.game.protocol_directory = directory.path().into();
     let f = fixture(vec![Reply::version()]).await;
     let c = client(&f, cfg.clone());
     let original = c.protocol_status().unwrap();
@@ -164,7 +95,7 @@ async fn proto_reload_errors_keep_previous_schema_and_auth_is_internal_only() {
         c.call(VERSION, json!({})).await.unwrap()["version"],
         "master-fixture"
     );
-    let app = api::router(region_around(&cfg, c), "api".into(), "internal".into());
+    let app = region_around(&cfg, c).router("api", "internal");
     for (path, method, token, status) in [
         ("/internal/v1/protocol", "GET", "internal", 200),
         ("/internal/v1/protocol/reload", "POST", "api", 401),
@@ -196,7 +127,7 @@ async fn proto_reload_errors_keep_previous_schema_and_auth_is_internal_only() {
 #[tokio::test]
 async fn maintenance_answers_503_with_a_code_and_never_penalizes_accounts() {
     let f = fixture(vec![maintenance_reply("2")]).await;
-    let app = api::router(api_region(&f, config()), "api".into(), "internal".into());
+    let app = api_region(&f, config()).router("api", "internal");
     let r = app
         .oneshot(
             Request::get("/api/v1/announcements")
@@ -216,9 +147,9 @@ async fn maintenance_answers_503_with_a_code_and_never_penalizes_accounts() {
 
     // gRPC 14 with the maintenance code does not count toward the cooldown threshold.
     let mut cfg = pool_config();
-    cfg.accounts.truncate(1);
-    cfg.account_pool.failure_threshold = 1;
-    cfg.account_pool.cooldown_seconds = 60;
+    cfg.game.accounts.truncate(1);
+    cfg.game.account_pool.failure_threshold = 1;
+    cfg.game.account_pool.cooldown_seconds = 60;
     let f = fixture(vec![
         Reply::version(),
         maintenance_reply("14"),
@@ -229,19 +160,17 @@ async fn maintenance_answers_503_with_a_code_and_never_penalizes_accounts() {
     let c = client(&f, cfg);
     c.call(VERSION, json!({})).await.unwrap();
     assert!(matches!(
-        c.call(crate::client::PROFILE, json!({"playerProfileId":"1"}))
-            .await,
+        c.call(PROFILE, json!({"playerProfileId":"1"})).await,
         Err(AppError::Maintenance(14))
     ));
     let status = c.account_status().unwrap();
     assert_eq!(status["accounts"][0]["consecutive_failures"], 0);
-    c.call(crate::client::PROFILE, json!({"playerProfileId":"1"}))
+    c.call(PROFILE, json!({"playerProfileId":"1"}))
         .await
         .unwrap();
     // Plain gRPC 14 still cools the account down.
     assert!(matches!(
-        c.call(crate::client::PROFILE, json!({"playerProfileId":"1"}))
-            .await,
+        c.call(PROFILE, json!({"playerProfileId":"1"})).await,
         Err(AppError::Grpc(14))
     ));
     assert_eq!(
@@ -249,8 +178,7 @@ async fn maintenance_answers_503_with_a_code_and_never_penalizes_accounts() {
         1
     );
     assert!(matches!(
-        c.call(crate::client::PROFILE, json!({"playerProfileId":"1"}))
-            .await,
+        c.call(PROFILE, json!({"playerProfileId":"1"})).await,
         Err(AppError::AccountUnavailable)
     ));
 }
@@ -258,11 +186,7 @@ async fn maintenance_answers_503_with_a_code_and_never_penalizes_accounts() {
 #[tokio::test]
 async fn framework_client_errors_are_json_without_echoing_input() {
     let f = fixture(vec![]).await;
-    let app = crate::error::json_client_errors(api::router(
-        api_region(&f, config()),
-        "api".into(),
-        "internal".into(),
-    ));
+    let app = json_client_errors(api_region(&f, config()).router("api", "internal"));
     let send = |request: Request<axum::body::Body>| app.clone().oneshot(request);
     let r = send(
         Request::get("/api/v1/no-such-route")
@@ -325,15 +249,11 @@ async fn no_request_body_decompression() {
         "http://127.0.0.1:9".into(),
         tempfile::tempdir().unwrap().keep(),
     );
-    let compression = compression_on();
-    let app = crate::error::json_client_errors(api::router_at(
-        idle_region(&cfg),
-        "api".into(),
-        "internal".into(),
-        "/api/v1",
-        "/internal/v1",
-        compression.as_ref(),
-    ));
+    let state = idle_region(&cfg).state;
+    let compression = compression::Config { enabled: true };
+    let public = router::public(&state, "/api/v1", "api".into(), Some(&compression));
+    let internal = router::internal(&state, "/internal/v1", "internal".into());
+    let app = json_client_errors(public.merge(internal));
     let hint =
         serde_json::to_vec(&json!({"scope":registry_scope(),"content_sha256":"0".repeat(64)}))
             .unwrap();

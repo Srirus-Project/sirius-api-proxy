@@ -76,7 +76,7 @@ async fn dispatch_status_harness(updater: axum::Router, capacity: usize) -> Disp
 }
 
 fn dispatch_status_admin(worker: &crate::asset_dispatch::Worker) -> axum::Router {
-    crate::asset_dispatch_admin::router(
+    sirius_api::dispatch::router(
         worker.control(),
         "/internal/v1/asset-dispatch",
         "admin".into(),
@@ -419,7 +419,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     });
     let gc = client(&game, cfg.clone());
     let worker = dispatch_worker(&cfg, &gc).unwrap();
-    let admin = crate::asset_dispatch_admin::router(
+    let admin = sirius_api::dispatch::router(
         worker.control(),
         "/internal/v1/asset-dispatch",
         "admin".into(),

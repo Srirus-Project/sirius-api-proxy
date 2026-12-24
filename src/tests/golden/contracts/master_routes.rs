@@ -5,13 +5,9 @@
 //! with content is in `master_postgres`.
 
 use super::{assert_recorded, contract_scope, master_store};
-use crate::{
-    api,
-    region_runtime::RegionRuntime,
-    tests::support::{
-        api_region, conditional_get, config, fixture, master_database_config,
-        prepare_registry_with, standalone_registry_config, Fixture,
-    },
+use crate::tests::support::{
+    client, conditional_get, config, fixture, master_database_config, prepare_registry_with,
+    region_with_gate, service_routes, standalone_registry_config, Fixture,
 };
 use serde_json::{json, Map, Value};
 use sirius_master::admission::Gate;
@@ -100,10 +96,9 @@ pub(super) async fn services(connection: crate::master_database::Config) -> Serv
         connection: connection.clone(),
         interval_seconds: 3600,
     });
-    let mut proxy = api_region(&game, cfg);
     let api_gate = gate();
-    RegionRuntime::set_test_table_gate(&mut proxy, api_gate.clone());
-    let app = crate::error::json_client_errors(api::router(proxy, "api".into(), "internal".into()));
+    let proxy = region_with_gate(&cfg, client(&game, cfg.clone()), api_gate.clone());
+    let app = crate::error::json_client_errors(service_routes(&proxy));
     let api = |name, prefix| Routes {
         name,
         app: app.clone(),

@@ -212,7 +212,7 @@ async fn regional_routes_isolate_authorization_protocol_reload_and_capabilities(
 async fn peer_rejection_statuses(
     app: axum::Router,
     token: &str,
-    identity: crate::peer::Identity,
+    identity: sirius_internal::peer::Identity,
 ) -> std::collections::BTreeSet<u16> {
     let path = "/internal/v1/peer/query";
     let bearer = format!("Bearer {token}");

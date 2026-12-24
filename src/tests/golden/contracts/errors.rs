@@ -4,10 +4,10 @@ use super::samples;
 use crate::{
     error::{ApiError, AppError},
     node_routing::{failure_error, target_fault},
-    peer::Failure,
 };
 use axum::response::IntoResponse;
 use serde_json::{json, Value};
+use sirius_internal::peer::Failure;
 use std::collections::BTreeSet;
 
 const TABLE: &str = "errors.jsonl";

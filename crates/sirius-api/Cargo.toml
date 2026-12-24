@@ -29,22 +29,24 @@ sirius-master-db.workspace = true
 sirius-master-pipeline.workspace = true
 sirius-master-http.workspace = true
 axum.workspace = true
-chrono = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
-tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+sirius-client-auth = { workspace = true, features = ["test-support"] }
+sirius-dispatch = { workspace = true, features = ["test-support"] }
+sirius-game = { workspace = true, features = ["test-support"] }
+sirius-master = { workspace = true, features = ["test-support"] }
+sirius-master-db = { workspace = true, features = ["test-support"] }
+sirius-master-pipeline = { workspace = true, features = ["test-support"] }
+sirius-routing = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
+chrono.workspace = true
 flate2.workspace = true
 http-body-util.workspace = true
-prost-reflect.workspace = true
-sha2.workspace = true
+prost-reflect = { workspace = true, features = ["serde"] }
 sqlx.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 tower.workspace = true
-tracing-subscriber = { workspace = true, features = ["env-filter"] }
-url.workspace = true

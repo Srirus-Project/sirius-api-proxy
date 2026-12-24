@@ -4,10 +4,8 @@ use super::{assert_recorded, contract_scope, master_store, stable};
 #[cfg(unix)]
 use crate::tests::support::region_git_worker;
 use crate::{
-    api,
     config::Config,
     region::Region,
-    region_runtime::RegionRuntime,
     tests::support::{
         api_region, cdn_fixture, cdn_reply, fixture, idle_region, maintenance_reply,
         master_fixture, master_sync_settings, master_updater, peer_http_server, prepare_registry,
@@ -16,29 +14,31 @@ use crate::{
         POSTGRES_TEST_LOCK,
     },
 };
+use axum::Router;
 use serde_json::{Map, Value};
+use sirius_api::fixtures::ServedRegion;
 use std::sync::Arc;
 
 const RECORD: &str = "status-workers.json";
 
 /// The documents of one route, in the order in which a worker reports them.
 struct Reports {
-    region: Arc<RegionRuntime>,
+    routes: Router,
     route: &'static str,
     documents: Map<String, Value>,
 }
 impl Reports {
-    fn new(region: &Arc<RegionRuntime>, route: &'static str) -> Self {
+    fn new(region: &ServedRegion, route: &'static str) -> Self {
         Self {
-            region: region.clone(),
+            routes: region.router("api", "internal"),
             route,
             documents: Map::new(),
         }
     }
     async fn keep(&mut self, name: &str) {
-        let app = api::router(self.region.clone(), "api".into(), "internal".into());
         let path = format!("/internal/v1/master-data/{}", self.route);
-        let (status, document) = crate::tests::support::get_json(&app, &path, "internal").await;
+        let (status, document) =
+            crate::tests::support::get_json(&self.routes, &path, "internal").await;
         assert_eq!(status, 200);
         self.documents.insert(name.into(), stable(document));
     }
@@ -111,7 +111,7 @@ async fn sync_status_documents_are_recorded() {
     let mut cfg = store_config(consumer.path());
     cfg.master_sync = Some(master_sync_settings(origin));
     let region = idle_region(&cfg);
-    let syncer = region_syncer(&cfg, region.hub().clone());
+    let syncer = region_syncer(&cfg, region.hub.clone());
     let mut reports = Reports::new(&region, "updater");
     reports.keep("pending").await;
     begin(syncer.update_once()).await;
@@ -142,7 +142,7 @@ async fn git_status_documents_are_recorded() {
         .unwrap(),
     );
     let region = idle_region(&cfg);
-    let mut worker = region_git_worker(&cfg, region.hub().clone());
+    let mut worker = region_git_worker(&cfg, region.hub.clone());
     let mut reports = Reports::new(&region, "git");
     reports.keep("pending").await;
     let pointer = store.path().join("CURRENT");
@@ -163,13 +163,13 @@ async fn git_status_documents_are_recorded() {
 fn database_worker(
     cfg: &mut Config,
     connection: crate::master_database::Config,
-) -> (Arc<RegionRuntime>, crate::master_database_worker::Worker) {
+) -> (ServedRegion, crate::master_database_worker::Worker) {
     cfg.master_database = Some(crate::master_database_worker::Config {
         connection,
         interval_seconds: 3600,
     });
     let region = idle_region(cfg);
-    let hub = region.hub().clone();
+    let hub = region.hub.clone();
     let worker = region_database_worker(cfg, hub);
     (region, worker)
 }

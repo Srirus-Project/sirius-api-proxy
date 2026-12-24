@@ -1,39 +1,19 @@
-//! Peer requests, executors and routing targets.
+//! Peer executors and routing targets.
 
-use crate::{
-    client::GameClient,
-    tests::support::{access_log_config, config},
-};
-use serde_json::{json, Value};
-use sirius_internal::executor::LocalExecutor;
+use crate::{client::GameClient, tests::support::access_log_config};
 use sirius_testkit::env::TempEnv;
 use std::sync::Arc;
-
-pub(crate) fn peer_request(identity: crate::peer::Identity, operation: Value) -> Value {
-    json!({"request_id":uuid::Uuid::new_v4().to_string(),"identity":identity,"operation":operation})
-}
 
 /// The peer executor as `server::serve` exposes it: access log inside, `json_client_errors`
 /// outside.
 pub(crate) fn peer_executor_app(c: Arc<GameClient>, directory: &std::path::Path) -> axum::Router {
     let log =
         crate::access_log::AccessLog::new(access_log_config(directory.join("access.log"))).unwrap();
-    crate::error::json_client_errors(log.wrap(crate::peer::router(
+    crate::error::json_client_errors(log.wrap(sirius_api::peer::router(
         c,
         "/internal/v1/peer",
         "peer".into(),
     )))
-}
-
-pub(crate) fn outgoing_peer_request() -> crate::peer::Request {
-    serde_json::from_value(peer_request(
-        GameClient::new(config().game_settings())
-            .unwrap()
-            .identity()
-            .unwrap(),
-        json!({"type":"version"}),
-    ))
-    .unwrap()
 }
 
 pub(crate) fn routing_target(

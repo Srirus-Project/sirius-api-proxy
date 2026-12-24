@@ -1,10 +1,11 @@
 //! Regional configurations, accounts, clients and what is built around a client.
 
-use crate::{
-    client::GameClient, config::Config, error::AppError, region_runtime::RegionRuntime,
-    tests::support::Fixture,
-};
+use crate::{client::GameClient, config::Config, error::AppError, tests::support::Fixture};
+use axum::Router;
 use serde_json::{json, Value};
+use sirius_api::fixtures::ServedRegion;
+use sirius_http::health;
+use sirius_master::admission::Gate;
 use sirius_master_pipeline::hub::PublicationHub;
 use sirius_testkit::env::TempEnv;
 use std::{collections::BTreeMap, sync::Arc};
@@ -56,28 +57,34 @@ pub(crate) fn client(f: &Fixture, mut cfg: Config) -> Arc<GameClient> {
 }
 
 /// What the API serves for a region with the client of [`client`].
-pub(crate) fn api_region(f: &Fixture, cfg: Config) -> Arc<RegionRuntime> {
+pub(crate) fn api_region(f: &Fixture, cfg: Config) -> ServedRegion {
     region_around(&cfg, client(f, cfg.clone()))
 }
 /// The same for a region that contacts no game in the test.
-pub(crate) fn idle_region(cfg: &Config) -> Arc<RegionRuntime> {
+pub(crate) fn idle_region(cfg: &Config) -> ServedRegion {
     region_around(cfg, GameClient::new(cfg.game_settings()).unwrap())
 }
 /// The same around a client that the test uses on its own, too.
-pub(crate) fn region_around(cfg: &Config, client: Arc<GameClient>) -> Arc<RegionRuntime> {
-    RegionRuntime::new(cfg.runtime_settings().unwrap(), client).unwrap()
+pub(crate) fn region_around(cfg: &Config, client: Arc<GameClient>) -> ServedRegion {
+    region_with_gate(cfg, client, Gate::tables())
+}
+/// The same with a gate for Master tables that the test holds.
+pub(crate) fn region_with_gate(
+    cfg: &Config,
+    client: Arc<GameClient>,
+    tables: Gate,
+) -> ServedRegion {
+    ServedRegion::new(cfg.api_settings().unwrap(), cfg.workers(), client, tables).unwrap()
+}
+/// The routes of a service that has only this region, with the tokens `api` and `internal`.
+pub(crate) fn service_routes(region: &ServedRegion) -> Router {
+    health::router("sirius-api-proxy", crate::config::VERSION)
+        .merge(region.router("api", "internal"))
 }
 
 /// The hub of a region whose workers a test runs without its routes.
 pub(crate) fn publication_hub(cfg: &Config) -> Arc<PublicationHub> {
     Arc::new(PublicationHub::new(cfg.scope(), cfg.workers()))
-}
-
-pub(crate) fn account_config() -> Config {
-    let mut c = config();
-    c.player_id_env = Some(TempEnv::new("SIRIUS_RANK_ID", "ranking-account").keep());
-    c.player_credential_env = Some(TempEnv::new("SIRIUS_RANK_SECRET", "ranking-secret").keep());
-    c
 }
 
 pub(crate) fn regional_config(region: crate::region::Region) -> Config {
@@ -111,14 +118,6 @@ pub(crate) fn pool_config() -> Config {
         });
     }
     c
-}
-
-pub(crate) fn strict_single_account_config() -> Config {
-    let mut cfg = pool_config();
-    cfg.accounts.truncate(1);
-    cfg.account_pool.failure_threshold = 1;
-    cfg.account_pool.cooldown_seconds = 60;
-    cfg
 }
 
 pub(crate) fn single_account_config() -> Config {

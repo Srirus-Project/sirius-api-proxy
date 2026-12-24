@@ -1,23 +1,20 @@
 //! Master data on its way through several services.
 
+use crate::tests::support::{
+    api_region, cdn_fixture, cdn_reply, fixture, get_json, git_output, global_master_config,
+    global_scope, global_version_reply, idle_region, master_fixture, master_git_message,
+    master_sync_config, master_updater, notification_policy, peer_http_server, prepare_registry,
+    region_syncer, registry_fixture, registry_owner_config, registry_scope, remote_master_manifest,
+    served_hash, standalone_registry_config, standalone_syncer, try_served_hash,
+};
 #[cfg(unix)]
 use crate::tests::support::{
     config, publication_hub, region_git_worker, regional_config, wait_git_status,
 };
-use crate::{
-    api,
-    tests::support::{
-        api_region, cdn_fixture, cdn_reply, fixture, get_json, git_output, global_master_config,
-        global_scope, global_version_reply, idle_region, master_fixture, master_git_message,
-        master_sync_config, master_updater, notification_policy, peer_http_server,
-        prepare_registry, region_syncer, registry_fixture, registry_owner_config, registry_scope,
-        remote_master_manifest, served_hash, standalone_registry_config, standalone_syncer,
-        try_served_hash,
-    },
-};
 use http_body_util::BodyExt;
 use hyper::Request;
 use serde_json::{json, Value};
+use sirius_api::router;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -45,7 +42,7 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
         .unwrap();
     assert_eq!(prepared.workers.git_publishers.len(), 1);
     let region = idle_region(&cfg);
-    let hub = region.hub().clone();
+    let hub = region.hub.clone();
     let worker = region_git_worker(&cfg, hub.clone());
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(receiver));
@@ -67,7 +64,7 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
         first["last_success"]["content_sha256"],
         updated["last_success"]["content_sha256"]
     );
-    let router = api::router(region, "read".into(), "admin".into());
+    let router = region.router("read", "admin");
     for (token, expected) in [(None, 401), (Some("read"), 401), (Some("admin"), 200)] {
         let mut req = Request::builder().uri("/internal/v1/master-data/git");
         if let Some(token) = token {
@@ -119,12 +116,8 @@ async fn registry_notifications_wake_real_consumer_after_local_publication() {
     let mut consumer_cfg = master_sync_config(registry_origin, consumer_root.path().join("master"));
     consumer_cfg.master_sync.as_mut().unwrap().interval_seconds = 86400;
     let consumer = idle_region(&consumer_cfg);
-    let (consumer_origin, consumer_server) = peer_http_server(api::router(
-        consumer.clone(),
-        "consumer-read".into(),
-        "consumer-admin".into(),
-    ))
-    .await;
+    let (consumer_origin, consumer_server) =
+        peer_http_server(consumer.router("consumer-read", "consumer-admin")).await;
     let mut cfg = registry_owner_config("http://127.0.0.1:1".into(), source.clone());
     std::env::set_var(&cfg.token_env, "owner-read");
     cfg.owner.as_mut().unwrap().source = None;
@@ -135,7 +128,7 @@ async fn registry_notifications_wake_real_consumer_after_local_publication() {
         tokio::spawn(async move { axum::serve(listener, prepared.router).await.unwrap() });
     let owner = prepared.owner.unwrap();
     let (stop, receiver) = tokio::sync::watch::channel(false);
-    let syncer = region_syncer(&consumer_cfg, consumer.hub().clone());
+    let syncer = region_syncer(&consumer_cfg, consumer.hub.clone());
     let tasks = [
         tokio::spawn(owner.clone().run(receiver.clone())),
         tokio::spawn(prepared.notifier.unwrap().run(receiver.clone())),
@@ -318,14 +311,17 @@ async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region()
         assert_ne!(jp.content_sha256, manifest.content_sha256);
 
         // Proxy registry routes under /api/v1/{region}.
-        let app = crate::api::router_at(
-            c.clone(),
-            format!("public-{n}"),
-            format!("internal-{n}"),
+        let app = router::public(
+            &c.state,
             &format!("/api/v1/{n}"),
-            &format!("/internal/v1/{n}"),
+            format!("public-{n}"),
             None,
-        );
+        )
+        .merge(router::internal(
+            &c.state,
+            &format!("/internal/v1/{n}"),
+            format!("internal-{n}"),
+        ));
         let (status, body) = get_json(
             &app,
             &format!("/api/v1/{n}/master-data/manifest"),

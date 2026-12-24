@@ -3,11 +3,14 @@
 use crate::{
     asset_dispatch,
     config::{Config, DeploymentConfig, MultiConfig},
+    error::AppError,
     region::Region,
-    tests::support::regional_config,
+    tests::support::{client, config, fixture, region_around, regional_config, service_routes},
 };
 use axum::{body::Body, response::Response, Router};
+use http_body_util::BodyExt;
 use hyper::Request;
+use serde_json::{json, Value};
 use sirius_testkit::env::TempEnv;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -216,4 +219,69 @@ async fn every_route_takes_only_the_token_of_its_kind_and_region() {
         }
     }
     assert_eq!(send(&app, "GET", "/health", None).await.status(), 200);
+}
+
+#[tokio::test]
+async fn http_auth_scope_validation_and_rpc_allowlist_block_before_upstream() {
+    let f = fixture(vec![]).await;
+    let c = client(&f, config());
+    let app = service_routes(&region_around(&config(), c.clone()));
+    for (path, token, expected) in [
+        ("/health", "", 200),
+        ("/api/v1/system", "", 401),
+        ("/internal/v1/resources/snapshot", "api", 401),
+        ("/api/cbt/system", "api", 404),
+        ("/api/release/system", "api", 404),
+        ("/internal/release/resource-snapshot", "internal", 404),
+        ("/api/v2/system", "api", 404),
+        ("/internal/v2/resources/snapshot", "internal", 404),
+        ("/api/v1/profiles/1", "api", 404),
+        ("/api/v1/music/1/ranking", "api", 404),
+        ("/api/v1/players/by-profile-id/0", "api", 400),
+        ("/api/v1/players/by-profile-id/1", "internal", 401),
+        ("/api/v1/system", "internal", 401),
+        ("/api/v1/announcements?tab=99", "api", 400),
+        ("/api/v1/players/by-profile-id/1", "api", 503),
+        ("/internal/v1/resources/snapshot", "internal", 503),
+    ] {
+        let request = Request::get(path)
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone()
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            expected,
+            "{path}"
+        );
+    }
+    let health = app
+        .clone()
+        .oneshot(
+            Request::get("/health")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let health: Value =
+        serde_json::from_slice(&health.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["service"], "sirius-api-proxy");
+    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
+    assert!(health["uptime_secs"].is_u64());
+    // Liveness only: no readiness, account, Master or upstream data joins the body.
+    let mut keys: Vec<_> = health.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["service", "status", "uptime_secs", "version"]);
+    assert!(matches!(
+        c.call("/app.player.PlayerService/Register", json!({}))
+            .await,
+        Err(AppError::InvalidRequest)
+    ));
+    assert!(f.received.lock().unwrap().is_empty());
 }

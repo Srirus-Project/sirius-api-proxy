@@ -1,18 +1,20 @@
 //! Administration of the delivery ledger without a worker.
 
-use crate::tests::support::archive_dispatch_identity;
+use crate::dispatch;
+use axum::http::Request;
 use http_body_util::BodyExt;
-use hyper::Request;
 use serde_json::{json, Value};
-use sirius_dispatch::failure::FailureCode;
+use sirius_core::region::Region;
+use sirius_dispatch::{
+    control::{channel, handle, DispatchStatus},
+    failure::FailureCode,
+    fixtures,
+    outbox::{Identity, Outbox, State},
+};
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn asset_dispatch_admin_pages_and_adopts_with_auth_and_durable_transitions() {
-    use crate::{
-        asset_outbox::{Identity, Outbox},
-        region::Region,
-    };
     use sirius_dispatch::jobs::{Operation, Request as JobRequest};
     let dir = tempfile::tempdir().unwrap();
     let mut store = Outbox::open(dir.path(), 10).unwrap();
@@ -38,20 +40,14 @@ async fn asset_dispatch_admin_pages_and_adopts_with_auth_and_durable_transitions
     let mut other = identity;
     other.resource_version = "2".into();
     let pending = store.observe(other).unwrap();
-    let (control, mut commands, _) = crate::asset_dispatch_admin::channel(
-        crate::asset_dispatch_admin::DispatchStatus::pending(&store, 10),
-    );
+    let (control, mut commands, _) = channel(DispatchStatus::pending(&store, 10));
     let owner = tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
-            crate::asset_dispatch_admin::handle(command, &mut store);
+            handle(command, &mut store);
         }
         store
     });
-    let app = crate::asset_dispatch_admin::router(
-        control,
-        "/internal/v1/jp/asset-dispatch",
-        "admin".into(),
-    );
+    let app = dispatch::router(control, "/internal/v1/jp/asset-dispatch", "admin".into());
     let base = "/internal/v1/jp/asset-dispatch/entries";
     let get = |url: &str, token: &str| {
         Request::get(url)
@@ -166,24 +162,22 @@ async fn asset_dispatch_admin_pages_and_adopts_with_auth_and_durable_transitions
     );
     drop(app);
     let store = owner.await.unwrap();
-    assert!(
-        matches!(&store.entries()[&key].state, crate::asset_outbox::State::Submitted { job_id } if job_id == &id)
-    );
+    assert!(matches!(&store.entries()[&key].state, State::Submitted { job_id } if job_id == &id));
     drop(store);
     let reopened = Outbox::open(dir.path(), 10).unwrap();
     assert!(
-        matches!(&reopened.entries()[&key].state, crate::asset_outbox::State::Submitted { job_id } if job_id == &id)
+        matches!(&reopened.entries()[&key].state, State::Submitted { job_id } if job_id == &id)
     );
 }
 
 #[tokio::test]
 async fn asset_dispatch_admin_abandoned_commands_do_not_mutate_after_timeout() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = crate::asset_outbox::Outbox::open(dir.path(), 1).unwrap();
-    let identity = crate::asset_outbox::Identity {
+    let mut store = Outbox::open(dir.path(), 1).unwrap();
+    let identity = Identity {
         destination_sha256: "a".repeat(64),
         request: sirius_dispatch::jobs::Request {
-            region: crate::region::Region::Jp,
+            region: Region::Jp,
             profile: "full".into(),
             operation: sirius_dispatch::jobs::Operation::Update,
         },
@@ -199,10 +193,8 @@ async fn asset_dispatch_admin_abandoned_commands_do_not_mutate_after_timeout() {
     let key = store.observe(identity).unwrap();
     store.begin_send(&key).unwrap();
     store.fail(&key, FailureCode::SubmissionAmbiguous).unwrap();
-    let (control, mut commands, _) = crate::asset_dispatch_admin::channel(
-        crate::asset_dispatch_admin::DispatchStatus::pending(&store, 1),
-    );
-    let app = crate::asset_dispatch_admin::router(control, "/dispatch", "admin".into());
+    let (control, mut commands, _) = channel(DispatchStatus::pending(&store, 1));
+    let app = dispatch::router(control, "/dispatch", "admin".into());
     let request = Request::post(format!("/dispatch/entries/{key}/adopt"))
         .header("authorization", "Bearer admin")
         .header("content-type", "application/json")
@@ -213,11 +205,8 @@ async fn asset_dispatch_admin_abandoned_commands_do_not_mutate_after_timeout() {
     // Simulate a reconciliation pass that outlasts the HTTP control deadline.
     let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), 503);
-    crate::asset_dispatch_admin::handle(commands.recv().await.unwrap(), &mut store);
-    assert!(matches!(
-        store.entries()[&key].state,
-        crate::asset_outbox::State::Failed { .. }
-    ));
+    handle(commands.recv().await.unwrap(), &mut store);
+    assert!(matches!(store.entries()[&key].state, State::Failed { .. }));
     drop(commands);
     let response = app
         .oneshot(
@@ -233,30 +222,23 @@ async fn asset_dispatch_admin_abandoned_commands_do_not_mutate_after_timeout() {
 
 #[tokio::test]
 async fn dispatch_archive_admin_requires_auth_completion_and_survives_owner_restart() {
-    use crate::asset_outbox::Outbox;
     let root = tempfile::tempdir().unwrap();
     let mut store = Outbox::open(root.path(), 2).unwrap();
-    let identity = archive_dispatch_identity("v1");
+    let identity = fixtures::identity("v1");
     let key = store.observe(identity.clone()).unwrap();
     let job = uuid::Uuid::new_v4().to_string();
     store.begin_send(&key).unwrap();
     store.acknowledge(&key, &job).unwrap();
     store.complete(&key, &job, &"b".repeat(64), None).unwrap();
-    let pending = store.observe(archive_dispatch_identity("v2")).unwrap();
-    let (control, mut commands, _) = crate::asset_dispatch_admin::channel(
-        crate::asset_dispatch_admin::DispatchStatus::pending(&store, 2),
-    );
+    let pending = store.observe(fixtures::identity("v2")).unwrap();
+    let (control, mut commands, _) = channel(DispatchStatus::pending(&store, 2));
     let owner = tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
-            crate::asset_dispatch_admin::handle(command, &mut store);
+            handle(command, &mut store);
         }
         store
     });
-    let app = crate::asset_dispatch_admin::router(
-        control,
-        "/internal/v1/jp/asset-dispatch",
-        "admin".into(),
-    );
+    let app = dispatch::router(control, "/internal/v1/jp/asset-dispatch", "admin".into());
     let base = "/internal/v1/jp/asset-dispatch/entries";
     let post = |key: &str, token: &str, id: &str| {
         Request::post(format!("{base}/{key}/archive"))

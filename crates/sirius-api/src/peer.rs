@@ -1,5 +1,4 @@
 //! Versioned, local-only peer reads. No generic RPC, credentials or forwarding hops.
-use crate::error::{ApiError, AppError};
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
@@ -7,12 +6,16 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use sirius_core::rpc;
-use sirius_internal::executor::LocalExecutor;
-pub use sirius_internal::peer::{Failure, Identity, Operation, Outcome, Reply, Request};
+use sirius_core::{error::AppError, rpc};
+use sirius_http::{bearer, error::ApiError};
+use sirius_internal::{
+    executor::LocalExecutor,
+    peer::{Failure, Outcome, Reply, Request},
+};
 use std::sync::Arc;
 
-/// No layer that can answer a `peer_transport::PRE_DISPATCH_STATUSES` status after the handler
+/// No layer that can answer one of the
+/// [`PRE_DISPATCH_STATUSES`](sirius_internal::peer::client::PRE_DISPATCH_STATUSES) after the handler
 /// starts (timeout, compression, admission, panic catching) may wrap this router: 1.3.0 callers
 /// fail authenticated reads over on those statuses.
 pub fn router(local: Arc<dyn LocalExecutor>, prefix: &str, token: String) -> Router {
@@ -24,7 +27,7 @@ pub fn router(local: Arc<dyn LocalExecutor>, prefix: &str, token: String) -> Rou
                 .layer(DefaultBodyLimit::max(16 * 1024))
                 .route_layer(middleware::from_fn_with_state(
                     Arc::<str>::from(token),
-                    crate::api::authorize,
+                    bearer::authorize,
                 )),
         )
         .with_state(local)

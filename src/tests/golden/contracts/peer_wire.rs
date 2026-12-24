@@ -1,10 +1,8 @@
 //! The bytes that nodes of different releases exchange: peer requests, replies and hints.
 
 use super::{rejects_unknown_fields, round_trip, samples};
-use crate::{
-    master_sync::UpdateHint,
-    peer::{Failure, Operation, Outcome, Reply, Request},
-};
+use crate::master_sync::UpdateHint;
+use sirius_internal::peer::{Failure, Operation, Outcome, Reply, Request};
 use std::collections::BTreeSet;
 
 const REQUESTS: &str = "peer/requests.jsonl";

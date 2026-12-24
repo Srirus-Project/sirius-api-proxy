@@ -1,13 +1,10 @@
 //! Per-client tokens on the API routes.
 
-use crate::{
-    api,
-    tests::support::{
-        client_auth_config, client_token, config, idle_region, test_database, CLIENT_KEY,
-        POSTGRES_TEST_LOCK,
-    },
+use super::support::{
+    client_auth_config, client_token, config, idle_region, test_database, CLIENT_KEY,
+    POSTGRES_TEST_LOCK,
 };
-use hyper::Request;
+use axum::http::Request;
 use serde_json::json;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -23,7 +20,7 @@ async fn client_tokens_are_fail_closed_and_never_reach_internal_routes() {
         builder.body(Body::empty()).unwrap()
     };
     // A profile without client_auth rejects user tokens instead of ignoring them.
-    let plain = api::router(idle_region(&config()), "read".into(), "admin".into());
+    let plain = idle_region(&config()).router("read", "admin");
     let token = client_token(
         CLIENT_KEY.as_bytes(),
         json!({"alg":"HS256"}),
@@ -53,7 +50,7 @@ async fn client_tokens_are_fail_closed_and_never_reach_internal_routes() {
     let mut cfg = config();
     cfg.client_auth = Some(client_auth_config(1));
     let region = idle_region(&cfg);
-    let app = api::router(region.clone(), "read".into(), "admin".into());
+    let app = region.router("read", "admin");
     assert_eq!(
         status(
             app.clone(),
@@ -84,7 +81,7 @@ async fn client_tokens_are_fail_closed_and_never_reach_internal_routes() {
         .await,
         503
     );
-    assert_eq!(region.client_auth().unwrap().cached_entries(), 0);
+    assert_eq!(region.state.clients.as_ref().unwrap().cached_entries(), 0);
     for headers in [
         vec![
             ("x-sirius-token", token.as_str()),
@@ -143,10 +140,8 @@ async fn client_tokens_check_credentials_region_grants_and_cache_against_postgre
         auth.cache_seconds = cache_seconds;
         cfg.client_auth = Some(auth);
         let region = idle_region(&cfg);
-        (
-            region.clone(),
-            api::router(region, "read".into(), "admin".into()),
-        )
+        let app = region.router("read", "admin");
+        (region, app)
     };
     let status = |app: axum::Router, token: String| async move {
         app.oneshot(
@@ -170,7 +165,7 @@ async fn client_tokens_check_credentials_region_grants_and_cache_against_postgre
         status(app.clone(), token("elsewhere", "secret-b")).await,
         403
     );
-    assert_eq!(region.client_auth().unwrap().cached_entries(), 1);
+    assert_eq!(region.state.clients.as_ref().unwrap().cached_entries(), 1);
     // Revocation takes effect after the cache lifetime; with caching disabled, immediately.
     sqlx::query("DELETE FROM sirius_api_user_regions WHERE user_id = 'granted'")
         .execute(&mut conn)

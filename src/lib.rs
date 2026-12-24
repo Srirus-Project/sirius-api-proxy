@@ -7,7 +7,6 @@ mod adapters;
 mod assembly;
 mod config;
 
-pub mod api;
 pub mod client;
 pub mod client_auth;
 pub mod error;
@@ -20,8 +19,6 @@ pub mod protocol;
 mod tests;
 
 pub mod region;
-
-pub mod region_runtime;
 
 pub mod accounts;
 
@@ -43,8 +40,6 @@ pub mod asset_outbox;
 
 pub mod asset_dispatch;
 
-pub mod peer;
-
 pub mod peer_transport;
 
 pub mod node_routing;
@@ -54,8 +49,6 @@ pub mod master_registry;
 pub mod master_sync;
 
 pub mod master_notify;
-
-pub mod asset_dispatch_admin;
 
 pub mod master_git_worker;
 

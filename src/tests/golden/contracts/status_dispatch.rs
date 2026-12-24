@@ -2,13 +2,14 @@
 
 use super::{assert_recorded, fixtures, stable};
 use crate::{
-    asset_dispatch_admin::{
-        channel, handle, router, DispatchStatus, ObservationStatus, ReconcileStatus,
-    },
     asset_outbox::Outbox,
     tests::support::{copy_tree, get_json},
 };
 use serde_json::{Map, Value};
+use sirius_api::dispatch::router;
+use sirius_dispatch::control::{
+    channel, handle, DispatchStatus, ObservationStatus, ReconcileStatus,
+};
 
 const RECORD: &str = "status-dispatch.json";
 const SUBMITTED: &str = "sirius-07822ca43aba10c37201622069f6772520e8a9cb1b8bf441968a22d099fbe5f3";
