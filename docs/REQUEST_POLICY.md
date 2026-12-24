@@ -25,7 +25,8 @@ requested RPC. These share one deadline; entering another stage never resets it.
 The gRPC timeout header advertises the remaining budget, rounded up to milliseconds.
 Timeout/cancellation returns the regional admission permit. The response cap applies
 to accumulated HTTP DATA bytes, including the five-byte gRPC frame header, before
-protobuf decoding. Oversized or malformed data is rejected without retry.
+protobuf decoding. Oversized or malformed data is rejected without retry. The body of a response that
+did not come from a gRPC server is not read at all.
 
 `max_inflight` limits admitted logical calls, including those waiting for their session
 lock. Additional requests wait within their own deadline. Since 1.3.0 response-cache hits are
@@ -134,7 +135,10 @@ configuration. Global profiles with accounts track the SDK login path the same w
 
 - A sent attempt is a path fault when it gets no usable gRPC answer: a transport or proxy
   failure, a non-2xx or non-gRPC response, a missing gRPC status, gRPC 14 without an
-  application code, or abandonment at the logical deadline. Any other gRPC status, including
+  application code, or abandonment at the logical deadline. A non-2xx or non-gRPC response is
+  recognized by its headers: the call fails with 502 `upstream_protocol` at once and its body is
+  dropped, so an error page counts even when it exceeds the response limit, stalls or breaks off.
+  The connection stays in use. Any other gRPC status, including
   14 with `UNDER_MAINTENANCE` or `AEGIS_*`, is an answer and resets the count. Attempts never
   sent, cancelled by the caller before the deadline, or over the route's response limit do not
   count, and neither do waits for admission, a session lock or an anonymous slot.
@@ -167,7 +171,8 @@ the path for one probe interval; before 1.3.0 it cooled both accounts for `coold
 Retries are opt-in via `anonymous_attempts > 1`. Only the verified anonymous Version,
 server-list and announcement-list/detail RPCs are eligible. Retry occurs only after a
 transport failure or gRPC UNAVAILABLE (14), and only when the current observation does
-not indicate maintenance. Delays are `retry_delay_ms`, twice that, four times that,
+not indicate maintenance. The error page of a proxy or a load balancer is neither, whatever happens
+to its body, so it is not retried. Delays are `retry_delay_ms`, twice that, four times that,
 and so on, still bounded by the original logical deadline and total attempt count.
 Each attempt gets a new request ID, while protocol generation and admission permit
 remain pinned for the logical call.

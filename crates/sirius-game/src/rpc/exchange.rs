@@ -115,8 +115,8 @@ impl GameClient {
             announcement,
         }
     }
-    /// Sends the request and waits for the whole answer. Beside it, the Master version that the
-    /// request stated.
+    /// Sends the request and waits for the answer. Beside it, the Master version that the request
+    /// stated.
     async fn send(
         &self,
         protocol: &ProtocolBundle,
@@ -143,6 +143,8 @@ impl GameClient {
         let answer = self.receive(response, attempt).await?;
         Ok((answer, versions.master))
     }
+    /// Reads the whole answer of the game. Any other server is known by its headers, and what it sends
+    /// after them is dropped: an error page may be larger than an answer or never end.
     async fn receive(
         &self,
         response: Response<Incoming>,
@@ -155,6 +157,9 @@ impl GameClient {
             metadata: head.headers,
             body: Vec::new(),
         };
+        if !answer.is_grpc() {
+            return Ok(answer);
+        }
         while let Some(frame) = body.frame().await {
             let Ok(frame) = frame else {
                 attempt.fault(&AppError::Transport);

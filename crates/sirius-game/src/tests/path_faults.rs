@@ -1,9 +1,12 @@
 //! Path failures seen through a client.
 
-use crate::tests::support::{
-    account_config, announcements_reply, client, config, empty_profile_reply, fixture, grpc_reply,
-    maintenance_reply, memory_cache, pool_config, profile_call, protocol_failure_reply,
-    unavailable_reply, wait_for_requests, Reply,
+use crate::{
+    tests::support::{
+        account_config, announcements_reply, blackhole_relay, client, config, empty_profile_reply,
+        fixture, grpc_reply, maintenance_reply, memory_cache, pool_config, profile_call,
+        protocol_failure_reply, unavailable_reply, wait_for_requests, Reply,
+    },
+    GameClient,
 };
 use serde_json::json;
 use sirius_core::{
@@ -208,4 +211,87 @@ async fn cache_hits_are_served_while_the_path_is_open() {
         Err(AppError::UpstreamUnavailable)
     ));
     assert_eq!(f.received.lock().unwrap().len(), 3);
+}
+
+/// The answer of a proxy: a page without a gRPC status.
+fn error_page(http_status: u16, content_type: &str) -> Reply {
+    let mut page = Reply::version().header("content-type", content_type);
+    page.http_status = http_status;
+    page.trailers.clear();
+    page.bytes = b"<html>must-not-leak</html>".to_vec();
+    page
+}
+
+#[tokio::test]
+async fn an_error_page_that_never_ends_is_refused_by_its_headers() {
+    for (http_status, content_type) in [
+        (502, "text/html"),
+        (200, "text/html"),
+        // The type alone does not make it an answer of the game.
+        (503, "application/grpc"),
+    ] {
+        let mut page = error_page(http_status, content_type)
+            .header("x-server-time", "2026-12-24T00:00:00Z")
+            .header("x-sirius-error-code", "PAGE_OF_A_PROXY");
+        page.endless = true;
+        let f = fixture(vec![page, Reply::version()]).await;
+        let relay = blackhole_relay(&f.url).await;
+        let mut cfg = config();
+        cfg.upstream.anonymous_attempts = 3;
+        cfg.endpoint = relay.url.clone();
+        let c = GameClient::for_test(cfg);
+        let refused = c.call(VERSION, json!({}));
+        let refused = tokio::time::timeout(Duration::from_secs(5), refused).await;
+        // Not repeated, although a connection that breaks is.
+        assert!(matches!(refused.unwrap(), Err(AppError::Protocol)));
+        assert_eq!(f.received.lock().unwrap().len(), 1);
+        let path = c.account_status().unwrap()["path"].clone();
+        assert_eq!(path["failures"], 1, "{http_status} {content_type}");
+        // What the headers say is known as before.
+        let seen = c.observation().await;
+        assert_eq!(seen.server_time.as_deref(), Some("2026-12-24T00:00:00Z"));
+        assert_eq!(seen.application_code.as_deref(), Some("PAGE_OF_A_PROXY"));
+        assert_eq!(seen.grpc_status, None);
+        // Only the stream of the page is gone, not its connection.
+        c.call(VERSION, json!({})).await.unwrap();
+        assert_eq!(relay.accepts(), 1);
+        assert_eq!(c.account_status().unwrap()["path"]["failures"], 0);
+    }
+}
+
+#[tokio::test]
+async fn an_oversized_error_page_is_a_path_fault_and_an_oversized_answer_is_none() {
+    let mut page = error_page(502, "text/html");
+    page.bytes = vec![b' '; 4096];
+    let mut answer = Reply::version();
+    answer.bytes = vec![0; 4096];
+    let f = fixture(vec![Reply::version(), page, answer]).await;
+    let mut cfg = config();
+    cfg.upstream.max_response_bytes = 1024;
+    let c = client(&f, cfg);
+    c.call(VERSION, json!({})).await.unwrap();
+    // The answer neither counts nor ends the streak.
+    for failures in [1, 1] {
+        let refused = c.call(VERSION, json!({})).await;
+        assert!(matches!(refused, Err(AppError::Protocol)));
+        assert_eq!(c.account_status().unwrap()["path"]["failures"], failures);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_of_headers_alone_is_judged_by_its_grpc_status() {
+    let mut refusal = Reply::version()
+        .header("grpc-status", "16")
+        .header("x-sirius-error-code", "FIXTURE_CODE");
+    refusal.bytes.clear();
+    refusal.trailers.clear();
+    let f = fixture(vec![unavailable_reply(), refusal]).await;
+    let c = client(&f, config());
+    for (status, failures) in [(14, 1), (16, 0)] {
+        let refused = c.call(VERSION, json!({})).await;
+        assert!(matches!(refused, Err(AppError::Grpc(s)) if s == status));
+        assert_eq!(c.account_status().unwrap()["path"]["failures"], failures);
+    }
+    let code = c.observation().await.application_code;
+    assert_eq!(code.as_deref(), Some("FIXTURE_CODE"));
 }

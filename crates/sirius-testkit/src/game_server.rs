@@ -2,7 +2,7 @@
 
 use crate::protocol::message;
 use bytes::Bytes;
-use futures::stream;
+use futures::{stream, StreamExt};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::{
     body::{Frame, Incoming},
@@ -33,6 +33,8 @@ pub struct Reply {
     pub http_status: u16,
     pub delay: Duration,
     pub gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Whether the body goes on without another byte after `bytes`, so that no trailers follow.
+    pub endless: bool,
 }
 
 impl Reply {
@@ -50,6 +52,7 @@ impl Reply {
             http_status: 200,
             delay: Duration::ZERO,
             gate: None,
+            endless: false,
         }
     }
     pub fn header(mut self, key: &'static str, value: &str) -> Self {
@@ -111,17 +114,20 @@ pub(crate) async fn serve(answer: impl Fn(&str) -> Reply + Send + Sync + 'static
                         tokio::time::sleep(reply.delay).await;
                         // Split the unary message across HTTP DATA frames; gRPC framing is independent.
                         let split = reply.bytes.len().min(3);
-                        let frames = vec![
-                            Ok::<_, Infallible>(Frame::data(Bytes::copy_from_slice(
-                                &reply.bytes[..split],
-                            ))),
-                            Ok(Frame::data(Bytes::copy_from_slice(&reply.bytes[split..]))),
-                            Ok(Frame::trailers(reply.trailers)),
-                        ];
+                        let data = [&reply.bytes[..split], &reply.bytes[split..]];
+                        let data = data.map(|part| Frame::data(Bytes::copy_from_slice(part)));
+                        let (endless, trailers) = (reply.endless, reply.trailers);
+                        let trailers = stream::once(async move {
+                            if endless {
+                                std::future::pending::<()>().await;
+                            }
+                            Frame::trailers(trailers)
+                        });
+                        let frames = stream::iter(data).chain(trailers);
                         let mut response = Response::builder()
                             .status(reply.http_status)
                             .header("content-type", "application/grpc+proto")
-                            .body(StreamBody::new(stream::iter(frames)))
+                            .body(StreamBody::new(frames.map(Ok::<_, Infallible>)))
                             .unwrap();
                         response.headers_mut().extend(reply.headers);
                         Ok::<_, Infallible>(response)

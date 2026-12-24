@@ -19,6 +19,17 @@ pub(super) struct RawAnswer {
     pub(super) metadata: HeaderMap,
     pub(super) body: Vec<u8>,
 }
+impl RawAnswer {
+    /// Whether a gRPC server answered, and not a proxy or an error page. The headers decide alone:
+    /// without one, neither the body nor the trailers mean anything.
+    pub(super) fn is_grpc(&self) -> bool {
+        let content_type = self.content_type.as_ref();
+        self.http_status.is_success()
+            && content_type
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|s| s == "application/grpc" || s.starts_with("application/grpc+"))
+    }
+}
 /// What an answer says about itself.
 pub(super) struct Class<'a> {
     pub(super) grpc_status: Option<u16>,
@@ -33,7 +44,7 @@ pub(super) struct Class<'a> {
 pub(super) fn classify(answer: &RawAnswer) -> Class<'_> {
     let grpc_status = grpc_status(&answer.metadata);
     let code = application_code(&answer.metadata);
-    let answered = if is_grpc(answer) { grpc_status } else { None };
+    let answered = grpc_status.filter(|_| answer.is_grpc());
     let (path, message) = match (answered, code.as_deref()) {
         (None, _) => (
             Outcome::Fault(AppError::Protocol.code()),
@@ -59,14 +70,6 @@ pub(super) fn classify(answer: &RawAnswer) -> Class<'_> {
 }
 pub(crate) fn header<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     headers.get(key)?.to_str().ok()
-}
-/// Whether a gRPC server answered, and not a proxy or an error page.
-fn is_grpc(answer: &RawAnswer) -> bool {
-    let content_type = answer.content_type.as_ref();
-    answer.http_status.is_success()
-        && content_type
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|s| s == "application/grpc" || s.starts_with("application/grpc+"))
 }
 fn grpc_status(metadata: &HeaderMap) -> Option<u16> {
     header(metadata, "grpc-status")
