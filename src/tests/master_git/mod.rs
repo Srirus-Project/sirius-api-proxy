@@ -5,6 +5,7 @@ mod adopt;
 mod commit;
 mod layout;
 mod process;
+mod recorded;
 mod remote;
 mod signing;
 
