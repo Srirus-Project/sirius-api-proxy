@@ -27,5 +27,6 @@ pub mod redis;
 pub mod relay;
 pub mod replies;
 pub mod sdk;
+pub mod sources;
 pub mod tls;
 pub mod updater;

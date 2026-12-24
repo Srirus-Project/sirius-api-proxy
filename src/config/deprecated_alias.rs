@@ -1,5 +1,5 @@
 //! The one warning that a configuration still uses the old name of a region.
-use sirius_core::region::deprecated_alias_used;
+use sirius_core::region::{deprecated_alias_used, Region};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static WARNED: AtomicBool = AtomicBool::new(false);
@@ -12,7 +12,7 @@ pub(crate) fn warn_deprecated_alias() -> bool {
     }
     tracing::warn!(
         error_code = "deprecated_region_alias",
-        region = "hk",
+        region = Region::Hk.name(),
         "configuration uses the deprecated alias of the Traditional Chinese region; configure hk instead"
     );
     true

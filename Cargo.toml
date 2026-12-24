@@ -122,6 +122,7 @@ metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 pbjson = "0.9"
 pbjson-build = "0.9"
+proc-macro2 = "1"
 prost = "0.14"
 prost-build = "0.14"
 prost-reflect = "0.16"

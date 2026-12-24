@@ -2846,6 +2846,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "md-5",
+ "proc-macro2",
  "prost",
  "prost-reflect",
  "protox",

@@ -2,7 +2,7 @@
 //!
 //! Cargo refuses cycles, but not an edge that merely should not exist. The table below is the only
 //! list of allowed edges, and it has no others. A new edge needs a new entry here, with the reason in
-//! the commit.
+//! the commit. Rules about the code are in `tests/module_boundaries.rs`.
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
 use toml_edit::{Document, Item, TableLike};
 
