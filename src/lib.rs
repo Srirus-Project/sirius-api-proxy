@@ -7,7 +7,6 @@ pub mod master;
 pub mod master_update;
 pub mod protocol;
 pub mod resources;
-mod rijndael;
 
 #[cfg(test)]
 mod tests;

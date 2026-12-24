@@ -1,17 +1,25 @@
 //! Manifests, decryption, JSON checks, import and the writer lock.
 
-use crate::tests::support::{
-    encrypted_master_body, global_scope, master_fixture, registry_fixture, registry_scope,
+use crate::{
+    decoder::{key_from_hex, MasterDecoder},
+    error::MasterError,
+    fixtures::{
+        encrypted_master_body, global_scope, master_fixture, registry_fixture, registry_scope,
+    },
+    history, import,
+    json_shape::validate_json,
+    manifest::{Entry, Manifest},
+    published, store,
 };
 use serde_json::{json, Value};
+use sirius_core::region::Region;
 
 #[test]
 fn master_decryption_matches_independent_reference_and_rejects_corruption() {
-    use crate::master::{key_from_hex, MasterDecoder, MasterError};
     let (manifest, decoder, data) = master_fixture();
     assert_eq!(
         decoder.decode(&manifest.files[0], data).unwrap(),
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
+        include_bytes!("../../../../tests/fixtures/master-synthetic.json")
     );
     let mut corrupt = data.to_vec();
     corrupt[33] ^= 1;
@@ -34,7 +42,6 @@ fn master_decryption_matches_independent_reference_and_rejects_corruption() {
 
 #[test]
 fn master_manifest_rejects_traversal_duplicates_bad_hash_and_unbounded_files() {
-    use crate::master::Manifest;
     let (manifest, _, _) = master_fixture();
     let original = serde_json::to_value(manifest).unwrap();
     for changes in [
@@ -68,7 +75,6 @@ fn master_manifest_rejects_traversal_duplicates_bad_hash_and_unbounded_files() {
 
 #[test]
 fn master_manifest_keeps_the_optional_release_version_and_stays_strict() {
-    use crate::master::Manifest;
     let (manifest, _, _) = master_fixture();
     // Manifests from before client 1.3 serialize to the same bytes, so content hashes hold.
     let original = serde_json::to_value(manifest).unwrap();
@@ -89,13 +95,12 @@ fn master_manifest_keeps_the_optional_release_version_and_stays_strict() {
 
 #[test]
 fn master_import_publishes_complete_snapshot_and_preserves_previous_on_failure() {
-    use crate::master::import_directory;
     let (mut manifest, decoder, data) = master_fixture();
     let root = tempfile::tempdir().unwrap();
     let input = root.path().join("input");
     let output = root.path().join("output");
     std::fs::create_dir(&input).unwrap();
-    let write_manifest = |manifest: &crate::master::Manifest| {
+    let write_manifest = |manifest: &Manifest| {
         std::fs::write(
             input.join("MasterManifest.json"),
             serde_json::to_vec(manifest).unwrap(),
@@ -104,7 +109,7 @@ fn master_import_publishes_complete_snapshot_and_preserves_previous_on_failure()
     };
     write_manifest(&manifest);
     std::fs::write(input.join("MasterFixture.bin"), data).unwrap();
-    let receipt = import_directory(&input, &output, &decoder).unwrap();
+    let receipt = import::import_directory(&input, &output, &decoder).unwrap();
     assert_eq!(receipt.tables, 1);
     assert_eq!(
         std::fs::read_to_string(output.join("CURRENT")).unwrap(),
@@ -112,7 +117,7 @@ fn master_import_publishes_complete_snapshot_and_preserves_previous_on_failure()
     );
     assert_eq!(
         std::fs::read(output.join(&receipt.snapshot).join("MasterFixture.json")).unwrap(),
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
+        include_bytes!("../../../../tests/fixtures/master-synthetic.json")
     );
     // A late failure must not replace CURRENT or expose a partial second snapshot.
     let mut absent = manifest.files[0].clone();
@@ -120,7 +125,7 @@ fn master_import_publishes_complete_snapshot_and_preserves_previous_on_failure()
     manifest.files.push(absent);
     manifest.version = "fixture-v2".into();
     write_manifest(&manifest);
-    assert!(import_directory(&input, &output, &decoder).is_err());
+    assert!(import::import_directory(&input, &output, &decoder).is_err());
     assert_eq!(
         std::fs::read_to_string(output.join("CURRENT")).unwrap(),
         receipt.snapshot
@@ -131,10 +136,10 @@ fn master_import_publishes_complete_snapshot_and_preserves_previous_on_failure()
 #[test]
 fn master_writer_lock_excludes_concurrent_imports_and_releases_on_drop() {
     let root = tempfile::tempdir().unwrap();
-    let lock = crate::master::WriterLock::acquire(root.path()).unwrap();
-    assert!(crate::master::WriterLock::acquire(root.path()).is_err());
+    let lock = store::WriterLock::acquire(root.path()).unwrap();
+    assert!(store::WriterLock::acquire(root.path()).is_err());
     drop(lock);
-    assert!(crate::master::WriterLock::acquire(root.path()).is_ok());
+    assert!(store::WriterLock::acquire(root.path()).is_ok());
 }
 
 #[test]
@@ -146,7 +151,7 @@ fn master_versions_accept_version_hash_without_allowing_arbitrary_paths() {
     ] {
         assert!(sirius_core::names::safe_version(version));
         let input = json!({"version":version,"files":[{"name":"MasterFixture.bin","hash":"a".repeat(64),"size":96}]}).to_string();
-        assert!(crate::master::Manifest::parse(input.as_bytes()).is_ok());
+        assert!(Manifest::parse(input.as_bytes()).is_ok());
     }
     for version in [
         "",
@@ -179,7 +184,6 @@ fn json_nested_objects(depth: usize) -> Vec<u8> {
 
 #[test]
 fn master_json_validator_matches_value_parser() {
-    use crate::master::validate_json;
     let agree = |bytes: &[u8]| {
         assert_eq!(
             validate_json(bytes).is_ok(),
@@ -253,7 +257,7 @@ fn master_json_validator_matches_value_parser() {
         b'"', b'\\', b'{', b'}', b'[', b']', b',', b':', b'0', b'e', b'-', b' ', 0x00, 0xff,
     ];
     for document in [
-        &include_bytes!("../../../tests/fixtures/master-synthetic.json")[..],
+        &include_bytes!("../../../../tests/fixtures/master-synthetic.json")[..],
         &inline[..],
     ] {
         assert!(validate_json(document).is_ok());
@@ -273,7 +277,6 @@ fn master_json_validator_matches_value_parser() {
 
 #[test]
 fn master_decoder_rejects_decrypted_bodies_that_are_not_json() {
-    use crate::master::{Entry, MasterError};
     let (_, decoder, _) = master_fixture();
     let entry = |data: &[u8]| Entry {
         name: "MasterFixture.bin".into(),
@@ -300,52 +303,51 @@ fn master_decoder_rejects_decrypted_bodies_that_are_not_json() {
 
 #[test]
 fn master_import_records_region_and_directories_never_mix_regions() {
-    use crate::{master, master_registry as registry, region::Region};
     let (_root, input, jp_output, first) = registry_fixture();
     assert_eq!(first.region, Region::Jp);
     let (_, decoder, _) = master_fixture();
     // A JP directory never accepts another region's import.
     assert!(
-        master::import_directory_for_region(&input, &jp_output, &decoder, None, Region::Hk)
+        import::import_directory_for_region(&input, &jp_output, &decoder, None, Region::Hk)
             .is_err()
     );
     assert!(
-        master::import_directory_for_region(&input, &jp_output, &decoder, None, Region::Cn)
+        import::import_directory_for_region(&input, &jp_output, &decoder, None, Region::Cn)
             .is_err()
     );
     let root = tempfile::tempdir().unwrap();
     let kr = root.path().join("kr");
     let receipt =
-        master::import_directory_for_region(&input, &kr, &decoder, Some("1.0.0.104"), Region::Kr)
+        import::import_directory_for_region(&input, &kr, &decoder, Some("1.0.0.104"), Region::Kr)
             .unwrap();
     assert_eq!(receipt.region, Region::Kr);
-    registry::manifest(&kr, None, global_scope(Region::Kr)).unwrap();
-    let history = registry::history(&kr, global_scope(Region::Kr), 10).unwrap();
+    published::manifest(&kr, None, global_scope(Region::Kr)).unwrap();
+    let history = history::history(&kr, global_scope(Region::Kr), 10).unwrap();
     assert_eq!(history.entries.len(), 1);
-    assert!(registry::history(&kr, global_scope(Region::En), 10).is_err());
-    assert!(master::import_directory(&input, &kr, &decoder).is_err());
+    assert!(history::history(&kr, global_scope(Region::En), 10).is_err());
+    assert!(import::import_directory(&input, &kr, &decoder).is_err());
     // Legacy JP receipts (no region field) remain JP snapshots and keep their identity.
     let snapshot = std::fs::read_to_string(jp_output.join("CURRENT")).unwrap();
     let path = jp_output.join(&snapshot).join("receipt.json");
     let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(legacy["region"], "jp");
-    let before = registry::manifest(&jp_output, None, registry_scope()).unwrap();
+    let before = published::manifest(&jp_output, None, registry_scope()).unwrap();
     legacy.as_object_mut().unwrap().remove("region");
     std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-    let after = registry::manifest(&jp_output, None, registry_scope()).unwrap();
+    let after = published::manifest(&jp_output, None, registry_scope()).unwrap();
     assert_eq!(before.bytes, after.bytes);
-    assert!(registry::manifest(&jp_output, None, global_scope(Region::Hk)).is_err());
+    assert!(published::manifest(&jp_output, None, global_scope(Region::Hk)).is_err());
     let status: Value = serde_json::from_slice(
-        &master::read_current_in(&jp_output, None, Region::Jp)
+        &store::read_current_in(&jp_output, None, Region::Jp)
             .unwrap()
             .bytes,
     )
     .unwrap();
     assert_eq!(status["region"], "jp");
-    master::import_directory(&input, &jp_output, &decoder).unwrap();
+    import::import_directory(&input, &jp_output, &decoder).unwrap();
     for bad in [json!("cn"), json!("global"), json!(1)] {
         legacy["region"] = bad;
         std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        assert!(registry::history(&jp_output, registry_scope(), 10).is_err());
+        assert!(history::history(&jp_output, registry_scope(), 10).is_err());
     }
 }

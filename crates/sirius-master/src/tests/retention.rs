@@ -1,15 +1,19 @@
 //! Pruning of old snapshots.
 
-use crate::tests::support::{
-    history_snapshots, master_snapshot_directories, registry_fixture, registry_scope,
-    retention_chain, retention_imports, retention_prune,
+use crate::{
+    chain,
+    error::MasterError,
+    fixtures::{
+        history_snapshots, master_snapshot_directories, registry_fixture, registry_scope,
+        retention_chain, retention_imports, retention_prune,
+    },
+    history, retention, store,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
 
 #[test]
 fn retention_keeps_newest_snapshots_along_committed_chain() {
-    use crate::master_registry as registry;
     let (_root, _input, output, chain) = retention_chain(5);
     let pointer = std::fs::read(output.join("CURRENT")).unwrap();
     assert_eq!(retention_prune(&output, 2), 3);
@@ -17,11 +21,11 @@ fn retention_keeps_newest_snapshots_along_committed_chain() {
     kept.sort();
     assert_eq!(master_snapshot_directories(&output), kept);
     assert_eq!(
-        registry::retention_boundary(&output).unwrap().as_deref(),
+        chain::retention_boundary(&output).unwrap().as_deref(),
         Some(chain[3].as_str())
     );
     assert_eq!(std::fs::read(output.join("CURRENT")).unwrap(), pointer);
-    let history = registry::history(&output, registry_scope(), 100).unwrap();
+    let history = history::history(&output, registry_scope(), 100).unwrap();
     assert_eq!(history_snapshots(&history), [&chain[4], &chain[3]]);
     assert!(history.retention_boundary && !history.legacy_boundary);
     assert!(!history.has_more && history.next_before.is_none());
@@ -30,12 +34,11 @@ fn retention_keeps_newest_snapshots_along_committed_chain() {
         true
     );
     // CURRENT still reads normally.
-    assert!(crate::master::read_current(&output, Some("MasterFixture")).is_ok());
+    assert!(store::read_current(&output, Some("MasterFixture")).is_ok());
 }
 
 #[test]
 fn retention_leaves_staging_orphans_and_legacy_untouched() {
-    use crate::{master, master_registry as registry};
     let (_root, input, output, legacy) = registry_fixture();
     // The oldest snapshot predates publication records.
     std::fs::remove_file(output.join(&legacy.snapshot).join("publication.json")).unwrap();
@@ -60,7 +63,7 @@ fn retention_leaves_staging_orphans_and_legacy_untouched() {
     for pruned in &chain[..2] {
         assert!(!output.join(&pruned.snapshot).exists());
     }
-    let history = registry::history(&output, registry_scope(), 100).unwrap();
+    let history = history::history(&output, registry_scope(), 100).unwrap();
     assert_eq!(history.entries.len(), 2);
     assert!(history.retention_boundary && !history.legacy_boundary);
     // A chain that reaches a legacy snapshot inside the window prunes nothing.
@@ -75,17 +78,16 @@ fn retention_leaves_staging_orphans_and_legacy_untouched() {
     // Without a committed CURRENT there is nothing to prune.
     let empty = tempfile::tempdir().unwrap();
     assert_eq!(retention_prune(empty.path(), 2), 0);
-    let writer = master::WriterLock::acquire(empty.path()).unwrap();
+    let writer = store::WriterLock::acquire(empty.path()).unwrap();
     for keep in [0, 1, 10_001] {
-        assert!(registry::prune(&writer, empty.path(), keep).is_err());
+        assert!(retention::prune(&writer, empty.path(), keep).is_err());
     }
 }
 
 #[test]
 fn retention_crash_after_boundary_before_delete_is_readable() {
-    use crate::{master::MasterError, master_registry as registry};
     let (_root, _input, output, chain) = retention_chain(5);
-    let hashes = registry::history(&output, registry_scope(), 100)
+    let hashes = history::history(&output, registry_scope(), 100)
         .unwrap()
         .entries
         .iter()
@@ -99,15 +101,15 @@ fn retention_crash_after_boundary_before_delete_is_readable() {
     )
     .unwrap();
     std::fs::rename(output.join(&chain[0]), output.join(".master-pruned-x")).unwrap();
-    let history = registry::history(&output, registry_scope(), 100).unwrap();
+    let history = history::history(&output, registry_scope(), 100).unwrap();
     assert_eq!(history_snapshots(&history), [&chain[4], &chain[3]]);
     assert!(history.retention_boundary);
-    let committed = registry::committed_history(&output, registry_scope()).unwrap();
+    let committed = history::committed_history(&output, registry_scope()).unwrap();
     assert_eq!(committed.entries.len(), 2);
-    assert!(registry::manifest_by_hash(&output, registry_scope(), &hashes[&chain[3]]).is_ok());
+    assert!(history::manifest_by_hash(&output, registry_scope(), &hashes[&chain[3]]).is_ok());
     // Candidates still on disk are beyond the boundary and no longer addressable.
     assert!(matches!(
-        registry::manifest_by_hash(&output, registry_scope(), &hashes[&chain[2]]),
+        history::manifest_by_hash(&output, registry_scope(), &hashes[&chain[2]]),
         Err(MasterError::NotFound)
     ));
     assert_eq!(retention_prune(&output, 2), 2);
@@ -127,7 +129,7 @@ fn retention_crash_after_boundary_before_delete_is_readable() {
         )
         .unwrap();
         assert!(matches!(
-            registry::history(&output, registry_scope(), 100),
+            history::history(&output, registry_scope(), 100),
             Err(MasterError::Format)
         ));
     }
@@ -135,11 +137,10 @@ fn retention_crash_after_boundary_before_delete_is_readable() {
 
 #[test]
 fn retention_budget_spreads_large_backlog() {
-    use crate::{master, master_registry as registry};
     let (_root, _input, output, chain) = retention_chain(8);
-    let writer = master::WriterLock::acquire(&output).unwrap();
+    let writer = store::WriterLock::acquire(&output).unwrap();
     for pass in 0..3 {
-        assert_eq!(registry::prune_within(&writer, &output, 2, 2).unwrap(), 2);
+        assert_eq!(retention::prune_within(&writer, &output, 2, 2).unwrap(), 2);
         // Oldest first: the remaining candidates stay contiguous behind the boundary.
         for (index, snapshot) in chain.iter().enumerate() {
             assert_eq!(
@@ -148,41 +149,40 @@ fn retention_budget_spreads_large_backlog() {
                 "{pass} {index}"
             );
         }
-        let history = registry::history(&output, registry_scope(), 100).unwrap();
+        let history = history::history(&output, registry_scope(), 100).unwrap();
         assert_eq!(history_snapshots(&history), [&chain[7], &chain[6]]);
         assert!(history.retention_boundary);
     }
-    assert_eq!(registry::prune_within(&writer, &output, 2, 2).unwrap(), 0);
+    assert_eq!(retention::prune_within(&writer, &output, 2, 2).unwrap(), 0);
 }
 
 #[test]
 fn retention_keep_increase_does_not_move_boundary_back() {
-    use crate::{master, master_registry as registry};
     let (_root, input, output, chain) = retention_chain(5);
-    let writer = master::WriterLock::acquire(&output).unwrap();
-    assert_eq!(registry::prune_within(&writer, &output, 2, 1).unwrap(), 1);
+    let writer = store::WriterLock::acquire(&output).unwrap();
+    assert_eq!(retention::prune_within(&writer, &output, 2, 1).unwrap(), 1);
     let record = std::fs::read(output.join("retention.json")).unwrap();
-    assert_eq!(registry::prune(&writer, &output, 5).unwrap(), 2);
+    assert_eq!(retention::prune(&writer, &output, 5).unwrap(), 2);
     assert_eq!(
         std::fs::read(output.join("retention.json")).unwrap(),
         record
     );
     assert_eq!(
-        registry::retention_boundary(&output).unwrap().as_deref(),
+        chain::retention_boundary(&output).unwrap().as_deref(),
         Some(chain[3].as_str())
     );
     assert_eq!(master_snapshot_directories(&output).len(), 2);
-    let history = registry::history(&output, registry_scope(), 100).unwrap();
+    let history = history::history(&output, registry_scope(), 100).unwrap();
     assert_eq!(history_snapshots(&history), [&chain[4], &chain[3]]);
     // New publications move the boundary forward again.
     drop(writer);
     let newer = retention_imports(&input, &output, 1).remove(0);
     assert_eq!(retention_prune(&output, 2), 1);
     assert_eq!(
-        registry::retention_boundary(&output).unwrap().as_deref(),
+        chain::retention_boundary(&output).unwrap().as_deref(),
         Some(chain[4].as_str())
     );
-    let history = registry::history(&output, registry_scope(), 100).unwrap();
+    let history = history::history(&output, registry_scope(), 100).unwrap();
     assert_eq!(
         history_snapshots(&history),
         [newer.snapshot.as_str(), chain[4].as_str()]
@@ -191,9 +191,8 @@ fn retention_keep_increase_does_not_move_boundary_back() {
 
 #[test]
 fn retention_reader_recovers_from_concurrent_prune() {
-    use crate::{master::MasterError, master_registry as registry};
     let (_root, _input, output, chain) = retention_chain(5);
-    let hashes = registry::history(&output, registry_scope(), 100)
+    let hashes = history::history(&output, registry_scope(), 100)
         .unwrap()
         .entries
         .iter()
@@ -213,26 +212,26 @@ fn retention_reader_recovers_from_concurrent_prune() {
         .unwrap();
     }
     let history =
-        registry::history_page_with_boundary(&output, registry_scope(), 100, None, None).unwrap();
+        history::history_page_with_boundary(&output, registry_scope(), 100, None, None).unwrap();
     assert_eq!(
         history_snapshots(&history),
         [&chain[4], &chain[3], &chain[2]]
     );
     assert!(history.retention_boundary && !history.has_more);
     let page =
-        registry::history_page_with_boundary(&output, registry_scope(), 100, Some(&chain[3]), None)
+        history::history_page_with_boundary(&output, registry_scope(), 100, Some(&chain[3]), None)
             .unwrap();
     assert_eq!(history_snapshots(&page), [&chain[2]]);
     let at =
-        registry::history_page_with_boundary(&output, registry_scope(), 100, Some(&chain[2]), None)
+        history::history_page_with_boundary(&output, registry_scope(), 100, Some(&chain[2]), None)
             .unwrap();
     assert!(at.entries.is_empty() && at.retention_boundary);
     assert!(matches!(
-        registry::history_page_with_boundary(&output, registry_scope(), 100, Some(&chain[1]), None),
+        history::history_page_with_boundary(&output, registry_scope(), 100, Some(&chain[1]), None),
         Err(MasterError::NotFound)
     ));
     assert!(matches!(
-        registry::manifest_by_hash_with_boundary(
+        history::manifest_by_hash_with_boundary(
             &output,
             registry_scope(),
             &hashes[&chain[0]],
@@ -240,7 +239,7 @@ fn retention_reader_recovers_from_concurrent_prune() {
         ),
         Err(MasterError::NotFound)
     ));
-    assert!(registry::manifest_by_hash_with_boundary(
+    assert!(history::manifest_by_hash_with_boundary(
         &output,
         registry_scope(),
         &hashes[&chain[2]],
@@ -249,39 +248,37 @@ fn retention_reader_recovers_from_concurrent_prune() {
     .is_ok());
     // A missing directory without boundary evidence is never presented as retention.
     std::fs::remove_file(output.join("retention.json")).unwrap();
-    assert!(registry::history(&output, registry_scope(), 100).is_err());
-    assert!(registry::committed_history(&output, registry_scope()).is_err());
+    assert!(history::history(&output, registry_scope(), 100).is_err());
+    assert!(history::committed_history(&output, registry_scope()).is_err());
 }
 
 #[cfg(unix)]
 #[test]
 fn retention_refuses_symlinked_predecessor() {
-    use crate::{master, master_registry as registry};
     let (root, _input, output, chain) = retention_chain(5);
     let elsewhere = root.path().join("elsewhere");
     std::fs::rename(output.join(&chain[1]), &elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, output.join(&chain[1])).unwrap();
-    let writer = master::WriterLock::acquire(&output).unwrap();
-    assert!(registry::prune(&writer, &output, 2).is_err());
+    let writer = store::WriterLock::acquire(&output).unwrap();
+    assert!(retention::prune(&writer, &output, 2).is_err());
     assert!(elsewhere.join("publication.json").is_file());
     for snapshot in [&chain[0], &chain[2], &chain[3], &chain[4]] {
         assert!(output.join(snapshot).is_dir());
     }
     assert!(!output.join("retention.json").exists());
-    assert!(crate::master::read_current(&output, Some("MasterFixture")).is_ok());
+    assert!(store::read_current(&output, Some("MasterFixture")).is_ok());
 }
 
 #[tokio::test]
 async fn retention_skips_when_writer_busy() {
-    use crate::{master, master_registry as registry};
     let (_root, _input, output, _) = retention_chain(4);
-    let keep = Some(registry::Retention { keep_snapshots: 2 });
-    let busy = master::WriterLock::acquire(&output).unwrap();
-    assert_eq!(registry::retain(&output, keep).await, None);
+    let keep = Some(retention::Retention { keep_snapshots: 2 });
+    let busy = store::WriterLock::acquire(&output).unwrap();
+    assert_eq!(retention::retain(&output, keep).await, None);
     assert_eq!(master_snapshot_directories(&output).len(), 4);
     drop(busy);
-    assert_eq!(registry::retain(&output, None).await, None);
+    assert_eq!(retention::retain(&output, None).await, None);
     assert_eq!(master_snapshot_directories(&output).len(), 4);
-    assert_eq!(registry::retain(&output, keep).await, Some(2));
+    assert_eq!(retention::retain(&output, keep).await, Some(2));
     assert_eq!(master_snapshot_directories(&output).len(), 2);
 }

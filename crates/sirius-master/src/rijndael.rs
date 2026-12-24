@@ -1,7 +1,7 @@
 //! Sirius legacy Rijndael-256 (256-bit block AND key), not AES-256.
 //! Decryption only. Used for Master files,
 //! not as a general-purpose cryptographic API.
-use crate::master::MasterError;
+use crate::error::MasterError;
 
 fn mul(mut a: u8, mut b: u8) -> u8 {
     let mut result = 0;
@@ -29,12 +29,12 @@ fn boxes() -> ([u8; 256], [u8; 256]) {
     }
     (sbox, inverse)
 }
-pub(crate) struct Rijndael256 {
+pub struct Rijndael256 {
     words: [[u8; 4]; 120],
     inverse: [u8; 256],
 }
 impl Rijndael256 {
-    pub(crate) fn new(key: &[u8; 32]) -> Self {
+    pub fn new(key: &[u8; 32]) -> Self {
         let (sbox, inverse) = boxes();
         let mut words = [[0; 4]; 120];
         for (w, bytes) in words.iter_mut().zip(key.as_chunks::<4>().0) {
@@ -89,11 +89,11 @@ impl Rijndael256 {
         state
     }
     /// Raw single-block decryption, so tests can build CBC input for a chosen plaintext.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn decrypt_block(&self, block: &[u8; 32]) -> [u8; 32] {
         self.block(block)
     }
-    pub(crate) fn decrypt(&self, encrypted: &[u8], iv: &[u8; 32]) -> Result<Vec<u8>, MasterError> {
+    pub fn decrypt(&self, encrypted: &[u8], iv: &[u8; 32]) -> Result<Vec<u8>, MasterError> {
         if encrypted.is_empty() || !encrypted.len().is_multiple_of(32) {
             return Err(MasterError::Cipher);
         }
