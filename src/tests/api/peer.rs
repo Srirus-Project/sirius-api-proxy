@@ -158,7 +158,7 @@ async fn peer_executor_answers_200_for_every_dispatched_outcome() {
     let mut unavailable = Reply::version();
     unavailable.http_status = 503;
     let mut slow = Reply::version();
-    slow.delay = Duration::from_millis(300);
+    slow.delay = Duration::from_secs(5);
     let cases = vec![
         (
             vec![Reply::version()],
@@ -203,7 +203,10 @@ async fn peer_executor_answers_200_for_every_dispatched_outcome() {
     for (replies, cfg, operation, expected) in cases {
         let f = fixture(replies).await;
         let mut c = client(&f, cfg);
-        GameClient::set_test_timeout(&mut c, Duration::from_millis(100));
+        // Only the slow reply may meet a deadline, and the call has time to reach the game first.
+        if expected["type"] == "timeout" {
+            GameClient::set_test_timeout(&mut c, Duration::from_secs(1));
+        }
         let request = peer_request(c.peer_identity().unwrap(), operation);
         let response = peer_send(peer_executor_app(c, directory.path()), "peer", request).await;
         assert_eq!(response.status(), 200, "{expected}");
