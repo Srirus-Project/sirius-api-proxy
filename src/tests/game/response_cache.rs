@@ -2,8 +2,9 @@
 
 use super::memory_cache;
 use crate::{
-    client::{ANNOUNCEMENT, VERSION},
+    client::{GameClient, ANNOUNCEMENT, VERSION},
     error::AppError,
+    response_cache::Config,
     tests::support::{
         account_config, announcements_reply, client, copy_protocol_bundle, edit_version_proto,
         empty_profile_reply, fixture, maintenance_reply, pool_config, profile_call, ranking_reply,
@@ -11,6 +12,10 @@ use crate::{
     },
 };
 use serde_json::json;
+use sirius_testkit::{
+    env::TempEnv,
+    redis::{FakeRedis, Fault},
+};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 #[tokio::test]
@@ -95,137 +100,26 @@ async fn response_cache_does_not_store_failures_or_reuse_different_inputs() {
 }
 
 #[tokio::test]
-#[ignore = "requires SIRIUS_TEST_REDIS_SERVER to run an isolated local Redis instance"]
-async fn redis_response_cache_bounds_reads_expires_and_fails_open_on_outage() {
-    use crate::response_cache::{Cache, Config};
-    struct Child(std::process::Child);
-    impl Drop for Child {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let root = tempfile::tempdir().unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let mut server = Child(
-        std::process::Command::new(std::env::var("SIRIUS_TEST_REDIS_SERVER").unwrap())
-            .args([
-                "--bind",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-                "--save",
-                "",
-                "--appendonly",
-                "no",
-                "--dir",
-                root.path().to_str().unwrap(),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let url = format!("redis://127.0.0.1:{port}/");
-    let raw = redis::Client::open(url.clone()).unwrap();
-    let mut ready = None;
-    for _ in 0..50 {
-        if let Ok(c) = raw.get_multiplexed_async_connection().await {
-            ready = Some(c);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let mut connection = ready.expect("Redis became ready");
-    let env = format!("SIRIUS_REDIS_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&env, url);
-    let c = Cache::new(Config::Redis {
-        stale_while_revalidate_ms: 0,
-        route_ttl_ms: BTreeMap::from([(crate::response_cache::Route::SongRankings, 2000)]),
-        url_env: env.clone(),
-        namespace: "test".into(),
-        ttl_ms: 100,
-        max_entry_bytes: 1024,
-        operation_timeout_ms: 100,
-    })
-    .unwrap();
-    c.put("safe".into(), &json!({"value":42})).await;
-    assert_eq!(c.get("safe").await.unwrap()["value"], 42);
-    c.put_route(
-        crate::client::MUSIC_RANKING,
-        "override".into(),
-        &json!({"value":43}),
-    )
-    .await;
-    let _: () = redis::cmd("SET")
-        .arg("test:oversized")
-        .arg("x".repeat(100_000))
-        .query_async(&mut connection)
-        .await
-        .unwrap();
-    assert!(c.get("oversized").await.is_none());
-    // Probing several scopes skips the oversized value and spans more than one pipeline.
-    c.put("any-last".into(), &json!({"value":44})).await;
-    let keys = ["oversized", "any-1", "any-2", "any-3", "any-4", "any-last"].map(String::from);
-    let found = c.get_any_with_state(&keys).await.unwrap();
-    assert_eq!(found.value["value"], 44);
-    assert!(!found.stale);
-    let pair = ["oversized".to_string(), "any-last".to_string()];
-    assert_eq!(
-        c.get_any_with_state(&pair).await.unwrap().value["value"],
-        44
-    );
-    assert!(c.get_any_with_state(&keys[..5]).await.is_none());
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    assert!(c.get("safe").await.is_none());
-    assert_eq!(c.get("override").await.unwrap()["value"], 43);
-    let remaining: i64 = redis::cmd("PTTL")
-        .arg("test:override")
-        .query_async(&mut connection)
-        .await
-        .unwrap();
-    assert!((100..=2000).contains(&remaining));
-
+async fn redis_cache_serves_calls_per_account_and_an_outage_fails_no_call() {
+    let server = FakeRedis::start().await;
     let f = fixture(vec![
         Reply::version(),
         ranking_reply(10),
         Reply::version(),
         ranking_reply(20),
+        ranking_reply(11),
+        ranking_reply(12),
     ])
     .await;
-    let stale = Cache::new(Config::Redis {
-        stale_while_revalidate_ms: 200,
-        route_ttl_ms: BTreeMap::new(),
-        url_env: env.clone(),
-        namespace: "stale-test".into(),
-        ttl_ms: 20,
-        max_entry_bytes: 4096,
-        operation_timeout_ms: 100,
-    })
-    .unwrap();
-    stale.put("value".into(), &json!({"value":1})).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(stale.get("value").await.is_none());
-    assert!(stale.get_with_state("value").await.unwrap().stale);
-    let remaining: i64 = redis::cmd("PTTL")
-        .arg("stale-test:value")
-        .query_async(&mut connection)
-        .await
-        .unwrap();
-    assert!((1..=200).contains(&remaining));
-    tokio::time::sleep(Duration::from_millis(220)).await;
-    assert!(stale.get_with_state("value").await.is_none());
     let mut first_config = account_config();
     first_config.response_cache = Config::Redis {
         stale_while_revalidate_ms: 0,
         route_ttl_ms: BTreeMap::new(),
-        url_env: env,
+        url_env: TempEnv::new("SIRIUS_REDIS_FAKE", &server.url).keep(),
         namespace: "client-test".into(),
-        ttl_ms: 5000,
+        ttl_ms: 60_000,
         max_entry_bytes: 4096,
-        operation_timeout_ms: 100,
+        operation_timeout_ms: 1000,
     };
     let mut second_config = account_config();
     second_config.response_cache = first_config.response_cache.clone();
@@ -239,31 +133,31 @@ async fn redis_response_cache_bounds_reads_expires_and_fails_open_on_outage() {
     );
     let first = client(&f, first_config);
     let second = client(&f, second_config);
-    let route = crate::client::MUSIC_RANKING;
-    for _ in 0..2 {
-        let result = first.call(route, json!({"musicId":"1"})).await.unwrap();
-        assert_eq!(result["players"][0]["score"], 10);
+    let score = |client: Arc<GameClient>| async move {
+        let call = client.call(crate::client::MUSIC_RANKING, json!({"musicId":"1"}));
+        let result = call.await.unwrap();
         assert!(result.get("myRank").is_none());
+        result["players"][0]["score"].clone()
+    };
+    for _ in 0..2 {
+        assert_eq!(score(first.clone()).await, 10);
     }
-    assert_eq!(
-        second.call(route, json!({"musicId":"1"})).await.unwrap()["players"][0]["score"],
-        20
-    );
+    assert_eq!(score(second.clone()).await, 20);
     assert_eq!(f.received.lock().unwrap().len(), 4);
-    server.0.kill().unwrap();
-    server.0.wait().unwrap();
-    tokio::time::timeout(Duration::from_secs(1), async {
-        assert!(c.get("outage").await.is_none());
-        assert!(c.get_any_with_state(&keys).await.is_none());
-        c.put("outage".into(), &json!({"value":1})).await;
-    })
-    .await
-    .unwrap();
+    // Every call goes to the game while the server is out, and what it kept is used afterwards.
+    server.fail(Fault::Refusing);
+    for expected in [11, 12] {
+        assert_eq!(score(first.clone()).await, expected);
+    }
+    server.recover();
+    assert_eq!(score(first).await, 10);
+    assert_eq!(score(second).await, 20);
+    assert_eq!(f.received.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]
 async fn route_cache_ttls_expire_independently_and_zero_bypasses_rpc_cache() {
-    use crate::response_cache::{Cache, Config, Route};
+    use crate::response_cache::{Cache, Route};
     let cache = Cache::new(Config::Memory {
         stale_while_revalidate_ms: 0,
         ttl_ms: 5000,
@@ -693,7 +587,7 @@ async fn stale_cache_refresh_is_background_coalesced_and_keeps_public_fields() {
 
 #[tokio::test]
 async fn stale_cache_has_a_hard_expiry_and_failure_does_not_extend_it() {
-    use crate::response_cache::{Cache, Config};
+    use crate::response_cache::Cache;
     let mut cfg = memory_cache(20);
     if let Config::Memory {
         stale_while_revalidate_ms,

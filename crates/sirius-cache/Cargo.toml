@@ -25,5 +25,6 @@ url.workspace = true
 
 [dev-dependencies]
 sirius-testkit.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 yaml_serde.workspace = true

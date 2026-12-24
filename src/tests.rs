@@ -1,6 +1,6 @@
 //! Unit and integration tests, split by the part of the service that owns the behaviour.
 //!
-//! The areas follow the dependency direction of the code, lowest first: `cache`, `global_sdk`,
+//! The areas follow the dependency direction of the code, lowest first: `global_sdk`,
 //! `master_store`; `master_git`, `master_db`; `game`, `routing`, `dispatch`, `pipeline`;
 //! `registry`, `api`; `app`. A test that needs several areas belongs to the highest one, and to
 //! `app` when neither of them may know the other. `golden` holds recorded wire and file formats,
@@ -13,7 +13,6 @@
 
 mod api;
 mod app;
-mod cache;
 mod dispatch;
 mod game;
 mod global_sdk;

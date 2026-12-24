@@ -190,7 +190,6 @@ hyper-rustls.workspace = true
 hyper-util = { workspace = true, features = ["client-legacy", "http2", "tokio"] }
 ipnet.workspace = true
 md-5.workspace = true
-redis.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 semver.workspace = true

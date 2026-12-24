@@ -1,6 +1,6 @@
 //! The cache on a Redis server that expires entries and fails.
 
-use crate::response_cache::{Cache, Config};
+use crate::{Cache, Config};
 use serde_json::json;
 use sirius_testkit::{
     env::TempEnv,
@@ -73,5 +73,42 @@ async fn redis_cache_misses_during_every_kind_of_outage_and_works_again_afterwar
         })
         .await
         .unwrap_or_else(|_| panic!("the cache stays off after {fault:?}"));
+    }
+}
+
+#[tokio::test]
+async fn redis_urls_are_plain_and_never_repeated_in_errors() {
+    let url = TempEnv::new("SIRIUS_REDIS_URL", "");
+    let open = || {
+        Cache::new(Config::Redis {
+            url_env: url.name().into(),
+            namespace: "test".into(),
+            ttl_ms: 200,
+            stale_while_revalidate_ms: 0,
+            route_ttl_ms: BTreeMap::new(),
+            max_entry_bytes: 256,
+            operation_timeout_ms: 100,
+        })
+    };
+    for good in [
+        "redis://127.0.0.1:1/",
+        "rediss://:hunter2@cache.example:6380/2",
+    ] {
+        url.set(good);
+        open().unwrap();
+    }
+    for bad in [
+        "",
+        "hunter2",
+        "http://:hunter2@cache.example",
+        "unix:///run/hunter2.sock",
+        "redis://:hunter2@cache.example/?protocol=3",
+        "redis://:hunter2@cache.example/#insecure",
+        "redis://:hunter2@cache.example/not-a-number",
+    ] {
+        url.set(bad);
+        let error = open().err().unwrap_or_else(|| panic!("{bad} is accepted"));
+        let error = error.to_string();
+        assert!(!error.contains("hunter2"), "{error}");
     }
 }

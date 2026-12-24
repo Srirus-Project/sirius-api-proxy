@@ -1,12 +1,12 @@
 //! Bounds, expiry and route policy of the cache itself.
 
-use crate::client::ANNOUNCEMENT;
+use crate::{Cache, Config, Route};
 use serde_json::json;
+use sirius_core::rpc::{ANNOUNCEMENT, PROFILE};
 use std::{collections::BTreeMap, time::Duration};
 
 #[tokio::test]
 async fn memory_response_cache_enforces_ttl_entry_and_total_bounds() {
-    use crate::response_cache::{Cache, Config};
     let c = Cache::new(Config::Memory {
         stale_while_revalidate_ms: 0,
         route_ttl_ms: BTreeMap::new(),
@@ -40,7 +40,6 @@ async fn memory_response_cache_enforces_ttl_entry_and_total_bounds() {
 
 #[tokio::test]
 async fn get_any_with_state_returns_first_retained_entry_in_order() {
-    use crate::response_cache::{Cache, Config, Route};
     let cache = Cache::new(Config::Memory {
         stale_while_revalidate_ms: 200,
         route_ttl_ms: BTreeMap::from([(Route::Announcement, 20)]),
@@ -89,17 +88,39 @@ async fn get_any_with_state_returns_first_retained_entry_in_order() {
 fn cache_route_policy_rejects_unknown_or_private_routes_and_excessive_ttls() {
     let prefix = "backend: memory\nttl_ms: 1000\nmax_entries: 4\nmax_bytes: 4096\nmax_entry_bytes: 1024\nroute_ttl_ms:\n";
     for route in ["profile", "player_data", "arbitrary_rpc"] {
-        assert!(
-            yaml_serde::from_str::<crate::response_cache::Config>(&format!(
-                "{prefix}  {route}: 100"
-            ))
-            .is_err()
-        );
+        assert!(yaml_serde::from_str::<Config>(&format!("{prefix}  {route}: 100")).is_err());
     }
-    let too_long: crate::response_cache::Config =
+    let too_long: Config =
         yaml_serde::from_str(&format!("{prefix}  announcements: 300001")).unwrap();
     assert!(too_long.validate().is_err());
-    let disabled: crate::response_cache::Config =
-        yaml_serde::from_str(&format!("{prefix}  announcements: 0")).unwrap();
+    let disabled: Config = yaml_serde::from_str(&format!("{prefix}  announcements: 0")).unwrap();
     disabled.validate().unwrap();
+}
+
+#[tokio::test]
+async fn a_disabled_cache_keeps_nothing_and_locks_nobody_out() {
+    let cache = Cache::new(Config::default()).unwrap();
+    cache.put("entry".into(), &json!({"value":1})).await;
+    cache
+        .put_route(ANNOUNCEMENT, "entry".into(), &json!({"value":1}))
+        .await;
+    assert!(cache.get_with_state("entry").await.is_none());
+    assert!(cache.get_any_with_state(&["entry".into()]).await.is_none());
+    assert_eq!((cache.ttl(ANNOUNCEMENT), cache.stale_window()), (None, 0));
+    let _fill = cache.fill_guard("entry").await;
+    assert!(cache.try_refresh_guard("entry").is_some());
+}
+
+#[tokio::test]
+async fn only_one_task_refreshes_an_entry_of_a_cachable_call() {
+    let config =
+        "backend: memory\nttl_ms: 1000\nmax_entries: 4\nmax_bytes: 4096\nmax_entry_bytes: 1024\n";
+    let cache = Cache::new(yaml_serde::from_str(config).unwrap()).unwrap();
+    assert_eq!(cache.ttl(ANNOUNCEMENT), Some(1000));
+    // Answers that belong to one player are never kept.
+    assert_eq!(cache.ttl(PROFILE), None);
+    let refresh = cache.try_refresh_guard("entry").unwrap();
+    assert!(cache.try_refresh_guard("entry").is_none());
+    drop(refresh);
+    assert!(cache.try_refresh_guard("entry").is_some());
 }
