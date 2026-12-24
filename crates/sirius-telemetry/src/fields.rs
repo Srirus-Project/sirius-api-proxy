@@ -1,10 +1,10 @@
-//! Which fields of an event are written, and how. Every other field is left out, whatever a call site
-//! or a macro adds.
+//! Which fields of an event and of the spans around it are written, and how. Every other field is left
+//! out, whatever a call site or a macro adds.
 use serde::Serialize;
 use std::{collections::BTreeMap, fmt};
 use tracing::field::{Field, Visit};
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum Value {
     Text(String),
@@ -12,35 +12,50 @@ enum Value {
     Unsigned(u64),
     Boolean(bool),
 }
-/// The permitted fields of one event in the order of their names.
+/// The permitted fields of one event or span in the order of their names. A name that is recorded again
+/// gets the later value.
 #[derive(Default, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Fields(BTreeMap<String, Value>);
+impl Fields {
+    pub(crate) fn extend(&mut self, other: &Self) {
+        let others = other.0.iter();
+        self.0
+            .extend(others.map(|(name, value)| (name.clone(), value.clone())));
+    }
+}
+/// The fields that may be written. A call site that uses another name loses it without a word, so
+/// `tests/log_fields.rs` compares this list with every event and span of the program.
+pub const FIELDS: &[&str] = &[
+    "account",
+    "attempt",
+    "bytes",
+    "cache_hits",
+    "completed",
+    "cooldown_ms",
+    "error_code",
+    "event",
+    "failed",
+    "failover",
+    "job_id",
+    "listen",
+    "message",
+    "new_player",
+    "node",
+    "operation",
+    "profile",
+    "region",
+    "request_id",
+    "route",
+    "sdk_code",
+    "stage",
+    "status",
+    "target",
+    "total",
+    "worker",
+];
 fn permitted(name: &str) -> bool {
-    matches!(
-        name,
-        "message"
-            | "event"
-            | "stage"
-            | "region"
-            | "job_id"
-            | "status"
-            | "error_code"
-            | "completed"
-            | "failed"
-            | "total"
-            | "bytes"
-            | "cache_hits"
-            | "listen"
-            | "operation"
-            | "attempt"
-            | "profile"
-            | "target"
-            | "node"
-            | "sdk_code"
-            | "cooldown_ms"
-            | "failover"
-    )
+    FIELDS.contains(&name)
 }
 fn bounded(value: &str) -> String {
     let mut end = value.len().min(1024);

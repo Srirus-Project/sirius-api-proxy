@@ -3,14 +3,19 @@ use crate::{
     config::{invalid, Config, Level},
     fields::Fields,
     sink::Format,
+    spans,
     targets::application_target,
 };
 use serde::Serialize;
 use std::io::{self, Write};
-use tracing::{Event, Subscriber};
+use tracing::{
+    span::{Attributes, Id, Record as Values},
+    Event, Subscriber,
+};
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_subscriber::{
     layer::{Context, SubscriberExt},
+    registry::LookupSpan,
     Layer,
 };
 
@@ -56,12 +61,25 @@ struct Record<'a> {
     queue_dropped_records: usize,
     fields: Fields,
 }
-impl<S: Subscriber> Layer<S> for AppLayer {
+impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for AppLayer {
     fn enabled(&self, metadata: &tracing::Metadata<'_>, _: Context<'_, S>) -> bool {
-        application_target(metadata.target()) && self.level.accepts(metadata.level())
+        // A span writes no line. Its level is ignored, so that an error still says where it belongs
+        // when only errors are written.
+        let level = if metadata.is_span() {
+            &tracing::Level::ERROR
+        } else {
+            metadata.level()
+        };
+        application_target(metadata.target()) && self.level.accepts(level)
     }
-    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        let mut fields = Fields::default();
+    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        spans::opened(attributes, id, &context);
+    }
+    fn on_record(&self, id: &Id, values: &Values<'_>, context: Context<'_, S>) {
+        spans::recorded(id, values, &context);
+    }
+    fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
+        let mut fields = spans::around(event, &context);
         event.record(&mut fields);
         let record = Record {
             timestamp: chrono::Utc::now().to_rfc3339(),

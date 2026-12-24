@@ -2,3 +2,4 @@
 
 mod application_log;
 mod sink;
+mod spans;

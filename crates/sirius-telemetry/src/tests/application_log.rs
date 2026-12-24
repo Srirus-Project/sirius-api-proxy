@@ -198,7 +198,7 @@ fn application_logging_accepts_exactly_the_crates_of_the_workspace() {
 }
 
 /// What `config` writes while `events` runs. The time stamp of each line is checked and cut out.
-fn logged(config: &Config, events: impl FnOnce()) -> Vec<String> {
+pub(super) fn logged(config: &Config, events: impl FnOnce()) -> Vec<String> {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("application.log");
     let config = Config {
@@ -233,6 +233,7 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
     let events = || {
         tracing::debug!(
             target: "sirius_game::calls",
+            account = %"guest",
             attempt = 1_u32,
             bytes = 2_u64,
             cache_hits = 3_u64,
@@ -244,15 +245,19 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
             failover = true,
             job_id = %"job-1",
             listen = ?std::net::Ipv4Addr::LOCALHOST,
+            new_player = false,
             node = "peer-1",
             operation = Some("read"),
             profile = "default",
             region = "jp",
+            request_id = %"id-1",
+            route = "/servers",
             sdk_code = -7_i64,
             stage = "verify",
             status = 503_u16,
             target = "a1b2",
             total = 8_usize,
+            worker = "sdk_keepalive",
             "one {}", "event"
         );
         tracing::error!(
@@ -265,11 +270,12 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
         );
     };
     let fields = concat!(
-        r#"{"attempt":1,"bytes":2,"cache_hits":3,"completed":4,"cooldown_ms":5,"#,
+        r#"{"account":"guest","attempt":1,"bytes":2,"cache_hits":3,"completed":4,"cooldown_ms":5,"#,
         r#""error_code":"synthetic_failure","event":"synthetic","failed":6,"failover":true,"#,
-        r#""job_id":"job-1","listen":"127.0.0.1","message":"one event","node":"peer-1","#,
-        r#""operation":"read","profile":"default","region":"jp","sdk_code":-7,"stage":"verify","#,
-        r#""status":503,"target":"a1b2","total":8}"#,
+        r#""job_id":"job-1","listen":"127.0.0.1","message":"one event","new_player":false,"#,
+        r#""node":"peer-1","operation":"read","profile":"default","region":"jp","request_id":"id-1","#,
+        r#""route":"/servers","sdk_code":-7,"stage":"verify","status":503,"target":"a1b2","total":8,"#,
+        r#""worker":"sdk_keepalive"}"#,
     );
     assert_eq!(
         logged(&config, events),
