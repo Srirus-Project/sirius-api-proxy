@@ -9,8 +9,9 @@ use super::{
     config_sections::{self as sections, fields},
 };
 use crate::{
+    master_database::Config as Connection,
     registry_service::{Backend, Config},
-    tests::support::prepare_registry,
+    tests::support::{master_database_config, prepare_registry, standalone_registry_config},
 };
 use serde_json::{json, Value};
 
@@ -91,6 +92,30 @@ async fn registry_yaml_is_read_into_its_fields() {
             log.validate().unwrap();
         }
         assert!(prepare_registry(&config).is_ok(), "{}", config.listen);
+    }
+}
+/// The whole text is judged before the first secret is read, so a fault in it is named even when no
+/// variable is set.
+#[test]
+fn registry_yaml_is_judged_without_its_variables() {
+    let mut config = standalone_registry_config("master".into());
+    let mut connection = master_database_config();
+    config.token_env = "CONTRACT_REGISTRY_UNSET".into();
+    connection.password_env = "CONTRACT_REGISTRY_UNSET_PASSWORD".into();
+    let refusal = |connection: &Connection| {
+        let mut config = config.clone();
+        config.backend = Backend::Postgres {
+            connection: connection.clone(),
+        };
+        let refused = prepare_registry(&config).err();
+        (config.validate().is_ok(), refused.unwrap().to_string())
+    };
+    let missing = "invalid configuration: missing secret environment variable";
+    assert_eq!(refusal(&connection), (true, missing.into()));
+    let invalid = "invalid configuration: invalid standalone registry configuration";
+    for name in ["", "bad name!", &"A".repeat(129)] {
+        connection.password_env = name.into();
+        assert_eq!(refusal(&connection), (false, invalid.into()), "{name}");
     }
 }
 #[test]
