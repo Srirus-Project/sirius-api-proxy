@@ -2474,7 +2474,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "url",
  "uuid",
 ]
@@ -2512,7 +2511,6 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
- "tracing-subscriber",
  "url",
  "uuid",
  "yaml_serde",
@@ -2567,7 +2565,6 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-appender",
- "tracing-subscriber",
  "uuid",
  "yaml_serde",
 ]
@@ -2687,7 +2684,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "url",
  "yaml_serde",
 ]

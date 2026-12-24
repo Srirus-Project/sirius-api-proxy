@@ -10,7 +10,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sirius_master::fixtures::registry_scope;
-use sirius_testkit::{capture::Capture, http::peer_http_server};
+use sirius_testkit::{capture::logged, http::peer_http_server};
 use std::{
     collections::BTreeMap,
     future::pending,
@@ -21,7 +21,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::Barrier;
-use tracing::{instrument::WithSubscriber, Dispatch};
 
 const ACCEPTED: (StatusCode, &str) = (StatusCode::ACCEPTED, r#"{"status":"accepted"}"#);
 
@@ -175,18 +174,13 @@ async fn a_refused_notice_names_its_target_in_the_log() {
     });
     let (origin, server) = peer_http_server(app).await;
     let mut targets = targets(&origin, &["accepting", "refusing"], Duration::from_secs(20));
-    let logs = Capture::default();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time();
-    let subscriber: Dispatch = subscriber.with_writer(logs.clone()).finish().into();
-    // Without a second dispatcher a parallel test without a subscriber could switch the callsite off.
-    let _second = Dispatch::new(tracing_subscriber::registry());
     let hash = "a".repeat(64);
-    let delivery = targets.deliver(&hash).with_subscriber(subscriber);
-    assert!(matches!(delivery.await, Err(Error::Delivery)));
+    let (delivery, lines) = logged(targets.deliver(&hash)).await;
+    assert!(matches!(delivery, Err(Error::Delivery)));
     assert_eq!(
-        logs.text().trim(),
-        "WARN sirius_master_pipeline::notify::targets: \
-         Master notification was not accepted target=refusing"
+        lines,
+        ["WARN sirius_master_pipeline::notify::targets: \
+             Master notification was not accepted target=refusing"]
     );
     server.abort();
 }

@@ -9,20 +9,17 @@ use crate::{
 use sirius_core::{future::BoxFuture, region::Region};
 use sirius_master::fixtures::{master_fixture, registry_scope, remote_master_manifest};
 use sirius_testkit::{
-    capture::Capture,
     cdn::{cdn_fixture, cdn_reply},
     env::{master_key_env, TempEnv},
     game_server::Fixture,
 };
 use std::{
     collections::VecDeque,
-    future::Future,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::watch;
-use tracing::{instrument::WithSubscriber, Dispatch};
 
 /// The hub of a region that updates and publishes.
 pub(super) fn hub() -> Arc<PublicationHub> {
@@ -129,18 +126,6 @@ pub(super) async fn run_updater(
     MasterUpdater::test_timing(&mut updater, deadline, interval);
     updater.run(stopping).await;
     hub
-}
-
-/// The lines that `work` writes to the log.
-pub(super) async fn lines(work: impl Future<Output = ()>) -> Vec<String> {
-    let logs = Capture::default();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time();
-    let subscriber: Dispatch = subscriber.with_writer(logs.clone()).finish().into();
-    // Without a second dispatcher a parallel test without a subscriber could switch the callsite off.
-    let _second = Dispatch::new(tracing_subscriber::registry());
-    work.with_subscriber(subscriber).await;
-    let text = logs.text();
-    text.lines().map(|line| line.trim_start().into()).collect()
 }
 
 /// The version that [`cdn`] has, below `root` and without an asset version.

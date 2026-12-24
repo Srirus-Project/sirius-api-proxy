@@ -1,17 +1,14 @@
 //! Answers that contain what the protocol bundle does not define.
 
 use crate::{
-    tests::{
-        log::lines,
-        support::{client, config, copy_protocol_bundle, edit_version_proto, fixture, Reply},
-    },
+    tests::support::{client, config, copy_protocol_bundle, edit_version_proto, fixture, Reply},
     GameClient,
 };
 use prost_reflect::DescriptorPool;
 use serde_json::{json, Value};
 use sirius_core::rpc::{ANNOUNCEMENT, VERSION};
 use sirius_protocol::ProtocolBundle;
-use sirius_testkit::{game_server::framed, protocol::message};
+use sirius_testkit::{capture::lines, game_server::framed, protocol::message};
 use std::sync::Arc;
 
 /// A Version answer whose field 2 holds the text `SECRET`.

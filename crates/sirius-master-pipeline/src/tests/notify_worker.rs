@@ -1,12 +1,12 @@
 //! The worker that announces the installed snapshot.
 
-use super::support::{hub, lines};
+use super::support::hub;
 use crate::{
     notify::{Config, Settings, Worker},
     reconciler::PublicationStage,
 };
 use sirius_master::fixtures::{registry_fixture, registry_scope};
-use sirius_testkit::{env::TempEnv, http::peer_http_server};
+use sirius_testkit::{capture::lines, env::TempEnv, http::peer_http_server};
 use std::{path::Path, sync::Arc, time::Duration};
 
 fn notification_policy(origin: String) -> Config {

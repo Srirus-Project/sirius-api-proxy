@@ -1,17 +1,13 @@
 //! One SDK session per identity, shared by regions and kept across restarts.
 
 use crate::{
-    tests::{
-        log::lines,
-        support::{
-            count,
-            global::{global_config, global_pool, status, upstream, Upstream},
-            sdk::{
-                identity_file, sdk_mock, SdkMock, ACCESS_KEY, REFRESHED_ID_TOKEN, SDK_HTTP_ERROR,
-                UDID,
-            },
-            write_private, Fixture,
+    tests::support::{
+        count,
+        global::{global_config, global_pool, status, upstream, Upstream},
+        sdk::{
+            identity_file, sdk_mock, SdkMock, ACCESS_KEY, REFRESHED_ID_TOKEN, SDK_HTTP_ERROR, UDID,
         },
+        write_private, Fixture,
     },
     GameClient, GameSettings,
 };
@@ -22,6 +18,7 @@ use sirius_core::{
     region::Region,
     rpc::{PLAYER_DATA, PLAYER_LOGIN, SERVER_LIST, VERSION},
 };
+use sirius_testkit::capture::lines;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 /// A JWT-shaped `id_token` expiring `seconds` from now (payload `{"exp": ..}`).

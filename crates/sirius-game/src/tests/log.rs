@@ -10,21 +10,8 @@ use crate::{
 };
 use serde_json::json;
 use sirius_core::{region::Region, rpc::PLAYER_DATA};
-use sirius_testkit::capture::Capture;
-use std::{future::Future, time::Duration};
-use tracing::{instrument::WithSubscriber, Dispatch};
-
-/// The lines that `work` writes.
-pub(super) async fn lines(work: impl Future<Output = ()>) -> Vec<String> {
-    let logs = Capture::default();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time();
-    let subscriber: Dispatch = subscriber.with_writer(logs.clone()).finish().into();
-    // Without a second dispatcher a parallel test without a subscriber could switch the callsite off.
-    let _second = Dispatch::new(tracing_subscriber::registry());
-    work.with_subscriber(subscriber).await;
-    let text = logs.text();
-    text.lines().map(|line| line.trim_start().into()).collect()
-}
+use sirius_testkit::capture::lines;
+use std::time::Duration;
 
 #[tokio::test]
 async fn version_and_path_events_keep_their_names() {

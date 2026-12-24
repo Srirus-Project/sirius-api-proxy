@@ -2,26 +2,12 @@
 
 use super::seconds;
 use crate::listener::accept::{next_client, without_failures};
-use sirius_testkit::capture::Capture;
+use sirius_testkit::capture::{lines, logged};
 use std::{
-    future::{ready, Future},
+    future::ready,
     io::{self, ErrorKind},
 };
 use tokio::time::Instant;
-use tracing::{instrument::WithSubscriber, Dispatch};
-
-/// What `work` returns and the lines that it logs.
-async fn logged<T>(work: impl Future<Output = T>) -> (T, Vec<String>) {
-    let logs = Capture::default();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time();
-    let subscriber: Dispatch = subscriber.with_writer(logs.clone()).finish().into();
-    // Without a second dispatcher a parallel test without a subscriber could switch the callsite off.
-    let _second = Dispatch::new(tracing_subscriber::registry());
-    let result = work.with_subscriber(subscriber).await;
-    let text = logs.text();
-    let lines = text.lines().map(|line| line.trim_start().into()).collect();
-    (result, lines)
-}
 
 #[tokio::test(start_paused = true)]
 async fn a_failing_port_is_tried_every_second_and_logged_once() {
@@ -38,7 +24,7 @@ async fn a_failing_port_is_tried_every_second_and_logged_once() {
     ]
     .into_iter();
     let start = Instant::now();
-    let (_, lines) = logged(async {
+    let lines = lines(async {
         for (connection, elapsed) in [(1, 3), (2, 3), (3, 4)] {
             let next = without_failures(|| ready(answers.next().unwrap())).await;
             assert_eq!(next, connection);

@@ -1,10 +1,10 @@
 //! Maintenance is a state of the game: the updater waits for its end and nothing has failed.
 
-use super::support::{announced, cdn, lines, run_updater, update_settings, updater, with_password};
+use super::support::{announced, cdn, run_updater, update_settings, updater, with_password};
 use crate::{target::TargetError, update::UpdateError};
 use futures::FutureExt;
 use sirius_master::store::WriterLock;
-use sirius_testkit::cdn::cdn_fixture;
+use sirius_testkit::{capture::lines, cdn::cdn_fixture};
 
 const STARTED: &str = r#"WARN sirius_master_pipeline::update::worker: The game is under maintenance; Master update waits for its end event="master_update_maintenance_started""#;
 const ENDED: &str = r#"INFO sirius_master_pipeline::update::worker: The game no longer reports maintenance to the Master update event="master_update_maintenance_ended""#;

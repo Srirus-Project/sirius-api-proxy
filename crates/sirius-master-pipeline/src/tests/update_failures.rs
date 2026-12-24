@@ -1,9 +1,7 @@
 //! What the status document and the log say about a failed update: which part, why, and what is still
 //! known from before.
 
-use super::support::{
-    cdn, lines, run_updater, update_settings, updater, with_password, Announcement,
-};
+use super::support::{cdn, run_updater, update_settings, updater, with_password, Announcement};
 use crate::update::{MasterUpdater, Settings};
 use serde_json::{json, Value};
 use sirius_master::{
@@ -11,6 +9,7 @@ use sirius_master::{
     store::WriterLock,
 };
 use sirius_testkit::{
+    capture::lines,
     cdn::{cdn_fixture, cdn_reply},
     game_server::{Fixture, Reply},
 };

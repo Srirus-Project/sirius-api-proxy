@@ -1,6 +1,6 @@
 //! Synchronization from a Master owner: its deadline, and what it says about a failure.
 
-use super::support::{hub, lines};
+use super::support::hub;
 use crate::{
     fixtures::sync_policy,
     hub::PublicationHub,
@@ -19,7 +19,7 @@ use sirius_master::{
     published::{manifest, table},
     store::WriterLock,
 };
-use sirius_testkit::{env::TempEnv, http::peer_http_server};
+use sirius_testkit::{capture::lines, env::TempEnv, http::peer_http_server};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},

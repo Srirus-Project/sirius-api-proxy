@@ -41,5 +41,4 @@ hyper = { workspace = true, features = ["client", "http1", "http2"] }
 reqwest = { workspace = true, features = ["http2"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process", "rt-multi-thread", "test-util"] }
-tracing-subscriber.workspace = true
 yaml_serde.workspace = true
