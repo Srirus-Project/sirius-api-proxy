@@ -53,9 +53,9 @@ async fn a_download_repeats_only_what_may_recover() {
     let cdn = cdn_fixture(vec![cdn_reply(b"tables".to_vec())]).await;
     let result = network.download(&http, &cdn.url, None, 5).await;
     assert!(matches!(result, Err(DownloadError::TooLarge)));
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let url = format!("http://{}/table", closed.local_addr().unwrap());
-    drop(closed);
     let error = network.download(&http, &url, None, 5).await.unwrap_err();
     assert!(matches!(error, DownloadError::Interrupted));
     assert!(!format!("{error} {error:?}").contains("127.0.0.1"));

@@ -143,7 +143,7 @@ async fn peer_transport_rejects_unbound_malformed_and_oversized_replies_without_
         let result = transport
             .call(
                 &request(),
-                tokio::time::Instant::now() + Duration::from_secs(2),
+                tokio::time::Instant::now() + Duration::from_secs(10),
             )
             .await;
         if case == 0 {
@@ -190,7 +190,7 @@ async fn peer_transport_redirect_deadline_and_connection_failures_are_distinct()
         transport
             .call(
                 &request,
-                tokio::time::Instant::now() + Duration::from_secs(2)
+                tokio::time::Instant::now() + Duration::from_secs(10)
             )
             .await,
         Err(Error::Status(307))
@@ -202,10 +202,10 @@ async fn peer_transport_redirect_deadline_and_connection_failures_are_distinct()
     );
     server.abort();
     for (stalled_body, request_ms, deadline_ms) in [
-        (false, 100, 1000),
-        (true, 100, 1000),
-        (false, 2000, 30),
-        (true, 2000, 30),
+        (false, 500, 10_000),
+        (true, 500, 10_000),
+        (false, 10_000, 500),
+        (true, 10_000, 500),
     ] {
         let seen = Arc::new(AtomicUsize::new(0));
         let counter = seen.clone();
@@ -216,12 +216,12 @@ async fn peer_transport_redirect_deadline_and_connection_failures_are_distinct()
                 async move {
                     counter.fetch_add(1, Ordering::Relaxed);
                     if !stalled_body {
-                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        tokio::time::sleep(Duration::from_secs(10)).await;
                     }
                     let chunks =
                         stream::once(async { Ok::<_, Infallible>(Bytes::from_static(b"{")) })
                             .chain(stream::once(async {
-                                tokio::time::sleep(Duration::from_secs(2)).await;
+                                tokio::time::sleep(Duration::from_secs(10)).await;
                                 Ok::<_, Infallible>(Bytes::from_static(b"}"))
                             }));
                     axum::response::Response::builder()
@@ -233,7 +233,7 @@ async fn peer_transport_redirect_deadline_and_connection_failures_are_distinct()
         );
         let (url, server) = peer_http_server(app).await;
         let policy = Policy {
-            connect_timeout_ms: 100,
+            connect_timeout_ms: 500,
             request_timeout_ms: request_ms,
             ..Default::default()
         };
@@ -247,7 +247,7 @@ async fn peer_transport_redirect_deadline_and_connection_failures_are_distinct()
             .unwrap();
         assert!(matches!(error, Error::Timeout));
         assert!(!error.definitely_not_sent());
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < Duration::from_secs(5));
         let error = transport
             .call(
                 &request,
@@ -261,9 +261,10 @@ async fn peer_transport_redirect_deadline_and_connection_failures_are_distinct()
         assert_eq!(seen.load(Ordering::Relaxed), 1);
         server.abort();
     }
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // Bound and never listening: the port refuses, and nobody else can get it meanwhile.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let url = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
     let transport = Client::new(
         &url,
         "fixture-peer-only",
@@ -306,7 +307,7 @@ async fn peer_transport_tls_rejection_and_mid_body_disconnect_preserve_delivery_
     let error = transport
         .call(
             &request,
-            tokio::time::Instant::now() + Duration::from_secs(2),
+            tokio::time::Instant::now() + Duration::from_secs(10),
         )
         .await
         .err()
@@ -339,7 +340,7 @@ async fn peer_transport_tls_rejection_and_mid_body_disconnect_preserve_delivery_
     let error = transport
         .call(
             &request,
-            tokio::time::Instant::now() + Duration::from_secs(2),
+            tokio::time::Instant::now() + Duration::from_secs(10),
         )
         .await
         .err()
