@@ -11,10 +11,7 @@ use sirius_testkit::{
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-pub(crate) use sirius_testkit::{
-    global_game::{upstream, Upstream},
-    protocol::global_pool,
-};
+pub(crate) use sirius_testkit::global_game::{upstream, Upstream};
 
 fn login_config(sdk: &SdkMock) -> LoginConfig {
     LoginConfig {
@@ -42,7 +39,7 @@ pub(crate) fn global_config(region: Region, f: &Fixture, sdk: &SdkMock, identity
 
 pub(crate) struct Env {
     _dir: tempfile::TempDir,
-    pub(crate) sdk: SdkMock,
+    _sdk: SdkMock,
     pub(crate) script: Arc<Upstream>,
     pub(crate) f: Fixture,
     pub(crate) cfg: Config,
@@ -57,7 +54,7 @@ pub(crate) async fn env(region: Region) -> Env {
     let cfg = global_config(region, &f, &sdk, &identity);
     Env {
         _dir: dir,
-        sdk,
+        _sdk: sdk,
         script,
         f,
         cfg,

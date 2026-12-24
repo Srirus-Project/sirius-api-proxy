@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 # Hooks for the tests of other crates. Only dev-dependencies may enable it.
-test-support = []
+test-support = ["sirius-global-sdk/test-support"]
 
 [dependencies]
 sirius-core.workspace = true
@@ -43,13 +43,14 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+sirius-global-sdk = { workspace = true, features = ["test-support"] }
+sirius-protocol = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
 axum.workspace = true
 base64.workspace = true
 futures.workspace = true
-prost.workspace = true
-prost-reflect.workspace = true
+hyper = { workspace = true, features = ["server", "http2"] }
+prost-reflect = { workspace = true, features = ["serde"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
-tracing-subscriber = { workspace = true, features = ["env-filter"] }
 yaml_serde.workspace = true

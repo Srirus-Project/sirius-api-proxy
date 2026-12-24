@@ -1,0 +1,77 @@
+//! Failures of one account and the cooldowns that follow from them.
+use super::PoolPolicy;
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(super) struct Health {
+    /// Consecutive transient failures.
+    pub(super) failures: u32,
+    /// The part of `failures` charged as path-class faults during path streak `path_streak`;
+    /// withdrawn when that streak is attributed to the path (see [`crate::path_health`]).
+    path_failures: u32,
+    path_streak: u64,
+    /// Cooldown from a signal: AEGIS_*, CONCURRENT_DEVICE, the login interval or daily cap.
+    until: Option<Instant>,
+    /// Cooldown from reaching `failure_threshold`.
+    threshold_until: Option<Instant>,
+    pub(super) disabled: bool,
+}
+impl Health {
+    pub(super) fn cooldown_until(&self) -> Option<Instant> {
+        self.until.max(self.threshold_until)
+    }
+    /// Cools down for a signal, never shorter than an earlier signal asked for.
+    pub(super) fn cool_down(&mut self, until: Instant) {
+        self.until = Some(self.until.map_or(until, |current| current.max(until)));
+    }
+    pub(super) fn succeeded(&mut self) {
+        self.failures = 0;
+        self.path_failures = 0;
+        self.until = None;
+        self.threshold_until = None;
+    }
+    /// A transient failure; reaching the threshold cools the account down. `streak` marks a
+    /// path-class fault charged during that path streak.
+    pub(super) fn transient(&mut self, policy: &PoolPolicy, streak: Option<u64>) {
+        self.failures = self.failures.saturating_add(1);
+        if let Some(streak) = streak {
+            if self.path_streak != streak {
+                self.path_streak = streak;
+                self.path_failures = 0;
+            }
+            self.path_failures = self.path_failures.saturating_add(1);
+        }
+        if self.failures >= policy.failure_threshold {
+            self.threshold_until =
+                Some(Instant::now() + Duration::from_secs(policy.cooldown_seconds));
+        }
+    }
+    /// A path-class fault (timeout, transport, protocol, bare gRPC 14), paid as `charge` says.
+    pub(super) fn path_fault(&mut self, policy: &PoolPolicy, charge: Charge) {
+        if let Charge::Account { streak } = charge {
+            self.transient(policy, streak);
+        }
+    }
+    /// Withdraws the path-class failures charged during path streak `streak`, which has turned
+    /// out to be the path's fault. The threshold cooldown is lifted if the remaining failures
+    /// are below the threshold; signal cooldowns and `disabled` are never touched.
+    pub(super) fn revoke_path_failures(&mut self, streak: u64, policy: &PoolPolicy) {
+        if self.path_streak != streak || self.path_failures == 0 {
+            return;
+        }
+        self.failures = self.failures.saturating_sub(self.path_failures);
+        self.path_failures = 0;
+        if self.failures < policy.failure_threshold {
+            self.threshold_until = None;
+        }
+    }
+}
+/// Who pays for a path-class fault, decided by [`crate::path_health::PathHealth::charge`] when
+/// the call is reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Charge {
+    /// The account; `streak` is the path streak the fault belongs to, if one is in progress.
+    Account { streak: Option<u64> },
+    /// The shared path: the account is not charged.
+    Path,
+}

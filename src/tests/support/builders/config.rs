@@ -5,7 +5,6 @@ use crate::{
     tests::support::Fixture,
 };
 use serde_json::{json, Value};
-use sirius_internal::{executor::LocalExecutor, peer::Operation};
 use sirius_master_pipeline::hub::PublicationHub;
 use sirius_testkit::env::TempEnv;
 use std::{collections::BTreeMap, sync::Arc};
@@ -72,14 +71,6 @@ pub(crate) fn region_around(cfg: &Config, client: Arc<GameClient>) -> Arc<Region
 /// The hub of a region whose workers a test runs without its routes.
 pub(crate) fn publication_hub(cfg: &Config) -> Arc<PublicationHub> {
     Arc::new(PublicationHub::new(cfg.scope(), cfg.workers()))
-}
-
-/// A public read on this node, as a region without routing makes it.
-pub(crate) async fn public_call(
-    c: &Arc<GameClient>,
-    operation: Operation,
-) -> Result<Value, AppError> {
-    c.clone().run(&operation, None).await
 }
 
 pub(crate) fn account_config() -> Config {

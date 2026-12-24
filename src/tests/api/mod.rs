@@ -12,5 +12,6 @@ mod master_sync;
 mod node_routing;
 mod peer;
 mod players;
+mod secrets;
 mod service;
 mod table_admission;

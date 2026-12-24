@@ -12,8 +12,6 @@ pub mod resources;
 #[cfg(test)]
 mod tests;
 
-mod path_health;
-
 pub mod region;
 
 pub mod adapters;
@@ -28,8 +26,6 @@ pub mod sdk_keepalive;
 mod sdk_session;
 
 pub mod response_cache;
-
-mod transport;
 
 pub mod server;
 
