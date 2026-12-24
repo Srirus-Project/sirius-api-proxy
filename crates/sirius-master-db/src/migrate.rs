@@ -1,11 +1,11 @@
 //! The one-time migration of the committed file history into an empty scope.
 
-use crate::{publish::store_snapshot, schema, snapshot::Snapshot, Config, Error};
+use crate::{publish::store_snapshot, schema, snapshot::Snapshot, writer, Config, Error};
 use serde::{Deserialize, Serialize};
 use sirius_core::{digest::digest, scope::Scope};
 use sirius_master::history::{committed_history, History};
-use sqlx::{postgres::PgPoolOptions, PgPool, Row};
-use std::{path::Path, time::Duration};
+use sqlx::{PgPool, Row};
+use std::path::Path;
 
 /// The recorded migration. `changed` is false when an earlier run with the same plan wrote it.
 #[derive(Debug, Serialize, Deserialize)]
@@ -46,22 +46,10 @@ pub async fn migrate_history(
     .await
     .map_err(|_| Error::Snapshot)??;
     let source_sha256 = migration_plan_digest(&history)?;
-    let options = config.options()?;
-    let duration = Duration::from_secs(config.timeout_seconds);
-    tokio::time::timeout(duration, async {
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .acquire_timeout(duration)
-            .connect_with(options)
-            .await
-            .map_err(|_| Error::Database)?;
-        let result =
-            migrate_transaction(&pool, config.keep_snapshots, source, history, source_sha256).await;
-        pool.close().await;
-        result
+    writer::run(config, |pool| {
+        migrate_transaction(pool, config.keep_snapshots, source, history, source_sha256)
     })
     .await
-    .map_err(|_| Error::Timeout)?
 }
 
 /// Hash of a migration source plan, stored as the durable receipt in
@@ -126,25 +114,14 @@ fn publication_time(time: chrono::DateTime<chrono::Utc>) -> String {
 }
 
 async fn migrate_transaction(
-    pool: &PgPool,
+    pool: PgPool,
     keep: usize,
     source: &Path,
     history: History,
     source_sha256: String,
 ) -> Result<MigrationReceipt, Error> {
-    let mut tx = pool.begin().await.map_err(|_| Error::Database)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(7369726975731200)")
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| Error::Database)?;
-    sqlx::raw_sql(schema::TABLES)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| Error::Database)?;
-    sqlx::raw_sql(schema::MIGRATIONS)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| Error::Database)?;
+    let mut tx = schema::begin(&pool).await?;
+    schema::create_migrations(&mut tx).await?;
     let scope = schema::scope_key(&history.scope).map_err(|_| Error::Snapshot)?;
     let saved = sqlx::query("SELECT source_hash,head,publications,legacy_boundary FROM public.sirius_master_migrations WHERE scope=$1")
         .bind(&scope).fetch_optional(&mut *tx).await.map_err(|_| Error::Database)?;

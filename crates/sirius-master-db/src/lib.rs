@@ -13,6 +13,7 @@ mod publish;
 mod reader;
 mod schema;
 mod snapshot;
+mod writer;
 
 pub use config::Config;
 pub use error::Error;

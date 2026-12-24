@@ -1,11 +1,11 @@
 //! Publication: content, event, current pointer and retention in one transaction.
 
-use crate::{schema, snapshot::Snapshot, Config, Error};
+use crate::{schema, snapshot::Snapshot, writer, Config, Error};
 use serde::{Deserialize, Serialize};
 use sirius_core::scope::Scope;
 use sirius_master::published::PublishedManifest;
-use sqlx::{postgres::PgPoolOptions, PgPool, Postgres, Row, Transaction};
-use std::{path::Path, time::Duration};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use std::path::Path;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Receipt {
@@ -37,39 +37,14 @@ pub async fn publish(config: &Config, source: &Path, scope: Scope) -> Result<Rec
     let snapshot = tokio::task::spawn_blocking(move || Snapshot::verified(&source, scope, None))
         .await
         .map_err(|_| Error::Snapshot)??;
-    let options = config.options()?;
-    let duration = Duration::from_secs(config.timeout_seconds);
-    tokio::time::timeout(duration, async {
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .acquire_timeout(duration)
-            .connect_with(options)
-            .await
-            .map_err(|_| Error::Database)?;
-        let result = publish_snapshot(&pool, config.keep_snapshots, snapshot).await;
-        pool.close().await;
-        result
+    writer::run(config, |pool| {
+        publish_snapshot(pool, config.keep_snapshots, snapshot)
     })
     .await
-    .map_err(|_| Error::Timeout)?
 }
 
-async fn publish_snapshot(
-    pool: &PgPool,
-    keep: usize,
-    snapshot: Snapshot,
-) -> Result<Receipt, Error> {
-    let mut tx = pool.begin().await.map_err(|_| Error::Database)?;
-    // One transaction covers DDL, publication and retention. Shared database writers
-    // serialize to prevent concurrent initialization and stale retention decisions.
-    sqlx::query("SELECT pg_advisory_xact_lock(7369726975731200)")
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| Error::Database)?;
-    sqlx::raw_sql(schema::TABLES)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| Error::Database)?;
+async fn publish_snapshot(pool: PgPool, keep: usize, snapshot: Snapshot) -> Result<Receipt, Error> {
+    let mut tx = schema::begin(&pool).await?;
     let receipt = store_snapshot(&mut tx, keep, snapshot, None).await?;
     tx.commit().await.map_err(|_| Error::Database)?;
     Ok(receipt)
