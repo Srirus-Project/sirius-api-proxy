@@ -18,7 +18,7 @@ use sirius_core::{
     region::Region,
     rpc::{PLAYER_DATA, PLAYER_LOGIN},
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 /// A JWT-shaped `id_token` expiring `seconds` from now (payload `{"exp": ..}`).
 fn jwt(seconds: i64) -> String {
@@ -423,4 +423,36 @@ async fn sdk_keepalive_never_revalidates_a_refused_identity() {
     assert_eq!(status(&clients[0])["sdk_session"], "refused");
     assert_eq!(clients[0].sdk_keepalive().await, 0);
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 1);
+}
+
+#[tokio::test]
+async fn sdk_keepalive_does_not_wait_for_the_session_of_a_running_call() {
+    let d = shared(true).await;
+    d.start()[0].call(PLAYER_DATA, json!({})).await.unwrap();
+    age_state(&d, 21, false);
+    let clients = d.start();
+    let account = clients[0].accounts.lock().unwrap().find("hk-guest");
+    let account = account.unwrap();
+    let running = account.lock.lock().await;
+    let keepalive = clients[0].sdk_keepalive();
+    let revalidated = tokio::time::timeout(Duration::from_secs(10), keepalive).await;
+    assert_eq!(revalidated.unwrap(), 1);
+    drop(running);
+    // The login of the other region waits until nobody revalidates the identity any more, and
+    // then finds the result instead of asking the SDK once more.
+    age_state(&d, 21, false);
+    let clients = d.start();
+    let account = clients[0].accounts.lock().unwrap().find("hk-guest");
+    let account = account.unwrap();
+    let revalidating = account.global().unwrap().sdk.login.lock().await;
+    let login = clients[1].call(PLAYER_DATA, json!({}));
+    tokio::pin!(login);
+    let waited = tokio::time::timeout(Duration::from_millis(200), &mut login).await;
+    assert!(waited.is_err());
+    assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 2);
+    assert_eq!(count(&d.regions[1].1, PLAYER_LOGIN), 0);
+    drop(revalidating);
+    login.await.unwrap();
+    assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 3);
+    assert_eq!(count(&d.regions[1].1, PLAYER_LOGIN), 1);
 }

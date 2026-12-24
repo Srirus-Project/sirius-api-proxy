@@ -13,6 +13,7 @@ mod path_faults;
 mod path_health;
 mod player_login;
 mod protocol_reload;
+mod request_headers;
 mod response_cache;
 mod settings;
 mod snapshot;
