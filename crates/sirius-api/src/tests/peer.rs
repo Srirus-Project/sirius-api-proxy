@@ -7,18 +7,20 @@ use super::support::{
     Reply,
 };
 use crate::peer;
+use axum::response::IntoResponse;
 use serde_json::json;
 use sirius_core::{error::AppError, region::Region, rpc::VERSION};
 use sirius_game::GameClient;
+use sirius_http::error::ApiError;
 use sirius_internal::{
     executor::LocalExecutor,
     peer::{
-        client::{Client, Error, Policy},
+        client::{Client, Error, Policy, PRE_DISPATCH_STATUSES},
         Failure, Outcome, Request,
     },
 };
 use sirius_routing::fixtures::FakeExecutor;
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -346,4 +348,59 @@ async fn the_peer_route_offers_any_local_executor() {
         json!({"status": "success", "data": {"answer": 42}})
     );
     assert_eq!(node.ran(), [Some("a".repeat(64))]);
+}
+
+/// An error that has a pre-dispatch status on every other route is no exception: a caller would
+/// repeat the read on another node, although this one has already sent it.
+#[tokio::test]
+async fn an_execution_that_has_started_is_answered_with_200_whatever_its_error() {
+    let node = Arc::new(FakeExecutor::new(Ok(json!({}))));
+    let app = peer::router(node.clone(), "/internal/v1/peer", "peer".into());
+    let mut request = outgoing_peer_request();
+    request.identity = node.identity().unwrap();
+    let request = serde_json::to_value(request).unwrap();
+    let errors = [
+        AppError::NodeUnavailable,
+        AppError::PeerAccountUnavailable,
+        AppError::PeerIdentityMismatch,
+        AppError::UnsupportedRegionOperation,
+        AppError::ProtocolDefinition,
+        AppError::Config("synthetic"),
+        AppError::InvalidRequest,
+        AppError::Unauthorized,
+        AppError::Forbidden,
+        AppError::AuthUnavailable,
+        AppError::NotFound,
+        AppError::AccountUnavailable,
+        AppError::UpstreamUnavailable,
+        AppError::Timeout,
+        AppError::Transport,
+        AppError::Proxy,
+        AppError::Protocol,
+        AppError::Grpc(16),
+        AppError::Maintenance(14),
+        AppError::SnapshotUnavailable,
+        AppError::MasterUnavailable,
+    ];
+    let mut elsewhere = BTreeSet::new();
+    for (executed, error) in errors.into_iter().enumerate() {
+        elsewhere.insert(ApiError(error.clone()).into_response().status().as_u16());
+        node.set_answer(Err(error.clone()));
+        let response = peer_send(app.clone(), "peer", request.clone()).await;
+        assert_eq!(response.status(), 200, "{error}");
+        let reply = body(response).await;
+        assert_eq!(
+            reply["outcome"],
+            json!({"status": "failure", "kind": Failure::from(error.clone())}),
+            "{error}"
+        );
+        let maintenance = matches!(error, AppError::Maintenance(_));
+        assert_eq!(reply["observation"]["maintenance"], maintenance, "{error}");
+        assert_eq!(node.ran().len(), executed + 1);
+    }
+    // Several of them do have such a status where the error itself is the answer.
+    let refusals = elsewhere
+        .iter()
+        .filter(|s| PRE_DISPATCH_STATUSES.contains(s));
+    assert_eq!(refusals.collect::<Vec<_>>(), [&400, &401, &404, &422]);
 }
