@@ -29,7 +29,7 @@ use sirius_testkit::{
     game_server::{fixture, Reply},
     http::peer_http_server,
     locks::POSTGRES_TEST_LOCK,
-    replies::maintenance_reply,
+    replies::{grpc_reply, maintenance_reply},
 };
 use std::sync::Arc;
 
@@ -97,6 +97,7 @@ async fn updater_status_documents_are_recorded() {
         version(),
         version(),
         version(),
+        grpc_reply("13"),
         maintenance_reply("2"),
         unanswered,
     ])
@@ -112,6 +113,8 @@ async fn updater_status_documents_are_recorded() {
     reports.keep("unchanged").await;
     updater.update_once().await.unwrap_err();
     reports.keep("failed").await;
+    updater.update_once().await.unwrap_err();
+    reports.keep("maintenance").await;
     begin(updater.update_once()).await;
     reports.keep("running").await;
     reports.check("updater");

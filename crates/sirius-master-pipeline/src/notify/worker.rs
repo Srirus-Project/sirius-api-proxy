@@ -38,13 +38,13 @@ impl Worker {
         let directory = self.directory.clone();
         let scope = self.scope.clone();
         let hash = tokio::task::spawn_blocking(move || {
-            let document = manifest(&directory, None, scope).map_err(|_| Error::Delivery)?;
+            let document = manifest(&directory, None, scope).map_err(|_| Error::Snapshot)?;
             let manifest: PublishedManifest =
-                serde_json::from_slice(&document.bytes).map_err(|_| Error::Delivery)?;
+                serde_json::from_slice(&document.bytes).map_err(|_| Error::Snapshot)?;
             Ok::<_, Error>(manifest.content_sha256)
         })
         .await
-        .map_err(|_| Error::Delivery)??;
+        .map_err(|_| Error::Snapshot)??;
         self.targets.deliver(&hash).await
     }
     pub async fn run(self, shutdown: watch::Receiver<bool>) {
@@ -54,8 +54,9 @@ impl Worker {
 }
 impl PublicationStage for Worker {
     async fn pass(&mut self) {
-        if self.reconcile().await.is_err() {
+        if let Err(error) = self.reconcile().await {
             tracing::warn!(
+                error_code = error.code(),
                 "Master notification reconciliation incomplete; retrying on next interval"
             );
         }

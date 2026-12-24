@@ -60,3 +60,63 @@ may appear as a transport failure and retry within the configured bound.
 
 This configuration also applies to the one-shot `master-update` command and each region's own
 background updater. It does not configure asset-updater downloads or S3 publication.
+
+## Status of the Master workers
+
+Three internal routes show what the Master workers of a region do. They only read; none starts a pass.
+
+| Route | Worker |
+| --- | --- |
+| `GET /internal/v1/master-data/updater` | The updater or, with `mode: sync`, the synchronization from an owner |
+| `GET /internal/v1/master-data/git` | [Git publication](MASTER_REGISTRY.md) |
+| `GET /internal/v1/master-data/database` | [PostgreSQL publication](MASTER_DATABASE.md) |
+
+`status` is one of:
+
+| `status` | Meaning |
+| --- | --- |
+| `disabled`, `pending` | The region has no such worker, or it has not started yet. There are no other keys |
+| `running` | A pass is at work |
+| `ready` | The last pass succeeded, also when there was nothing new |
+| `failed` | The last pass failed; the next one is the retry |
+| `maintenance` | The game is under maintenance (updater only) |
+| `stopped` | The service is ending (Git and PostgreSQL only) |
+
+Beside the keys of its worker, every document of a worker that has started says:
+
+| Key | Meaning |
+| --- | --- |
+| `last_checked_at` | When the last pass ended, whatever its result |
+| `last_success_at` | When the last successful pass ended. A running or failed pass keeps it |
+| `consecutive_failures` | Failed passes since then |
+| `last_error` | `step`, `code` and time (`at`) of the last failure, or null. A success keeps it, so compare `at` with `last_success_at` |
+| `maintenance_since` | The first pass that found the maintenance. It stays until the game announces a version again, also when a pass fails in between. Absent when there is none |
+
+All of it is kept in memory and starts again with the process. `step` is where a pass stopped, also at
+its deadline: `lock` (waiting for the write lock of the directory), `version` (asking the game),
+`manifest`, `download`, `decode` (decrypting and verifying the tables) or `publish`. Git and PostgreSQL
+have only `publish`. `code` never contains a path, an address or a part of an answer. Git and PostgreSQL
+show it as `error_code`, too; the codes of the updater and the synchronization are:
+
+| `code` | Meaning |
+| --- | --- |
+| `target_unavailable` | The game could not be reached, refused the call or announced no usable version, or no credential fits the announced CDN |
+| `request_failed` | The CDN could not be reached, or the owner gave no usable answer |
+| `http_status` | The CDN refused; `error` has the HTTP status |
+| `timeout` | The deadline of the whole pass is over |
+| `source_changed` | The version, the CDN or the content of the owner changed during the pass |
+| `invalid_format` | A manifest or a table is not what this release knows, such as an unknown field |
+| `integrity` | Size or hash of a table are not those of the manifest, or the manifest of the owner is not one of this region, environment and platform |
+| `decryption` | The table does not open with `key_hex_env` and `iv_hex_env` |
+| `size_limit` | A file is larger than allowed |
+| `writer_busy` | Another process writes to `master_directory` |
+| `storage` | Reading or writing `master_directory` failed, for example because the disk is full |
+| `not_found`, `invalid_key`, `configuration`, `internal` | Not expected in a running worker |
+
+Maintenance is not a failure. The updater asks for the version in its interval as before, contacts no CDN,
+keeps the installed snapshot and counts nothing. The log has one `master_update_maintenance_started` and
+one `master_update_maintenance_ended`, however long it takes. A pass that fails before the game has
+announced a version, for example because the game cannot be reached or another process writes, is a
+failure and does not end the maintenance. `Master update failed` has the code as
+`error_code`, the step as `stage` and an HTTP `status` of the CDN if there is one; `master_sync_failed`
+has the first two.

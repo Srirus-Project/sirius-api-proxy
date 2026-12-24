@@ -3,9 +3,9 @@
 use crate::{
     hub::PublicationHub,
     reconciler::{reconcile, PublicationStage},
+    status::Publications,
 };
 use serde::Deserialize;
-use serde_json::json;
 use sirius_core::{error::AppError, region::Region, scope::Scope};
 use sirius_master_db as db;
 use std::{
@@ -52,7 +52,7 @@ pub struct Worker {
     source: PathBuf,
     scope: Scope,
     hub: Arc<PublicationHub>,
-    last_success: Option<db::Receipt>,
+    status: Publications<db::Receipt>,
 }
 impl Worker {
     pub fn new(settings: Settings, hub: Arc<PublicationHub>) -> Result<Self, AppError> {
@@ -67,35 +67,18 @@ impl Worker {
             source: directory,
             scope,
             hub,
-            last_success: None,
+            status: Publications::default(),
         })
     }
     pub async fn update_once(&mut self) -> Result<db::Receipt, db::Error> {
-        self.hub
-            .record_database(json!({"status":"running","last_success":self.last_success}));
+        self.hub.record_database(self.status.running());
         let result = db::publish(&self.config.connection, &self.source, self.scope.clone()).await;
-        match &result {
-            Ok(receipt) => {
-                self.last_success = Some(receipt.clone());
-                self.hub.record_database(json!({"status":"ready","checked_at":chrono::Utc::now(),"last_success":receipt}));
-            }
-            Err(error) => {
-                let code = match error {
-                    db::Error::NotFound => "not_found",
-                    db::Error::InvalidRequest => "invalid_request",
-                    db::Error::Config => "configuration",
-                    db::Error::Secret => "secret_unavailable",
-                    db::Error::Snapshot => "snapshot",
-                    db::Error::Database => "database_operation",
-                    db::Error::Timeout => "timeout",
-                    db::Error::Integrity => "integrity",
-                };
-                self.hub.record_database(json!({"status":"failed","checked_at":chrono::Utc::now(),"error_code":code,"last_success":self.last_success}));
-                tracing::warn!(
-                    error_code = code,
-                    "Master database publication failed; installed Master is unchanged"
-                );
-            }
+        self.hub.record_database(self.status.settle(&result, code));
+        if let Err(error) = &result {
+            tracing::warn!(
+                error_code = code(error),
+                "Master database publication failed; installed Master is unchanged"
+            );
         }
         result
     }
@@ -113,7 +96,19 @@ impl PublicationStage for Worker {
         self.hub.installed_for_database().await;
     }
     fn stopped(&mut self) {
-        self.hub
-            .record_database(json!({"status":"stopped","last_success":self.last_success}));
+        self.hub.record_database(self.status.stopped());
+    }
+}
+/// Stable: alerts select these.
+fn code(error: &db::Error) -> &'static str {
+    match error {
+        db::Error::NotFound => "not_found",
+        db::Error::InvalidRequest => "invalid_request",
+        db::Error::Config => "configuration",
+        db::Error::Secret => "secret_unavailable",
+        db::Error::Snapshot => "snapshot",
+        db::Error::Database => "database_operation",
+        db::Error::Timeout => "timeout",
+        db::Error::Integrity => "integrity",
     }
 }

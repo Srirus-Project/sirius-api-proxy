@@ -9,15 +9,20 @@ use crate::{
 use sirius_core::{future::BoxFuture, region::Region};
 use sirius_master::fixtures::{master_fixture, registry_scope, remote_master_manifest};
 use sirius_testkit::{
+    capture::Capture,
     cdn::{cdn_fixture, cdn_reply},
     env::{master_key_env, TempEnv},
     game_server::Fixture,
 };
 use std::{
     collections::VecDeque,
+    future::Future,
     path::Path,
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tokio::sync::watch;
+use tracing::{instrument::WithSubscriber, Dispatch};
 
 /// The hub of a region that updates and publishes.
 pub(super) fn hub() -> Arc<PublicationHub> {
@@ -87,6 +92,55 @@ pub(super) fn updater(
     let hub = hub();
     let updater = MasterUpdater::new(settings, script(announcements), hub.clone()).unwrap();
     (updater, hub)
+}
+
+/// Makes these announcements and stops the service when it is asked for another one.
+struct Finite {
+    script: Mutex<VecDeque<Announcement>>,
+    stop: watch::Sender<bool>,
+}
+impl MasterTargetSource for Finite {
+    fn current(&self) -> BoxFuture<'_, Announcement> {
+        let next = self.script.lock().unwrap().pop_front();
+        Box::pin(async move {
+            match next {
+                Some(announcement) => announcement,
+                None => {
+                    self.stop.send_replace(true);
+                    std::future::pending().await
+                }
+            }
+        })
+    }
+}
+/// Runs the worker of an updater, as the service does, until it has seen all announcements.
+pub(super) async fn run_updater(
+    settings: Settings,
+    announcements: Vec<Announcement>,
+) -> Arc<PublicationHub> {
+    let hub = hub();
+    let (stop, stopping) = watch::channel(false);
+    let source = Finite {
+        script: Mutex::new(announcements.into()),
+        stop,
+    };
+    let mut updater = MasterUpdater::new(settings, Box::new(source), hub.clone()).unwrap();
+    let (deadline, interval) = (Duration::from_secs(30), Duration::from_millis(1));
+    MasterUpdater::test_timing(&mut updater, deadline, interval);
+    updater.run(stopping).await;
+    hub
+}
+
+/// The lines that `work` writes to the log.
+pub(super) async fn lines(work: impl Future<Output = ()>) -> Vec<String> {
+    let logs = Capture::default();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).without_time();
+    let subscriber: Dispatch = subscriber.with_writer(logs.clone()).finish().into();
+    // Without a second dispatcher a parallel test without a subscriber could switch the callsite off.
+    let _second = Dispatch::new(tracing_subscriber::registry());
+    work.with_subscriber(subscriber).await;
+    let text = logs.text();
+    text.lines().map(|line| line.trim_start().into()).collect()
 }
 
 /// The version that [`cdn`] has, below `root` and without an asset version.

@@ -1,7 +1,10 @@
 //! What an updater reads from the CDN of its region, and with which authorization.
 use super::{MasterUpdateConfig, UpdateError};
-use crate::target::MasterTarget;
-use sirius_master::{limits::MAX_MANIFEST, manifest::Manifest};
+use crate::{
+    status::{Position, Step},
+    target::MasterTarget,
+};
+use sirius_master::{error::MasterError, limits::MAX_MANIFEST, manifest::Manifest};
 use sirius_net::{authorization::CdnAuthorization, download::Network};
 use std::path::Path;
 
@@ -61,27 +64,30 @@ impl Cdn {
         &self,
         target: &MasterTarget,
         output: &Path,
+        position: &Position,
     ) -> Result<tempfile::TempDir, UpdateError> {
+        position.enter(Step::Manifest);
         let bytes = self.file(target, MANIFEST, MAX_MANIFEST).await?;
         let manifest = Manifest::parse(&bytes)?;
         if manifest.version != target.version {
             return Err(UpdateError::Changed);
         }
+        position.enter(Step::Download);
         tokio::fs::create_dir_all(output)
             .await
-            .map_err(|_| UpdateError::Master)?;
+            .map_err(MasterError::Io)?;
         let encrypted = tempfile::Builder::new()
             .prefix(".master-download-")
             .tempdir_in(output)
-            .map_err(|_| UpdateError::Master)?;
+            .map_err(MasterError::Io)?;
         tokio::fs::write(encrypted.path().join(MANIFEST), bytes)
             .await
-            .map_err(|_| UpdateError::Master)?;
+            .map_err(MasterError::Io)?;
         for entry in &manifest.files {
             let bytes = self.file(target, &entry.name, entry.size).await?;
             tokio::fs::write(encrypted.path().join(&entry.name), bytes)
                 .await
-                .map_err(|_| UpdateError::Master)?;
+                .map_err(MasterError::Io)?;
         }
         Ok(encrypted)
     }

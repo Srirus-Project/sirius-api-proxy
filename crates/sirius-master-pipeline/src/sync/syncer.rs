@@ -1,9 +1,14 @@
 //! One pass of the synchronization: pin, compare, load, verify, ask again, install.
-use super::{owner::Owner, Error, Settings};
-use crate::hub::PublicationHub;
+use super::{error::Fault, owner::Owner, Error, Settings};
+use crate::{
+    hub::PublicationHub,
+    status::{Cause, Failure, Outcome, Position, Progress, Step},
+};
+use chrono::Utc;
 use serde_json::{json, Value};
 use sirius_core::{digest::digest, error::AppError, scope::Scope};
 use sirius_master::{
+    error::MasterError,
     import::prepare_registry,
     published::{manifest, table, table_intact, PublishedManifest},
     retention::{retain, Retention},
@@ -22,7 +27,8 @@ pub struct Syncer {
     scope: Scope,
     output: PathBuf,
     pub(super) hub: Option<Arc<PublicationHub>>,
-    gate: Mutex<()>,
+    /// Held during a pass, so there is never more than one.
+    progress: Mutex<Progress>,
     timeout: Duration,
     pub(super) interval: Duration,
     retention: Option<Retention>,
@@ -66,43 +72,66 @@ impl Syncer {
             scope,
             output,
             hub,
-            gate: Mutex::new(()),
+            progress: Default::default(),
             timeout: Duration::from_secs(policy.timeout_seconds),
             interval: Duration::from_secs(policy.interval_seconds),
             retention,
         }))
     }
     pub async fn update_once(&self) -> Result<Value, Error> {
+        self.check().await.map_err(|failure| failure.error)
+    }
+    /// [`Self::update_once`] with the cause of a failure.
+    pub(super) async fn check(&self) -> Result<Value, Failure<Error>> {
         let deadline = Instant::now() + self.timeout;
-        let mut result = tokio::time::timeout_at(deadline, async {
-            let _gate = self.gate.lock().await;
-            if let Some(hub) = &self.hub {
-                hub.record_update(json!({"mode":"sync","status":"running"}));
-            }
-            self.update(deadline).await
-        })
-        .await
-        .unwrap_or(Err(Error::Timeout));
-        // Retention follows the settled result, outside the sync deadline, under the gate
-        // so a concurrent pass waits instead of finding the writer lock busy.
+        let position = Position::default();
+        let failure = |fault: Fault| Failure {
+            cause: Cause {
+                step: position.step(),
+                code: fault.code(),
+            },
+            error: fault.into(),
+        };
+        // The pass that holds the lock keeps the status when this one waits in vain.
+        let mut progress = tokio::time::timeout_at(deadline, self.progress.lock())
+            .await
+            .map_err(|_| failure(Error::Timeout.into()))?;
+        self.report(&progress, json!({"status":"running"}));
+        let mut result = tokio::time::timeout_at(deadline, self.update(deadline, &position))
+            .await
+            .unwrap_or(Err(Error::Timeout.into()))
+            .map_err(failure);
+        // Retention follows the settled result, outside the sync deadline. A concurrent pass waits
+        // for it instead of finding the writer lock busy.
         if let Ok(value) = &mut result {
-            let _gate = self.gate.lock().await;
             if let Some(pruned) = retain(&self.output, self.retention).await {
                 value["pruned_snapshots"] = json!(pruned);
             }
         }
-        if let Some(hub) = &self.hub {
-            hub.record_update(match &result {
-                Ok(value) => {
-                    json!({"mode":"sync","status":"ready","completed_at":chrono::Utc::now(),"result":value})
-                }
-                Err(error) => json!({"mode":"sync","status":"failed","error":error.to_string()}),
-            });
-        }
+        let completed = Utc::now();
+        let (document, outcome) = match &result {
+            Ok(value) => (
+                json!({"status":"ready","completed_at":completed,"result":value}),
+                Outcome::Success,
+            ),
+            Err(Failure { error, cause }) => (
+                json!({"status":"failed","error":error.to_string()}),
+                Outcome::Failure(*cause),
+            ),
+        };
+        progress.settle(completed, outcome);
+        self.report(&progress, document);
         result
     }
-    async fn update(&self, deadline: Instant) -> Result<Value, Error> {
+    fn report(&self, progress: &Progress, mut document: Value) {
+        if let Some(hub) = &self.hub {
+            document["mode"] = json!("sync");
+            hub.record_update(progress.describe(document));
+        }
+    }
+    async fn update(&self, deadline: Instant, position: &Position) -> Result<Value, Fault> {
         let writer = WriterLock::acquire(&self.output)?;
+        position.enter(Step::Manifest);
         let target = self.owner.manifest(&self.scope).await?;
         let output = self.output.clone();
         let scope = self.scope.clone();
@@ -120,30 +149,34 @@ impl Syncer {
             (writer, current, unchanged)
         })
         .await
-        .map_err(|_| Error::Storage)?;
+        .map_err(|_| Fault::Internal)?;
         if unchanged {
             return Ok(json!({"action":"unchanged","content_sha256":target.content_sha256}));
         }
+        position.enter(Step::Download);
         let Staged {
             directory,
             downloaded,
             reused,
         } = self.stage(&target, current.as_ref()).await?;
+        position.enter(Step::Decode);
         let pinned = target.clone();
         // The blocking worker owns staging and writer even if the awaiting future is cancelled.
         // It cannot switch CURRENT: only this caller publishes after the final owner check.
         let (writer, prepared) =
             tokio::task::spawn_blocking(move || (writer, prepare_registry(directory, &pinned)))
                 .await
-                .map_err(|_| Error::Storage)?;
+                .map_err(|_| Fault::Internal)?;
         let prepared = prepared?;
+        position.enter(Step::Manifest);
         let latest = self.owner.manifest(&self.scope).await?;
         if latest.content_sha256 != target.content_sha256 {
-            return Err(Error::Changed);
+            return Err(Error::Changed.into());
         }
         if Instant::now() >= deadline {
-            return Err(Error::Timeout);
+            return Err(Error::Timeout.into());
         }
+        position.enter(Step::Publish);
         let receipt = prepared.publish(&self.output)?;
         drop(writer);
         Ok(
@@ -155,11 +188,11 @@ impl Syncer {
         &self,
         target: &PublishedManifest,
         current: Option<&PublishedManifest>,
-    ) -> Result<Staged, Error> {
+    ) -> Result<Staged, Fault> {
         let directory = tempfile::Builder::new()
             .prefix(".master-sync-")
             .tempdir_in(&self.output)
-            .map_err(|_| Error::Storage)?;
+            .map_err(MasterError::Io)?;
         let mut downloaded = 0usize;
         let mut reused = 0usize;
         for file in &target.files {
@@ -171,11 +204,11 @@ impl Syncer {
                 self.owner.table(&target.snapshot, file).await?
             };
             if bytes.len() as u64 != file.size || digest(&bytes) != file.sha256 {
-                return Err(Error::Integrity);
+                return Err(Error::Integrity.into());
             }
             tokio::fs::write(directory.path().join(&file.name), bytes)
                 .await
-                .map_err(|_| Error::Storage)?;
+                .map_err(MasterError::Io)?;
         }
         Ok(Staged {
             directory,
@@ -188,7 +221,7 @@ impl Syncer {
         &self,
         current: Option<&PublishedManifest>,
         file: &File,
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<Vec<u8>>, Fault> {
         let Some(current) = current.filter(|current| current.files.contains(file)) else {
             return Ok(None);
         };
@@ -202,7 +235,7 @@ impl Syncer {
             document.ok().map(|document| document.bytes)
         })
         .await
-        .map_err(|_| Error::Storage)
+        .map_err(|_| Fault::Internal)
     }
 }
 /// The manifest of the installed snapshot. One that cannot be read counts as none.

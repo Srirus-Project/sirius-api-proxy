@@ -2687,6 +2687,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
  "yaml_serde",
 ]

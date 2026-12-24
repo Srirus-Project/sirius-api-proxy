@@ -1,15 +1,20 @@
 //! Repeats the synchronization in its interval and whenever an owner announces something.
 use super::Syncer;
-use crate::reconciler::{reconcile, PublicationStage};
+use crate::{
+    reconciler::{reconcile, PublicationStage},
+    status::Failure,
+};
 use std::sync::Arc;
 use tokio::sync::watch;
 
 struct Stage(Arc<Syncer>);
 impl PublicationStage for Stage {
     async fn pass(&mut self) {
-        if self.0.update_once().await.is_err() {
+        if let Err(Failure { cause, .. }) = self.0.check().await {
             tracing::warn!(
-                error_code = "master_sync_failed",
+                event = "master_sync_failed",
+                error_code = cause.code,
+                stage = cause.step.name(),
                 "Master sync failed; installed snapshot retained"
             );
         }

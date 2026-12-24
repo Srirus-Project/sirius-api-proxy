@@ -63,13 +63,13 @@ the fields `event` and `error_code`, or match every target that begins with `sir
 | `node` | The name of a node in the configuration, never its origin |
 | `cooldown_ms` | How long a node or a path to the game is left alone |
 | `failover` | Whether the next node is asked after a failure |
-| `status` | An HTTP status, for example that of a peer, as a number |
+| `status` | An HTTP status, for example that of a peer or of the CDN, as a number |
 | `definition` | The message or enum type of the game that has something unknown |
 | `number` | The number of the unknown field or enum value |
 | `wire_type` | How an unknown field was encoded, for example `length_delimited` |
 | `profile` | The profile of an asset dispatch |
 | `target` | The start of the digest of a dispatch destination, or the name of a notification target |
-| `stage` | The step of an asset dispatch |
+| `stage` | The step of an asset dispatch, or of a Master update or synchronization |
 | `listen` | The address that the service listens on |
 | `total` | A number of things, such as the configured nodes |
 | `operation` | Permitted, not written at present |
@@ -119,7 +119,7 @@ name itself, its own value is written.
   `registry_owner` and `registry_notify`.
 
 ```json
-{"timestamp":"2026-12-01T08:00:00.000Z","level":"WARN","target":"sirius_master_pipeline::sync::worker","queue_dropped_records":0,"fields":{"error_code":"master_sync_failed","message":"Master sync failed; installed snapshot retained","region":"hk","worker":"master_sync"}}
+{"timestamp":"2026-12-01T08:00:00.000Z","level":"WARN","target":"sirius_master_pipeline::sync::worker","queue_dropped_records":0,"fields":{"error_code":"request_failed","event":"master_sync_failed","message":"Master sync failed; installed snapshot retained","region":"hk","stage":"manifest","worker":"master_sync"}}
 ```
 
 One-shot commands have no such context.

@@ -2,69 +2,121 @@
   "database": {
     "failed_first": {
       "checked_at": "<time>",
+      "consecutive_failures": 1,
       "error_code": "snapshot",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "snapshot",
+        "step": "publish"
+      },
       "last_success": null,
+      "last_success_at": null,
       "status": "failed"
     },
     "pending": {
       "status": "pending"
     },
     "running": {
+      "consecutive_failures": 0,
+      "last_checked_at": null,
+      "last_error": null,
       "last_success": null,
+      "last_success_at": null,
       "status": "running"
     },
     "stopped": {
+      "consecutive_failures": 1,
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "snapshot",
+        "step": "publish"
+      },
       "last_success": null,
+      "last_success_at": null,
       "status": "stopped"
     }
   },
   "database_published": {
     "changed": {
       "checked_at": "<time>",
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": null,
       "last_success": {
         "bytes": 72,
         "changed": true,
         "content_sha256": null,
         "tables": 2
       },
+      "last_success_at": "<time>",
       "status": "ready"
     },
     "failed": {
       "checked_at": "<time>",
+      "consecutive_failures": 1,
       "error_code": "snapshot",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "snapshot",
+        "step": "publish"
+      },
       "last_success": {
         "bytes": 72,
         "changed": false,
         "content_sha256": null,
         "tables": 2
       },
+      "last_success_at": "<time>",
       "status": "failed"
     },
     "stopped": {
+      "consecutive_failures": 1,
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "snapshot",
+        "step": "publish"
+      },
       "last_success": {
         "bytes": 72,
         "changed": false,
         "content_sha256": null,
         "tables": 2
       },
+      "last_success_at": "<time>",
       "status": "stopped"
     },
     "unchanged": {
       "checked_at": "<time>",
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": null,
       "last_success": {
         "bytes": 72,
         "changed": false,
         "content_sha256": null,
         "tables": 2
       },
+      "last_success_at": "<time>",
       "status": "ready"
     }
   },
   "git": {
     "failed_first": {
       "checked_at": "<time>",
+      "consecutive_failures": 1,
       "error_code": "snapshot",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "snapshot",
+        "step": "publish"
+      },
       "last_success": null,
+      "last_success_at": null,
       "status": "failed"
     },
     "pending": {
@@ -72,36 +124,68 @@
     },
     "ready": {
       "checked_at": "<time>",
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "snapshot",
+        "step": "publish"
+      },
       "last_success": {
         "changed": true,
         "commit": "<commit>",
         "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
         "remote_verified": false
       },
+      "last_success_at": "<time>",
       "status": "ready"
     },
     "running": {
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "snapshot",
+        "step": "publish"
+      },
       "last_success": {
         "changed": true,
         "commit": "<commit>",
         "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
         "remote_verified": false
       },
+      "last_success_at": "<time>",
       "status": "running"
     },
     "stopped": {
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "snapshot",
+        "step": "publish"
+      },
       "last_success": {
         "changed": true,
         "commit": "<commit>",
         "content_sha256": "9b0439f1dfccb70240da4ce81127b475d09dc1480cc38ce74160c2d89488a905",
         "remote_verified": false
       },
+      "last_success_at": "<time>",
       "status": "stopped"
     }
   },
   "sync": {
     "failed": {
+      "consecutive_failures": 1,
       "error": "Master owner request failed",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "request_failed",
+        "step": "manifest"
+      },
+      "last_success_at": "<time>",
       "mode": "sync",
       "status": "failed"
     },
@@ -109,11 +193,19 @@
       "status": "pending"
     },
     "running": {
+      "consecutive_failures": 0,
+      "last_checked_at": null,
+      "last_error": null,
+      "last_success_at": null,
       "mode": "sync",
       "status": "running"
     },
     "unchanged": {
       "completed_at": "<time>",
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": null,
+      "last_success_at": "<time>",
       "mode": "sync",
       "result": {
         "action": "unchanged",
@@ -123,6 +215,10 @@
     },
     "updated": {
       "completed_at": "<time>",
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": null,
+      "last_success_at": "<time>",
       "mode": "sync",
       "result": {
         "action": "updated",
@@ -145,19 +241,55 @@
   "updater": {
     "failed": {
       "completed_at": "<time>",
+      "consecutive_failures": 1,
       "error": "Master version or approved CDN credential is unavailable",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "target_unavailable",
+        "step": "version"
+      },
+      "last_success_at": "<time>",
       "started_at": "<time>",
       "status": "failed"
+    },
+    "maintenance": {
+      "completed_at": "<time>",
+      "consecutive_failures": 1,
+      "error": "the game is under maintenance",
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "target_unavailable",
+        "step": "version"
+      },
+      "last_success_at": "<time>",
+      "maintenance_since": "<time>",
+      "started_at": "<time>",
+      "status": "maintenance"
     },
     "pending": {
       "status": "pending"
     },
     "running": {
+      "consecutive_failures": 1,
+      "last_checked_at": "<time>",
+      "last_error": {
+        "at": "<time>",
+        "code": "target_unavailable",
+        "step": "version"
+      },
+      "last_success_at": "<time>",
+      "maintenance_since": "<time>",
       "started_at": "<time>",
       "status": "running"
     },
     "unchanged": {
       "completed_at": "<time>",
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": null,
+      "last_success_at": "<time>",
       "result": {
         "action": "unchanged",
         "current": {
@@ -176,6 +308,10 @@
     },
     "updated": {
       "completed_at": "<time>",
+      "consecutive_failures": 0,
+      "last_checked_at": "<time>",
+      "last_error": null,
+      "last_success_at": "<time>",
       "result": {
         "action": "updated",
         "receipt": {

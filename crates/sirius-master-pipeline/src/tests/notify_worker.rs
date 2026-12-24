@@ -1,7 +1,10 @@
 //! The worker that announces the installed snapshot.
 
-use super::support::hub;
-use crate::notify::{Config, Settings, Worker};
+use super::support::{hub, lines};
+use crate::{
+    notify::{Config, Settings, Worker},
+    reconciler::PublicationStage,
+};
 use sirius_master::fixtures::{registry_fixture, registry_scope};
 use sirius_testkit::{env::TempEnv, http::peer_http_server};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -106,6 +109,26 @@ async fn master_notification_worker_retries_failed_targets_without_rolling_back_
         .unwrap();
     bad_server.abort();
     good_server.abort();
+}
+
+#[tokio::test]
+async fn an_incomplete_reconciliation_is_logged_with_its_code() {
+    let (_root, _, output, _) = registry_fixture();
+    let refusing = axum::Router::new();
+    let (origin, server) = peer_http_server(refusing).await;
+    let policy = notification_policy(origin);
+    let line = |code: &str| {
+        format!(
+            r#"WARN sirius_master_pipeline::notify::worker: Master notification reconciliation incomplete; retrying on next interval error_code="{code}""#
+        )
+    };
+    let mut notifier = worker(&policy, &output);
+    let refused = lines(async { notifier.pass().await }).await;
+    assert_eq!(refused.last(), Some(&line("delivery_incomplete")));
+    std::fs::remove_file(output.join("CURRENT")).unwrap();
+    let unreadable = lines(async { notifier.pass().await }).await;
+    assert_eq!(unreadable, [line("snapshot")]);
+    server.abort();
 }
 
 #[tokio::test]

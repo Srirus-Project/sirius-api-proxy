@@ -84,9 +84,11 @@ async fn regions_that_fail_at_the_same_time_are_told_apart() {
     events.sort_by_key(|event| event["region"].as_str().unwrap().to_owned());
     let failed = |region: Region| {
         json!({
-            "error_code": "master_sync_failed",
+            "error_code": "request_failed",
+            "event": "master_sync_failed",
             "message": "Master sync failed; installed snapshot retained",
             "region": region.name(),
+            "stage": "manifest",
             "worker": "master_sync",
         })
     };

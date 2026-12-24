@@ -3,11 +3,14 @@
 
 mod git_config;
 mod git_worker;
+mod maintenance;
 mod notify_delivery;
 mod notify_worker;
 mod reconciler;
+mod status;
 mod support;
 mod sync;
 mod update;
+mod update_failures;
 mod update_network;
 mod update_targets;

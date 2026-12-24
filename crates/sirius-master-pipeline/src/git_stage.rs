@@ -3,9 +3,9 @@
 use crate::{
     hub::PublicationHub,
     reconciler::{reconcile, PublicationStage},
+    status::Publications,
 };
 use serde::Deserialize;
-use serde_json::json;
 use sirius_core::{error::AppError, region::Region, scope::Scope};
 use sirius_master_git as git;
 use std::{
@@ -91,7 +91,7 @@ pub struct Worker {
     source: PathBuf,
     scope: Scope,
     hub: Arc<PublicationHub>,
-    last_success: Option<git::Receipt>,
+    status: Publications<git::Receipt>,
 }
 impl Worker {
     pub fn new(settings: Settings, hub: Arc<PublicationHub>) -> Result<Self, AppError> {
@@ -106,12 +106,11 @@ impl Worker {
             source: directory,
             scope,
             hub,
-            last_success: None,
+            status: Publications::default(),
         })
     }
     pub async fn update_once(&mut self) -> Result<git::Receipt, git::Error> {
-        self.hub
-            .record_git(json!({"status":"running","last_success":self.last_success}));
+        self.hub.record_git(self.status.running());
         let result = match &self.config.remote {
             Some(remote) => {
                 git::publish_with_options(
@@ -135,33 +134,12 @@ impl Worker {
                 .await
             }
         };
-        match &result {
-            Ok(receipt) => {
-                self.last_success = Some(receipt.clone());
-                self.hub.record_git(json!({"status":"ready","checked_at":chrono::Utc::now(),"last_success":receipt}));
-            }
-            Err(error) => {
-                let code = match error {
-                    git::Error::CommitConfig => "commit_config",
-                    git::Error::Ownership => "ownership",
-                    git::Error::Locked => "locked",
-                    git::Error::Snapshot => "snapshot",
-                    git::Error::RemoteConfig => "remote_config",
-                    git::Error::RemoteChanged => "remote_history",
-                    git::Error::Git => "git_operation",
-                    git::Error::LayoutConfig => "layout_config",
-                    git::Error::AssetVersion => "asset_version_unavailable",
-                    // Produced only by the explicit `master-git-adopt` command, never here.
-                    git::Error::NotAdoptable => "not_adoptable",
-                    // Rejected by `Config::validate` before the worker starts.
-                    git::Error::TimeoutConfig => "timeout_config",
-                };
-                self.hub.record_git(json!({"status":"failed","checked_at":chrono::Utc::now(),"error_code":code,"last_success":self.last_success}));
-                tracing::warn!(
-                    error_code = code,
-                    "Master Git publication failed; installed Master is unchanged"
-                );
-            }
+        self.hub.record_git(self.status.settle(&result, code));
+        if let Err(error) = &result {
+            tracing::warn!(
+                error_code = code(error),
+                "Master Git publication failed; installed Master is unchanged"
+            );
         }
         result
     }
@@ -179,7 +157,24 @@ impl PublicationStage for Worker {
         self.hub.installed_for_git().await;
     }
     fn stopped(&mut self) {
-        self.hub
-            .record_git(json!({"status":"stopped","last_success":self.last_success}));
+        self.hub.record_git(self.status.stopped());
+    }
+}
+/// Stable: alerts select these.
+fn code(error: &git::Error) -> &'static str {
+    match error {
+        git::Error::CommitConfig => "commit_config",
+        git::Error::Ownership => "ownership",
+        git::Error::Locked => "locked",
+        git::Error::Snapshot => "snapshot",
+        git::Error::RemoteConfig => "remote_config",
+        git::Error::RemoteChanged => "remote_history",
+        git::Error::Git => "git_operation",
+        git::Error::LayoutConfig => "layout_config",
+        git::Error::AssetVersion => "asset_version_unavailable",
+        // Produced only by the explicit `master-git-adopt` command, never here.
+        git::Error::NotAdoptable => "not_adoptable",
+        // Rejected by `Config::validate` before the worker starts.
+        git::Error::TimeoutConfig => "timeout_config",
     }
 }

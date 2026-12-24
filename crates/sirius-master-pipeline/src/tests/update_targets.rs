@@ -3,12 +3,8 @@
 use super::support::{
     announced, anonymous_update_settings, cdn, update_settings, updater, with_password,
 };
-use crate::{
-    target::{MasterTarget, TargetError},
-    update::UpdateError,
-};
+use crate::{target::MasterTarget, update::UpdateError};
 use futures::FutureExt;
-use sirius_testkit::cdn::cdn_fixture;
 
 #[tokio::test]
 async fn the_updater_installs_what_its_source_announces_and_wakes_the_publishers() {
@@ -31,35 +27,6 @@ async fn the_updater_installs_what_its_source_announces_and_wakes_the_publishers
     assert_eq!(updater.update_once().await.unwrap()["action"], "unchanged");
     assert!(hub.installed_for_git().now_or_never().is_none());
     assert_eq!(cdn.received.lock().unwrap().len(), 2);
-}
-
-/// Maintenance has an error of its own. Who reads the status document sees the text of before.
-#[tokio::test]
-async fn maintenance_is_told_apart_but_the_status_text_stays() {
-    let root = tempfile::tempdir().unwrap();
-    let cdn = cdn_fixture(vec![]).await;
-    let (updater, hub) = updater(
-        update_settings(&cdn.url, root.path()),
-        vec![
-            Err(TargetError::Maintenance),
-            Err(TargetError::Unavailable),
-            // Announced, but without a password for its CDN.
-            Ok(announced(&cdn.url, None)),
-        ],
-    );
-    for maintenance in [true, false, false] {
-        let error = updater.update_once().await.unwrap_err();
-        assert_eq!(matches!(error, UpdateError::Maintenance), maintenance);
-        assert_eq!(matches!(error, UpdateError::Target), !maintenance);
-        let status = hub.update_status();
-        assert_eq!(status["status"], "failed");
-        assert_eq!(
-            status["error"],
-            "Master version or approved CDN credential is unavailable"
-        );
-    }
-    assert!(cdn.received.lock().unwrap().is_empty());
-    assert!(hub.installed_for_notices().now_or_never().is_none());
 }
 
 #[tokio::test]

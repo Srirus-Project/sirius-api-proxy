@@ -13,7 +13,7 @@ use sirius_testkit::{
     cdn::{cdn_fixture, cdn_reply},
     game_server::{fixture, framed, paths, wait_for_requests, Reply},
     protocol::message,
-    replies::{global_version_reply, grpc_reply},
+    replies::{global_version_reply, grpc_reply, maintenance_reply},
 };
 use std::sync::Arc;
 
@@ -145,7 +145,12 @@ async fn remote_master_errors_preserve_installed_snapshot_and_clean_staging() {
                 .is_err(),
             "{mode}"
         );
-        assert_eq!(c.hub.update_status()["status"], "failed");
+        let status = if mode == "maintenance" {
+            "maintenance"
+        } else {
+            "failed"
+        };
+        assert_eq!(c.hub.update_status()["status"], status, "{mode}");
         assert_eq!(
             std::fs::read_to_string(root.path().join("CURRENT")).unwrap(),
             original.snapshot,
@@ -156,6 +161,29 @@ async fn remote_master_errors_preserve_installed_snapshot_and_clean_staging() {
             assert!(cdn.received.lock().unwrap().is_empty());
         }
     }
+}
+
+/// The game refuses the call, or says it beside an answer that is complete.
+#[tokio::test]
+async fn both_signs_of_maintenance_hold_the_update_without_a_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let cdn = cdn_fixture(vec![]).await;
+    let game = fixture(vec![
+        maintenance_reply("14"),
+        Reply::version().header("x-sirius-error-code", "UNDER_MAINTENANCE"),
+        grpc_reply("14"),
+    ])
+    .await;
+    let cfg = remote_master_config(&cdn, root.path());
+    let region = api_region(&game, cfg.clone());
+    let updater = master_updater(&cfg, &region).unwrap();
+    for (status, failures) in [("maintenance", 0), ("maintenance", 0), ("failed", 1)] {
+        assert!(updater.update_once().await.is_err());
+        let document = region.hub.update_status();
+        assert_eq!(document["status"], status);
+        assert_eq!(document["consecutive_failures"], failures);
+    }
+    assert!(cdn.received.lock().unwrap().is_empty());
 }
 
 /// Announcements that the game refuses, and a password that nobody configured, arrive between the

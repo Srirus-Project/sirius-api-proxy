@@ -10,8 +10,20 @@ use std::time::Duration;
 pub enum Error {
     #[error("invalid Master notification destination or hint")]
     Config,
+    #[error("installed Master snapshot could not be read")]
+    Snapshot,
     #[error("Master notification delivery failed")]
     Delivery,
+}
+impl Error {
+    /// For the log.
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::Config => "configuration",
+            Self::Snapshot => "snapshot",
+            Self::Delivery => "delivery_incomplete",
+        }
+    }
 }
 
 /// One consumer's delivery state. A restart may resend the current hint safely.
