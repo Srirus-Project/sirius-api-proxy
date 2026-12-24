@@ -1,5 +1,5 @@
 //! Where the Master workers of one region meet: what each of them reports, and who wakes whom.
-use crate::status::StatusDocument;
+use crate::status::{StatusDocument, Tally};
 use serde_json::{json, Value};
 use sirius_core::{error::AppError, scope::Scope};
 use sirius_internal::hint::UpdateHint;
@@ -16,6 +16,15 @@ pub struct Workers {
     pub database: bool,
 }
 
+/// A worker that reports to the hub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Worker {
+    Update,
+    Sync,
+    Git,
+    Database,
+}
+
 /// What is known about a worker before it reports.
 fn unreported(present: bool) -> StatusDocument {
     let status = if present { "pending" } else { "disabled" };
@@ -29,7 +38,7 @@ fn unreported(present: bool) -> StatusDocument {
 /// snapshot, so there is nothing to queue.
 pub struct PublicationHub {
     scope: Scope,
-    has_sync: bool,
+    workers: Workers,
     update: StatusDocument,
     git: StatusDocument,
     database: StatusDocument,
@@ -42,7 +51,7 @@ impl PublicationHub {
     pub fn new(scope: Scope, workers: Workers) -> Self {
         Self {
             scope,
-            has_sync: workers.sync,
+            workers,
             // A region has at most one of the two that install snapshots.
             update: unreported(workers.update || workers.sync),
             git: unreported(workers.git),
@@ -86,10 +95,28 @@ impl PublicationHub {
         self.database.get()
     }
 
+    /// How far each worker of the region has come. Those that it does not have are not there.
+    pub fn tallies(&self) -> impl Iterator<Item = (Worker, Tally)> + '_ {
+        let Workers {
+            update,
+            sync,
+            git,
+            database,
+        } = self.workers;
+        let all = [
+            (update, Worker::Update, &self.update),
+            (sync, Worker::Sync, &self.update),
+            (git, Worker::Git, &self.git),
+            (database, Worker::Database, &self.database),
+        ];
+        let present = all.into_iter().filter(|(present, ..)| *present);
+        present.map(|(_, worker, document)| (worker, Tally::read(&document.get())))
+    }
+
     /// Takes the announcement of an owner. It only wakes the synchronization, which fetches and
     /// verifies the manifest itself.
     pub fn request_sync(&self, hint: &UpdateHint) -> Result<(), AppError> {
-        if !self.has_sync {
+        if !self.workers.sync {
             return Err(AppError::MasterUnavailable);
         }
         if hint.scope != self.scope
@@ -300,5 +327,32 @@ mod tests {
             }),
             ["disabled", "disabled", "pending"]
         );
+    }
+
+    #[test]
+    fn only_the_workers_of_the_region_have_a_tally() {
+        let tallies = |workers| {
+            let hub = PublicationHub::new(scope(), workers);
+            let failed = |n| json!({"status":"failed","consecutive_failures":n});
+            hub.record_update(failed(1));
+            hub.record_git(failed(2));
+            hub.record_database(failed(3));
+            let tallies = hub.tallies();
+            Vec::from_iter(tallies.map(|(worker, tally)| (worker, tally.consecutive_failures)))
+        };
+        let none = Workers::default();
+        assert_eq!(tallies(none), []);
+        let update = Workers {
+            update: true,
+            git: true,
+            ..none
+        };
+        assert_eq!(tallies(update), [(Worker::Update, 1), (Worker::Git, 2)]);
+        let sync = Workers {
+            sync: true,
+            database: true,
+            ..none
+        };
+        assert_eq!(tallies(sync), [(Worker::Sync, 1), (Worker::Database, 3)]);
     }
 }

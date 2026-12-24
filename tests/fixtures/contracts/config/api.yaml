@@ -29,6 +29,8 @@ http_compression:
   enabled: true
 metrics:
   token_env: CONTRACT_METRICS_TOKEN
+region_health:
+  access: internal
 regions:
   jp:
     region: jp
@@ -297,6 +299,8 @@ http_compression:
   enabled: true
 metrics:
   token_env: CONTRACT_SINGLE_METRICS_TOKEN
+region_health:
+  access: public
 region: jp
 environment: contract
 endpoint: https://game.example.invalid

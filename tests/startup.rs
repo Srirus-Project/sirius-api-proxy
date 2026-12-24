@@ -502,6 +502,34 @@ async fn registry_serve_starts_and_answers() {
     assert_eq!(get(address, "/api/v1/master-data/manifest").await.0, 401);
 }
 
+/// Both files have the section at their root, and only it opens the route.
+#[tokio::test]
+async fn a_service_tells_the_health_of_its_region_when_configured() {
+    for (service, worker) in [
+        (Service::Api, "master_update"),
+        (Service::Registry, "master_sync"),
+    ] {
+        for (access, expected) in [(None, 404), (Some("internal"), 401), (Some("public"), 200)] {
+            let directory = tempfile::tempdir().unwrap();
+            let remote = TcpListener::bind(ANY_PORT).unwrap();
+            let mut config = service.config(remote.local_addr().unwrap());
+            if let Some(access) = access {
+                config["region_health"] = json!({ "access": access });
+            }
+            let (_program, address) = service.start(directory.path(), config, &[]).await;
+            let (status, body) = get(address, "/health/regions").await;
+            assert_eq!(status, expected, "{service:?} {access:?}");
+            if status == 200 {
+                let health: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(health["status"], "ok");
+                let region = &health["regions"]["hk"];
+                assert_eq!(region["state"], "not_observed");
+                assert_eq!(region["workers"][worker]["consecutive_failures"], 0);
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sigterm_ends_a_service_with_a_busy_worker_and_status_zero() {

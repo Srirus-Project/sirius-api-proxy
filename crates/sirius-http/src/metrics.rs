@@ -6,7 +6,6 @@ use axum::{
         header::{CACHE_CONTROL, CONTENT_TYPE},
         HeaderValue,
     },
-    middleware,
     routing::get,
     Router,
 };
@@ -65,10 +64,5 @@ pub fn router(token: String, scrape: Scrape) -> Router {
         (CACHE_CONTROL, HeaderValue::from_static("no-store")),
     ];
     let answer = move || async move { (headers, scrape().await) };
-    Router::new()
-        .route("/metrics", get(answer))
-        .route_layer(middleware::from_fn_with_state(
-            Arc::<str>::from(token),
-            bearer::authorize,
-        ))
+    bearer::protect(Router::new().route("/metrics", get(answer)), token)
 }

@@ -2,7 +2,6 @@
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
-    middleware,
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
@@ -11,7 +10,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sirius_dispatch::control::{Control, Error};
 use sirius_http::bearer;
-use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,26 +25,20 @@ struct Adoption {
 type Answer = Result<Json<Value>, StatusCode>;
 
 pub fn router(control: Control, prefix: &str, token: String) -> Router {
-    Router::new().nest(
-        prefix,
-        Router::new()
-            .route("/status", get(status))
-            .route("/entries", get(list))
-            .route("/entries/{key}", get(detail))
-            .route(
-                "/entries/{key}/archive",
-                post(archive).layer(DefaultBodyLimit::max(4096)),
-            )
-            .route(
-                "/entries/{key}/adopt",
-                post(adopt).layer(DefaultBodyLimit::max(4096)),
-            )
-            .route_layer(middleware::from_fn_with_state(
-                Arc::<str>::from(token),
-                bearer::authorize,
-            ))
-            .with_state(control),
-    )
+    let routes = Router::new()
+        .route("/status", get(status))
+        .route("/entries", get(list))
+        .route("/entries/{key}", get(detail))
+        .route(
+            "/entries/{key}/archive",
+            post(archive).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/entries/{key}/adopt",
+            post(adopt).layer(DefaultBodyLimit::max(4096)),
+        )
+        .with_state(control);
+    Router::new().nest(prefix, bearer::protect(routes, token))
 }
 fn refusal(error: Error) -> StatusCode {
     match error {

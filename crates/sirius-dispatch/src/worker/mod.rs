@@ -11,7 +11,7 @@ use crate::{
     config::{Settings, Target},
     control::{
         command::{channel, handle, Command},
-        summarize, Control, DispatchStatus, ObservationStatus,
+        summarize, Control, DispatchStatus, ObservationStatus, SHUTDOWN,
     },
     failure::FailureCode,
     jobs,
@@ -177,8 +177,10 @@ impl Worker {
     fn publish(&self, change: impl FnOnce(&mut DispatchStatus)) {
         let (entries, failed_by_code) = summarize(&self.outbox, self.capacity, &self.refusals);
         self.meter.ledger(&entries, &failed_by_code);
+        let given_up = self.given_up();
         self.status.send_modify(|s| {
             change(s);
+            s.progress.given_up = given_up;
             s.updated_at = chrono::Utc::now();
             s.entries = entries;
             s.failed_by_code = failed_by_code;
@@ -192,7 +194,7 @@ impl Worker {
     async fn cycles(&mut self, stop: &mut watch::Receiver<bool>) -> &'static str {
         loop {
             if *stop.borrow() {
-                return "shutdown";
+                return SHUTDOWN;
             }
             let began = Instant::now();
             self.publish(|s| {
@@ -201,14 +203,14 @@ impl Worker {
                 s.next_cycle_at = None;
             });
             let snapshot =
-                tokio::select! {r=self.source.refresh()=>r,_=stop.changed()=>return "shutdown"};
+                tokio::select! {r=self.source.refresh()=>r,_=stop.changed()=>return SHUTDOWN};
             let observation = self.record(snapshot);
             let observed = observation.result;
             self.publish(|s| {
                 s.status = "reconciling";
                 s.last_observation = Some(observation);
             });
-            let result = tokio::select! {r=self.reconcile()=>r,_=stop.changed()=>return "shutdown"};
+            let result = tokio::select! {r=self.reconcile()=>r,_=stop.changed()=>return SHUTDOWN};
             let outcome = self.outcome(observed, result.is_ok());
             self.meter.run(outcome, began.elapsed());
             if result.is_err() {
@@ -223,12 +225,13 @@ impl Worker {
             self.publish(|s| {
                 let now = chrono::Utc::now();
                 s.status = "idle";
+                s.progress.settle(outcome);
                 s.cycle_started_at = None;
                 s.last_cycle_at = Some(now);
                 s.next_cycle_at = Some(now + chrono::TimeDelta::seconds(interval as i64));
             });
             if self.pause(stop).await.is_break() {
-                return "shutdown";
+                return SHUTDOWN;
             }
         }
     }

@@ -53,4 +53,5 @@ pub use settings::{
     protocol_directory, GameSettings, ResourceSnapshotConfig, UpstreamConfig,
     DEFAULT_PROTOCOL_DIRECTORY,
 };
+pub use status::Health;
 pub use version::AnnouncedMaster;

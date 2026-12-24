@@ -475,16 +475,26 @@ These generic capabilities are intentionally not restored in their original form
    never fall back to each other and no production deployment reads Master data from PostgreSQL yet,
    so a breaker would only turn a 503 after 5 s into an immediate 503. An expired read answers the
    existing 503 `master_unavailable`. Publication, import and migration keep `timeout_seconds`.
-18. **Dispatch worker health is an internal status route, not `/health`.** The original reports a
-   failed mirror or updater push as `degraded` in its always-200 `/health`, with a closed-set reason
-   instead of Git error text (`Haruki-Sekai-API@9a53714:src/registry/http.rs:115-131`,
+18. **Worker health has internal status routes and an optional region document, not `/health`.** The
+   original reports a failed mirror or updater push as `degraded` in its always-200 `/health`, with a
+   closed-set reason instead of Git error text (`Haruki-Sekai-API@9a53714:src/registry/http.rs:115-131`,
    `Haruki-Sekai-API@9a53714:src/updater/sync.rs:69-99`). Sirius keeps `/health` a liveness check.
    The asset dispatch worker publishes its state through a watch channel to
    `GET /internal/v1/asset-dispatch/status` under the internal token
    (`crates/sirius-dispatch/src/control/status.rs`, `crates/sirius-api/src/dispatch.rs`): always
    200, independent of the command queue, readable after the worker stopped, and made only of
    timestamps, counts, the recorded resource version and closed-set codes. Unknown persisted failure
-   codes count as `other`. No field is added.
+   codes count as `other`.
+   Since the release after 1.3.7 the optional root section `region_health` (`access`: `public` or
+   `internal`) adds `GET /health/regions` ([HEALTH.md](HEALTH.md)) with what the original now also has
+   at `/health` (`Haruki-Sekai-API@128fbd9:src/api/routes.rs:51-96`): always 200, `ok` or `degraded`,
+   and here with reasons from a closed set (`crates/sirius-http/src/health/regions.rs`). The game
+   access of each region, the Master workers, the dispatcher and the owner of a registry are in it,
+   the workers with their failures in a row and their last success. Differences: a worker counts as
+   failing after three failures in a row, not after one; a maintenance and a region without traffic are
+   shown and are not degraded; no address, path or version is in the answer; the route has a name of
+   its own and exists only when configured. It is not called `/health/ready`, because a restart or
+   another node helps against none of its reasons.
 19. **File snapshot retention follows the committed chain, is bounded below and is off by default.**
    The original keeps the newest `MANIFEST_SNAPSHOTS_KEPT = 20` manifest snapshots per region,
    chosen by scanning the snapshot directory and sorting by mtime, and deletes the rest
@@ -519,11 +529,13 @@ These generic capabilities are intentionally not restored in their original form
 21. **`/health` uptime counts from `main()` and stays liveness only.** The original starts its
    `uptime_secs` clock when the API router is built and reports it only on the API server
    (`Haruki-Sekai-API@9a53714:src/api/routes.rs:20-44`). Sirius records a monotonic `Instant` as the
-   first statement of `main()` (`src/main.rs`, `crates/sirius-http/src/health.rs` `mark_started`),
+   first statement of `main()` (`src/main.rs`, `crates/sirius-http/src/health/mod.rs` `mark_started`),
    so the value includes configuration loading and bind time, and shares one `health::body` across
    the single-profile, multi-region and registry servers (`crates/sirius-registry/src/service.rs`).
    The body is exactly `status`, `service`, `version` and `uptime_secs`: no wall-clock start time
-   and no readiness, account, Master or upstream state. No field is added.
+   and no readiness, account, Master or upstream state. `region_health` does not change it: what a
+   region can do is only at `/health/regions` (see 18), so a health check that restarts the service
+   keeps its meaning.
 22. **JP `PLAYER_NOT_FOUND` answers 404 only on `profile`, on gRPC 2 or 7, from static evidence.**
    The original passes the upstream status and body through to the caller
    (`Haruki-Sekai-API@9a53714:src/api/apis.rs:57-69`). Sirius never echoes upstream bodies or
@@ -675,6 +687,7 @@ re-checked against the current code; the 1.2.1 additions are listed field by fie
 | Global identity file (1.2.1, `crates/sirius-global-sdk/src/identity.rs`, `crates/sirius-global-sdk/src/device.rs`) | `schema`, `sdk.{uid, access_key, id_token, mid}`, `players.<region>.expected_player_id`, `device.{udid, model, pf_ver, dp, net, operators, adid, lang, time_zone, isRoot}`, `device.unity_{device_model, operating_system, device_id}` | `crates/sirius-global-sdk/src/identity.rs`, `crates/sirius-game/src/login/player_login.rs`, `crates/sirius-global-sdk/src/device.rs`, `crates/sirius-global-sdk/src/signing.rs`, `crates/sirius-game/src/login/account.rs` |
 | `http_compression` (1.3.0, `crates/sirius-http/src/compression.rs`) | `enabled` | `compression::wrap`, called by `router::public` (`crates/sirius-api/src/router.rs`) with the root value chosen in `src/config/deployment.rs`, and by `crates/sirius-registry/src/service.rs` ([Decision 24](#decisions)) |
 | `metrics` (after 1.3.7, `crates/sirius-http/src/metrics.rs`) | `token_env` | Read by `src/config/credentials/mod.rs`, or by `crates/sirius-registry/src/config.rs` for the registry; the route is added in `src/assembly/mod.rs` and in `crates/sirius-registry/src/service.rs` ([METRICS.md](METRICS.md)) |
+| `region_health` (after 1.3.7, `crates/sirius-http/src/health/regions.rs`) | `access` | `src/assembly/mod.rs` and `crates/sirius-registry/src/service.rs` add the route; `crates/sirius-registry/src/config.rs` requires an `owner` for `internal` ([Decision 18](#decisions)) |
 | `MultiConfig` (`src/config/deployment.rs`) | all; `regions` accepts the deprecated `tw` key (1.2.1) | `src/config/deployment.rs`, `src/assembly/mod.rs`, `src/config/load.rs` |
 | Registry `Config`, `Backend` and `owner` (`crates/sirius-registry/src/config.rs`) | all | `crates/sirius-registry/src/service.rs`, `crates/sirius-registry/src/owner.rs`, `src/cli/registry.rs`; `owner.retention` (1.3.0) is passed to `Syncer::standalone` (`crates/sirius-registry/src/owner.rs`) and requires `source` (`crates/sirius-registry/src/config.rs`) |
 | `master-db-*` `Import` (`crates/sirius-master-db/src/import.rs`) | `source`, `scope`, `database` | `src/cli/database.rs` |

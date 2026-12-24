@@ -1,6 +1,6 @@
 //! What every status document says about the passes of its worker.
 
-use crate::status::{Cause, Outcome, Progress, Step};
+use crate::status::{Cause, Outcome, Progress, Step, Tally};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{json, Value};
 use sirius_testkit::contracts::recorded_json;
@@ -67,6 +67,32 @@ fn progress_tells_the_last_check_the_last_success_and_the_last_error() {
     assert_eq!(document["consecutive_failures"], 0);
     assert_eq!(document["last_error"]["at"], json!(at(7)));
     assert!(document.get("maintenance_since").is_none());
+}
+
+#[test]
+fn a_tally_is_the_same_from_the_progress_and_from_its_document() {
+    let mut progress = Progress::default();
+    let outcomes = [
+        (Outcome::Failure(CAUSE), (1, None)),
+        (Outcome::Maintenance, (1, None)),
+        (Outcome::Changed, (0, Some(at(2)))),
+        (Outcome::Failure(CAUSE), (1, Some(at(2)))),
+        (Outcome::Held, (1, Some(at(2)))),
+        (Outcome::Failure(CAUSE), (2, Some(at(2)))),
+        (Outcome::Unchanged, (0, Some(at(6)))),
+    ];
+    for (minute, (outcome, (consecutive_failures, last_success_at))) in (0..).zip(outcomes) {
+        progress.settle(at(minute), outcome);
+        let expected = Tally {
+            consecutive_failures,
+            last_success_at,
+        };
+        assert_eq!(progress.tally(), expected, "{minute}");
+        let document = progress.describe(json!({"status":"any"}));
+        assert_eq!(Tally::read(&document), expected, "{minute}");
+    }
+    // Before the first pass.
+    assert_eq!(Tally::read(&json!({"status":"pending"})), Tally::default());
 }
 
 /// The keys that release 1.3.7 had in the recorded documents. The root package compares these with

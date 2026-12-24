@@ -1,9 +1,13 @@
 //! The running worker, and what it refuses at the start.
 
-use super::{settings, snapshot};
+use super::{settings, snapshot, with_failed_delivery, Script};
 use crate::{
-    config::Settings, control::DispatchStatus, fixtures::NoSnapshots, outbox::Outbox,
-    source::SnapshotSource, worker::Worker,
+    config::Settings,
+    control::{DispatchStatus, Progress},
+    fixtures::NoSnapshots,
+    outbox::Outbox,
+    source::SnapshotSource,
+    worker::Worker,
 };
 use sirius_core::{error::AppError, future::BoxFuture, region::Region};
 use sirius_internal::snapshot::ResourceSnapshot;
@@ -178,4 +182,73 @@ fn a_worker_that_cannot_start_names_the_cause() {
         debug,
         r#"Config("asset dispatch state belongs to another region or environment")"#
     );
+}
+
+/// What the health of the region is judged by.
+#[tokio::test(start_paused = true)]
+async fn failed_cycles_are_counted_until_one_is_completed() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings = settings(directory.path(), &["https://updater.example"]);
+    with_failed_delivery(&settings, "r1");
+    let (source, _) = Script::answering([
+        Err(AppError::Timeout),
+        Err(AppError::Maintenance(14)),
+        Err(AppError::Timeout),
+        Ok(snapshot("r1")),
+        Err(AppError::Timeout),
+        Ok(snapshot("r1")),
+    ]);
+    let worker = Worker::new(settings, Box::new(source)).unwrap();
+    let control = worker.control();
+    let begin = control.status();
+    assert_eq!(begin.progress, Progress::default());
+    let (stop, stopping) = watch::channel(false);
+    let task = tokio::spawn(worker.run(stopping));
+    let mut seen = Vec::new();
+    // The cycles begin every ten seconds.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    for _ in 0..6 {
+        let status = control.status();
+        assert!(!status.broken());
+        let Progress {
+            consecutive_failures,
+            last_success_at,
+            given_up,
+        } = status.progress;
+        seen.push((consecutive_failures, last_success_at.is_some(), given_up));
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    // The delivery of the present resources has failed before. It counts as soon as the game says that
+    // they are the present ones.
+    let expected = [
+        (1, false, 0),
+        (1, false, 0),
+        (2, false, 0),
+        (0, true, 1),
+        (1, true, 1),
+        (0, true, 1),
+    ];
+    assert_eq!(seen, expected);
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    assert!(!control.status().broken());
+}
+
+#[tokio::test]
+async fn a_failed_delivery_counts_as_long_as_the_game_has_its_resources() {
+    let updater = Updater::default();
+    let (origin, server) = peer_http_server(updater.router()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let settings = settings(directory.path(), &[&origin]);
+    with_failed_delivery(&settings, "r1");
+    let mut worker = Worker::new(settings, Box::new(NoSnapshots)).unwrap();
+    let given_up = |worker: &Worker| worker.control().status().progress.given_up;
+    assert_eq!(given_up(&worker), 0);
+    worker.observe(&snapshot("r1")).unwrap();
+    worker.reconcile().await.unwrap();
+    assert_eq!(given_up(&worker), 1);
+    worker.observe(&snapshot("r2")).unwrap();
+    worker.reconcile().await.unwrap();
+    assert_eq!(given_up(&worker), 0);
+    server.abort();
 }

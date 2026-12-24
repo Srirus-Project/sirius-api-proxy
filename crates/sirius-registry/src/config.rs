@@ -5,7 +5,12 @@ use sirius_core::{
     problems::{collect, gather, ConfigProblems, Problems},
     scope::Scope,
 };
-use sirius_http::{access_log, compression, listener::TlsConfig, metrics};
+use sirius_http::{
+    access_log, compression,
+    health::regions::{self, Access},
+    listener::TlsConfig,
+    metrics,
+};
 use sirius_master::retention::Retention;
 use sirius_master_db as db;
 use sirius_master_pipeline::{notify, sync};
@@ -32,6 +37,8 @@ pub struct Config {
     pub http_compression: Option<compression::Config>,
     /// Opens `GET /metrics`; absent there is no such route.
     pub metrics: Option<metrics::Config>,
+    /// Opens `GET /health/regions`; absent there is no such route.
+    pub region_health: Option<regions::Config>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -79,6 +86,13 @@ impl Config {
         }
         if let Some(metrics) = &self.metrics {
             problems.within("metrics", |problems| metrics.check(problems));
+        }
+        if let Some(health) = &self.region_health {
+            problems.unless(
+                health.access == Access::Public || self.owner.is_some(),
+                "region_health.access",
+                "is internal, which needs an owner: its token opens the route",
+            );
         }
         match &self.backend {
             Backend::Files { directory } => problems.unless(

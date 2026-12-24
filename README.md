@@ -93,12 +93,13 @@ Rotate secrets in the deployment environment and restart after a server-side cre
 
 ## HTTP API
 
-All routes except `/health` require `Authorization: Bearer ...`. Public `/api/v1` routes also accept
+All routes except `/health` and a public `/health/regions` require `Authorization: Bearer ...`. Public `/api/v1` routes also accept
 a per-client `X-Sirius-Token` when [client authorization](docs/CLIENT_AUTH.md) is configured.
 
 | Route | Token | Result |
 | --- | --- | --- |
 | `GET /health` | None | Process liveness, service version and `uptime_secs` (whole seconds since process start, monotonic; resets on restart), not upstream availability |
+| `GET /health/regions` | None or internal | Only with [`region_health`](docs/HEALTH.md): whether every region can do its work, for a monitoring system |
 | `GET /api/v1/system` | API | Region, supported RPCs, version and availability observation |
 | `GET /api/v1/regions` | API | Region capabilities, including reserved CN |
 | `GET /api/v1/servers` | API | Global server list; JP returns 501 |

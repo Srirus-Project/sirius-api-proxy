@@ -5,7 +5,6 @@ use crate::{
 };
 use axum::{middleware::from_fn_with_state, Router};
 use sirius_http::{bearer, compression};
-use std::sync::Arc;
 
 /// The routes that clients call. They only read. `token` is the static bearer; the tokens of single
 /// clients are part of `state`.
@@ -28,9 +27,5 @@ pub fn public(
 /// The routes for operators and for the other services of the operator. They are never compressed:
 /// accounts, identities and player data stay as they are.
 pub fn internal(state: &RegionState, prefix: &str, token: String) -> Router {
-    let routes = internal::routes(state).route_layer(from_fn_with_state(
-        Arc::<str>::from(token),
-        bearer::authorize,
-    ));
-    Router::new().nest(prefix, routes)
+    Router::new().nest(prefix, bearer::protect(internal::routes(state), token))
 }

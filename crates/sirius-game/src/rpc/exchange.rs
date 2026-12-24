@@ -12,6 +12,7 @@ use crate::{
     transport,
     version::Announcement,
 };
+use chrono::Utc;
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, header::HeaderMap, Response};
 use serde_json::Value;
@@ -120,6 +121,7 @@ impl GameClient {
                 sent_version: sent_version.as_deref(),
             })
             .await;
+        let maintenance = observed.maintenance;
         let accepted = match class.message {
             Ok(message) => {
                 self.accept(protocol, route, caller, message, &answer.metadata, observed)
@@ -127,6 +129,9 @@ impl GameClient {
             }
             Err(error) => Err(error),
         };
+        if accepted.is_ok() && !maintenance {
+            self.state.lock().await.succeeded(Utc::now());
+        }
         let (result, announcement) = match accepted {
             Ok((value, announcement)) => (Ok(value), announcement),
             Err(error) => (Err(error), None),

@@ -55,6 +55,8 @@ pub(crate) struct State {
     family: Family,
     version: VersionState,
     last: LastAnswer,
+    /// See [`Self::succeeded`]. It outlives a protocol bundle.
+    succeeded_at: Option<DateTime<Utc>>,
     cdn: Cdn,
     snapshot: Option<ResourceSnapshot>,
     snapshot_stale: bool,
@@ -72,6 +74,7 @@ impl State {
             family,
             version: VersionState::new(family, version_max_age),
             last: LastAnswer::default(),
+            succeeded_at: None,
             cdn,
             snapshot: None,
             snapshot_stale: true,
@@ -102,9 +105,13 @@ impl State {
     pub(crate) fn maintenance(&self) -> bool {
         self.last.maintenance
     }
-    /// Whether the last call succeeded, outside of maintenance.
+    /// Whether the game answered the last call without an error, outside of maintenance.
     pub(crate) fn succeeding(&self) -> bool {
         !self.last.maintenance && self.last.grpc_status == Some(0)
+    }
+    /// When a call last succeeded.
+    pub(crate) fn succeeded_at(&self) -> Option<DateTime<Utc>> {
+        self.succeeded_at
     }
     pub(crate) fn snapshot(&self) -> Option<&ResourceSnapshot> {
         self.snapshot.as_ref()
@@ -169,6 +176,11 @@ impl State {
             maintenance: self.last.maintenance,
         };
         (observed, signal)
+    }
+    /// The message of an answer was decoded and is what the call asked for, outside of maintenance.
+    /// [`Self::answered`] cannot know that: the status says nothing about the message.
+    pub(crate) fn succeeded(&mut self, now: DateTime<Utc>) {
+        self.succeeded_at = Some(now);
     }
     /// A call ended without a usable answer.
     pub(crate) fn unanswered(&mut self, now: DateTime<Utc>) {
@@ -296,8 +308,13 @@ mod tests {
                 answer(state, status, headers);
             })
         };
-        let events: [(&str, Event, bool); 11] = [
-            ("a success", answered(0, &[]), false),
+        let events: [(&str, Event, bool); 12] = [
+            ("an answer", answered(0, &[]), false),
+            (
+                "a success",
+                Box::new(|state| state.succeeded(Utc::now())),
+                false,
+            ),
             (
                 "the known CDN",
                 answered(
@@ -401,5 +418,24 @@ mod tests {
         let seen = state.observation();
         assert!(seen.observed_at.is_none() && seen.master_version.is_none());
         assert_eq!((seen.grpc_status, seen.resource_version), (None, None));
+    }
+
+    #[test]
+    fn the_last_success_outlives_everything_but_the_next_one() {
+        let mut state = state(Family::Jp);
+        // An answer without an error is not yet a success.
+        answer(&mut state, 0, &[]);
+        assert_eq!(state.succeeded_at(), None);
+        let first = Utc::now();
+        state.succeeded(first);
+        answer(&mut state, 13, &[]);
+        answer(&mut state, 0, &[("x-sirius-error-code", UNDER_MAINTENANCE)]);
+        answer(&mut state, 0, &[]);
+        state.unanswered(Utc::now());
+        state.protocol_replaced();
+        assert_eq!(state.succeeded_at(), Some(first));
+        let second = first + Duration::from_secs(1);
+        state.succeeded(second);
+        assert_eq!(state.succeeded_at(), Some(second));
     }
 }

@@ -71,6 +71,8 @@ http_compression:
   enabled: true
 metrics:
   token_env: CONTRACT_REGISTRY_METRICS_TOKEN
+region_health:
+  access: internal
 ---
 listen: 127.0.0.1:19996
 token_env: CONTRACT_REGISTRY_TOKEN

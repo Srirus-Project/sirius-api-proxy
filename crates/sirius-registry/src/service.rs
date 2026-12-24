@@ -1,7 +1,7 @@
 //! Joins the parts of a registry. Nothing here listens or runs.
 use crate::{
     config::{invalid, Backend, Config, OwnerConfig, Secrets},
-    internal,
+    health as region_health, internal,
     notifier::Notifier,
     owner::{Owner, Settings},
     routes,
@@ -11,7 +11,9 @@ use axum::Router;
 use sirius_core::{error::AppError, problems::ConfigProblem};
 use sirius_http::{
     access_log::AccessLog,
-    compression, health,
+    bearer::Tokens,
+    compression,
+    health::{self, regions::Access},
     listener::LoadedTls,
     metrics::{self, Scrape},
     request_id,
@@ -63,13 +65,21 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
         )?),
         None => None,
     };
-    // `/health`, `/metrics` and the internal owner routes below stay identity.
+    // The documents about the health, `/metrics` and the internal owner routes below stay identity.
     let routes = compression::wrap(
         routes::router(source, program.tables, secrets.token),
         config.http_compression.as_ref(),
     );
     let prefix = paths::public(config.scope.region, config.regional_paths) + "/master-data";
     let mut router = health::router(program.service, program.version).nest(&prefix, routes);
+    if let Some(health) = &config.region_health {
+        let tokens = match health.access {
+            Access::Public => None,
+            Access::Internal => Some(Tokens::from_iter(secrets.internal.clone())),
+        };
+        let region = config.scope.region;
+        router = router.merge(region_health::router(region, owner.clone(), tokens));
+    }
     if let Some(owner) = &owner {
         let token = secrets.internal.ok_or_else(invalid)?;
         let notices = notifier.as_ref().map(Notifier::status);

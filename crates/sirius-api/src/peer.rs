@@ -2,7 +2,6 @@
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
-    middleware,
     routing::post,
     Json, Router,
 };
@@ -19,18 +18,11 @@ use std::sync::Arc;
 /// starts (timeout, compression, admission, panic catching) may wrap this router: 1.3.0 callers
 /// fail authenticated reads over on those statuses.
 pub fn router(local: Arc<dyn LocalExecutor>, prefix: &str, token: String) -> Router {
-    Router::new()
-        .nest(
-            prefix,
-            Router::new()
-                .route("/query", post(query))
-                .layer(DefaultBodyLimit::max(16 * 1024))
-                .route_layer(middleware::from_fn_with_state(
-                    Arc::<str>::from(token),
-                    bearer::authorize,
-                )),
-        )
-        .with_state(local)
+    let routes = Router::new()
+        .route("/query", post(query))
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .with_state(local);
+    Router::new().nest(prefix, bearer::protect(routes, token))
 }
 /// HTTP errors are returned only before the execution. Once it has started, every outcome must be
 /// HTTP 200 with a typed `Failure`, because callers treat `PRE_DISPATCH_STATUSES` from this

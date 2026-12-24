@@ -8,6 +8,7 @@ mod catalog;
 mod connector;
 mod game_wire;
 mod global_accounts;
+mod health;
 mod log;
 mod login_config;
 mod metrics;

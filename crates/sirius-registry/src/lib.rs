@@ -7,10 +7,11 @@
 //! builds the parts. Listening and running the two workers is again the task of the program.
 //!
 //! The modules, lowest first, each of which only uses modules before it: `config`; `source` with the
-//! reads of both backends; `owner` and `notifier`, the workers; `routes` for consumers and `internal`
-//! for operators; `service`, which joins them.
+//! reads of both backends; `owner` and `notifier`, the workers; `routes` for consumers, `internal` for
+//! operators and `health` for a monitoring system; `service`, which joins them.
 
 mod config;
+mod health;
 mod internal;
 mod notifier;
 mod owner;

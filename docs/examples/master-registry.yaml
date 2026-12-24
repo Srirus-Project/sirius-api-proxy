@@ -34,6 +34,10 @@ backend:
 # See docs/METRICS.md.
 # metrics:
 #   token_env: SIRIUS_REGISTRY_METRICS_TOKEN
+# GET /health/regions for a monitoring system: whether the workers do their work. `internal` asks for
+# the internal token of the owner. See docs/HEALTH.md.
+# region_health:
+#   access: public
 
 # Optional verified Master owner (credentials must all differ):
 # owner:

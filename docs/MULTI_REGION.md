@@ -7,8 +7,8 @@ verified server list; supply the corresponding environment secrets.
 
 The top-level `listen` binds one HTTP listener, or HTTPS when [top-level TLS](LISTENER_TLS.md) is configured. `regions` maps region names to the
 same client settings used by a single-region file, excluding `listen`, `tls`, `access_log`,
-[`http_compression`](HTTP_COMPRESSION.md) and [`metrics`](METRICS.md), which are set once at the root. Each map
-key must match its client's region. A deprecated `tw` key is read as `hk`
+[`http_compression`](HTTP_COMPRESSION.md), [`metrics`](METRICS.md) and [`region_health`](HEALTH.md), which are
+set once at the root. Each map key must match its client's region. A deprecated `tw` key is read as `hk`
 ([the `hk` identifier](REGIONS.md#the-hk-identifier)); a map with both is rejected. Empty maps, unknown settings, nested listeners,
 CN and mismatched known service roots fail at startup before binding the listener.
 Paths remain relative to the process working directory, as in single-region mode.
@@ -20,6 +20,7 @@ Paths remain relative to the process working directory, as in single-region mode
 | Internal snapshot | `GET /internal/v1/jp/resources/snapshot` |
 | Protocol status/reload | `GET /internal/v1/kr/protocol`, `POST /internal/v1/kr/protocol/reload` |
 | Process liveness | `GET /health` |
+| Whether each region can do its work, when [configured](HEALTH.md) | `GET /health/regions` |
 
 All existing resource suffixes are available under each region's prefix. Operations a
 region does not support (for example `servers` on JP) return 501 without an upstream call. There is no implicit default

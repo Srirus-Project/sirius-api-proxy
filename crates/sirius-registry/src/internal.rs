@@ -4,7 +4,6 @@ use crate::owner::Owner;
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
-    middleware,
     routing::{get, post},
     Json, Router,
 };
@@ -24,7 +23,7 @@ pub(crate) fn router(
     let notices = Router::new()
         .route("/master-data/notifications", get(notification_status))
         .with_state(notices);
-    Router::new()
+    let routes = Router::new()
         .route("/master-data/updater", get(owner_status))
         .route("/master-data/refresh", post(owner_refresh))
         .route("/master-data/publish", post(owner_publish))
@@ -33,11 +32,8 @@ pub(crate) fn router(
             post(owner_hint).layer(DefaultBodyLimit::max(4096)),
         )
         .with_state(owner)
-        .merge(notices)
-        .route_layer(middleware::from_fn_with_state(
-            Arc::<str>::from(token),
-            bearer::authorize,
-        ))
+        .merge(notices);
+    bearer::protect(routes, token)
 }
 
 type Accepted = (StatusCode, Json<Value>);

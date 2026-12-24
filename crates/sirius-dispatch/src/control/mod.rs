@@ -7,8 +7,8 @@ mod status;
 /// For tests that own a ledger without a worker.
 #[cfg(any(test, feature = "test-support"))]
 pub use command::{channel, handle};
-pub(crate) use status::summarize;
-pub use status::{DispatchStatus, EntryCounts, ObservationStatus, ReconcileStatus};
+pub(crate) use status::{summarize, SHUTDOWN};
+pub use status::{DispatchStatus, EntryCounts, ObservationStatus, Progress, ReconcileStatus};
 
 use crate::{
     names::canonical_uuid,

@@ -10,7 +10,7 @@ use sirius_core::{
 use sirius_game::{
     AccountConfig, GameSettings, LoginConfig, PoolPolicy, ResourceSnapshotConfig, UpstreamConfig,
 };
-use sirius_http::{access_log, compression, listener::TlsConfig, metrics};
+use sirius_http::{access_log, compression, health::regions, listener::TlsConfig, metrics};
 use sirius_master::retention::Retention;
 use sirius_master_pipeline::{
     database_stage, git_stage,
@@ -65,6 +65,9 @@ pub struct Config {
     /// Opens `GET /metrics` for the whole process; absent there is no such route.
     #[serde(default)]
     pub metrics: Option<metrics::Config>,
+    /// Opens `GET /health/regions` for the whole process; absent there is no such route.
+    #[serde(default)]
+    pub region_health: Option<regions::Config>,
     pub environment: String,
     pub endpoint: String,
     pub client_version: String,

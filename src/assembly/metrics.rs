@@ -31,8 +31,7 @@ pub(super) fn record(service: &'static str, install: Install) -> Result<Reader, 
 pub(super) type Refresh = Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// The values of one region.
-pub(super) fn refresh_region(state: RegionState) -> Refresh {
-    let state = Arc::new(state);
+pub(super) fn refresh_region(state: Arc<RegionState>) -> Refresh {
     Box::new(move || {
         let state = state.clone();
         Box::pin(async move { state.record_metrics() })

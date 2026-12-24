@@ -30,7 +30,9 @@ and duplicate headers return 401. `/health` is public and reports process livene
 `uptime_secs` (whole seconds since process start) only; it does not assert that Master data or the database is ready. Game and internal proxy
 routes are absent. The optional root section `metrics` adds [`GET /metrics`](METRICS.md) with a token of
 its own, which must differ from every other credential here. The owner and the notifier are in it with
-their passes, failures, last success and the installed version.
+their passes, failures, last success and the installed version. The optional root section `region_health`
+adds [`GET /health/regions`](HEALTH.md), which says whether the synchronization and the publication of the
+owner keep failing. Its `access: internal` needs an owner, whose internal token opens it.
 
 | Route under `/api/v1/master-data` | Meaning |
 | --- | --- |

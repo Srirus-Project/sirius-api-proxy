@@ -12,6 +12,7 @@ mod deployment;
 mod diagnostics;
 mod dispatch_worker;
 mod global_accounts;
+mod health;
 mod log_context;
 mod master_publication;
 mod master_routes;

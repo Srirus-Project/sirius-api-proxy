@@ -53,6 +53,7 @@ pub(crate) fn config() -> Config {
         access_log: None,
         http_compression: None,
         metrics: None,
+        region_health: None,
         environment: "release".into(),
         endpoint: "https://api.bang-dream-on.jp".into(),
         client_version: "1.0.3".into(),

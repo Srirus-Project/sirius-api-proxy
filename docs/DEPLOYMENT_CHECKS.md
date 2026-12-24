@@ -20,6 +20,9 @@ account-dependent queries are needed; registration is not part of this service.
    once, check the table index and sample tables, then enable the periodic updater if desired.
 6. Check `/api/v1/system` for actual availability, not merely HTTP 200. An internal resource
    snapshot must exist and have `stale: false` before the asset updater can use it.
+7. Configure [`region_health`](HEALTH.md) and let a monitoring system look for `"status":"ok"` in
+   `/health/regions`. `/health` stays good while a game update stops the whole service, and nobody
+   is told about it. Check that the alert reaches somebody.
 
 Master updates verify the manifest, every table and the final version before publication.
 Failures preserve the previous CURRENT; unchanged validated versions are not redownloaded

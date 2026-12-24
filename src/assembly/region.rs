@@ -13,7 +13,7 @@ use sirius_core::{
 };
 use sirius_game::{GameClient, GameSettings};
 use sirius_global_sdk::SdkSessions;
-use sirius_http::request_id;
+use sirius_http::{health::regions::Probe, request_id};
 use sirius_internal::paths;
 use sirius_master::admission::Gate;
 use sirius_master_pipeline::hub::PublicationHub;
@@ -22,8 +22,20 @@ use std::{error::Error, fmt, sync::Arc};
 pub(super) struct Region {
     pub router: Router,
     pub workers: WorkerSet,
-    /// The part that the metrics have to look at.
-    pub state: RegionState,
+    /// The part that the metrics and the health have to look at.
+    pub state: Arc<RegionState>,
+}
+impl Region {
+    /// Asks the region how it is. To be called before its workers are started.
+    pub fn probe(&self) -> Probe {
+        let dispatcher = self.workers.asset_dispatchers.first();
+        let dispatcher = dispatcher.map(|(_, worker)| worker.control());
+        let state = self.state.clone();
+        Arc::new(move || {
+            let (state, dispatcher) = (state.clone(), dispatcher.clone());
+            Box::pin(async move { state.health(dispatcher.as_ref()).await })
+        })
+    }
 }
 
 /// `tokens` are those that the callers of this region present.
@@ -72,7 +84,7 @@ fn parts(
     Ok(Region {
         router,
         workers,
-        state,
+        state: Arc::new(state),
     })
 }
 

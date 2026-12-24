@@ -1,5 +1,5 @@
 //! What the game has now, and what it had before.
-use super::{label, Worker};
+use super::{label, Remote, Worker};
 use crate::{
     failure::FailureCode,
     outbox::{Error, Identity, State},
@@ -29,6 +29,11 @@ impl Observed {
         }
         self.0.push_back(identity.clone());
         true
+    }
+    /// What `remote` has to get now, if this process knows it already.
+    fn latest(&self, remote: &Remote) -> Option<&Identity> {
+        let mut latest = self.0.iter().rev();
+        latest.find(|identity| remote.receives(identity))
     }
     /// What the target of `identity` had to get after it.
     pub(super) fn newer_than<'a>(
@@ -83,6 +88,16 @@ impl Worker {
             }
         }
         Ok(())
+    }
+    /// How many targets have failed to get what the game has now. Nothing tries that again by itself.
+    pub(super) fn given_up(&self) -> usize {
+        let remotes = self.remotes.iter();
+        let latest = remotes.filter_map(|remote| self.observed.latest(remote)?.key().ok());
+        let failed = latest.filter(|key| {
+            let entry = self.outbox.entries().get(key);
+            entry.is_some_and(|entry| matches!(entry.state, State::Failed { .. }))
+        });
+        failed.count()
     }
     /// Logs the begin and the end of a maintenance once each. It ends with the next snapshot: other
     /// failures do not tell whether the game is back.

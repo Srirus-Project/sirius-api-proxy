@@ -122,6 +122,7 @@ impl Config {
             ("access_log", self.access_log.is_some()),
             ("http_compression", self.http_compression.is_some()),
             ("metrics", self.metrics.is_some()),
+            ("region_health", self.region_health.is_some()),
         ] {
             problems.unless(!present, key, "belongs at the root of the file");
         }

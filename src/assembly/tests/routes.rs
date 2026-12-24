@@ -13,7 +13,11 @@ use hyper::Request;
 use serde_json::{json, Value};
 use sirius_core::{error::AppError, region::Region};
 use sirius_dispatch::config;
-use sirius_http::{compression, metrics};
+use sirius_http::{
+    compression,
+    health::regions::{self, Access},
+    metrics,
+};
 use sirius_testkit::{env::TempEnv, game_server::fixture, http::negotiated};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -137,9 +141,13 @@ fn single(config: Config) -> Router {
     deployment.prepare().unwrap().router
 }
 fn multi(configs: Vec<Config>) -> Router {
-    multi_with(configs, None)
+    multi_with(configs, None, None)
 }
-fn multi_with(configs: Vec<Config>, metrics: Option<metrics::Config>) -> Router {
+fn multi_with(
+    configs: Vec<Config>,
+    metrics: Option<metrics::Config>,
+    region_health: Option<regions::Config>,
+) -> Router {
     let regions = configs.into_iter().map(|c| (c.region.name().into(), c));
     let deployment = DeploymentConfig::Multi(Box::new(MultiConfig {
         logging: None,
@@ -147,6 +155,7 @@ fn multi_with(configs: Vec<Config>, metrics: Option<metrics::Config>) -> Router 
         access_log: None,
         http_compression: Some(compression::Config { enabled: true }),
         metrics,
+        region_health,
         listen: "127.0.0.1:0".parse().unwrap(),
         regions: BTreeMap::from_iter(regions),
     }));
@@ -255,7 +264,8 @@ async fn metrics_add_one_route_with_a_token_that_opens_no_other() {
     }
 
     let token_env = TempEnv::new("SIRIUS_TEST_ROUTES", "metrics").keep();
-    let app = multi_with(regions.into(), Some(metrics::Config { token_env }));
+    let section = metrics::Config { token_env };
+    let app = multi_with(regions.into(), Some(section), None);
     let mut one_more = expected(&["jp", "hk"]);
     one_more.insert("/metrics".into());
     assert_eq!(paths(&app), one_more);
@@ -282,6 +292,25 @@ async fn metrics_add_one_route_with_a_token_that_opens_no_other() {
             let path = prefix(kind, region) + path;
             let answer = send(&app, "DELETE", &path, Some("metrics")).await;
             assert_eq!(answer.status(), 401, "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn region_health_adds_one_route_for_the_whole_service() {
+    let state = tempfile::tempdir().unwrap();
+    let regions = [Region::Jp, Region::Hk].map(|r| complete(r, state.path()));
+    let mut one_more = expected(&["jp", "hk"]);
+    one_more.insert("/health/regions".into());
+    let access = Access::Internal;
+    let app = multi_with(regions.into(), None, Some(regions::Config { access }));
+    assert_eq!(paths(&app), one_more);
+    for region in ["jp", "hk"] {
+        for kind in TOKENS {
+            let token = format!("{kind}-{region}");
+            let answer = send(&app, "GET", "/health/regions", Some(&token)).await;
+            let expected = if kind == "internal" { 200 } else { 401 };
+            assert_eq!(answer.status(), expected, "{token}");
         }
     }
 }

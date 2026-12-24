@@ -22,7 +22,11 @@ use sirius_core::error::AppError;
 use sirius_global_sdk::SdkSessions;
 use sirius_http::{
     access_log::AccessLog,
-    health,
+    bearer::Tokens,
+    health::{
+        self,
+        regions::{self, Access},
+    },
     listener::{LoadedTls, TlsConfig},
     metrics::router as metrics_router,
     request_id,
@@ -74,14 +78,27 @@ impl DeploymentConfig {
         let mut router = health::router(API_NAME, VERSION);
         let mut workers = WorkerSet::default();
         let mut refreshes = Vec::new();
+        let mut probes = Vec::new();
+        let internal = accepted
+            .regions
+            .iter()
+            .map(|tokens| tokens.internal.clone());
+        let internal = Tokens::from_iter(internal);
         for (profile, tokens) in regions.iter().zip(accepted.regions) {
+            let name = profile.config.region.name();
             // What a part says about its start is about this region.
-            let span = tracing::info_span!("region", region = profile.config.region.name());
+            let span = tracing::info_span!("region", region = name);
             let build = || region::build(profile, tokens, &sdk_sessions, &process);
             let region = span.in_scope(build)?;
+            probes.push((name, region.probe()));
             router = router.merge(region.router);
             workers.append(region.workers);
             refreshes.push(metrics::refresh_region(region.state));
+        }
+        if let Some(health) = process.region_health {
+            // The answer is about all regions, and each of their operators may have it.
+            let tokens = (health.access == Access::Internal).then_some(internal);
+            router = router.merge(regions::router(probes, tokens));
         }
         if let Some((token, reader)) = metrics {
             router = router.merge(metrics_router(token, metrics::scrape(reader, refreshes)));

@@ -7,12 +7,15 @@ use axum::{
 };
 use sirius_client_auth::{Authenticator, HEADER};
 use sirius_core::error::AppError;
-use sirius_http::{bearer, error::ApiError};
+use sirius_http::{
+    bearer::{self, Tokens},
+    error::ApiError,
+};
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct PublicAccess {
-    pub token: Arc<str>,
+    pub token: Tokens,
     /// Absent when the region takes no tokens of single clients.
     pub clients: Option<Arc<Authenticator>>,
 }

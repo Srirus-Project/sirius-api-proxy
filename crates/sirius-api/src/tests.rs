@@ -5,6 +5,7 @@ mod client_tokens;
 mod dispatch_admin;
 mod dispatch_documents;
 mod error_table;
+mod health;
 mod master_database;
 mod master_files;
 mod master_history;

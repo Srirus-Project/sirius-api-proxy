@@ -142,6 +142,26 @@ impl Outcome {
     }
 }
 
+/// How far a worker has come, without what it did or why it failed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Failed passes since the last success.
+    pub consecutive_failures: u32,
+    pub last_success_at: Option<DateTime<Utc>>,
+}
+impl Tally {
+    /// From a document that [`Progress::describe`] has completed, or from the one that a worker has
+    /// before its first pass.
+    pub(crate) fn read(document: &Value) -> Self {
+        let failures = document["consecutive_failures"].as_u64().unwrap_or(0);
+        let succeeded = document["last_success_at"].as_str();
+        Self {
+            consecutive_failures: failures.try_into().unwrap_or(u32::MAX),
+            last_success_at: succeeded.and_then(|at| at.parse().ok()),
+        }
+    }
+}
+
 /// What a worker remembers of its passes. A later pass replaces only what it knows better, so neither
 /// a running nor a failed one hides the last success.
 ///
@@ -224,6 +244,12 @@ impl Progress {
     /// Failed passes since the last success.
     pub fn failures(&self) -> u32 {
         self.failures
+    }
+    pub fn tally(&self) -> Tally {
+        Tally {
+            consecutive_failures: self.failures,
+            last_success_at: self.succeeded,
+        }
     }
     /// The game has announced something. A failure alone does not show that: the pass may not have
     /// asked the game, or not have reached it.

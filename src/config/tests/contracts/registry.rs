@@ -43,6 +43,7 @@ fn registry(c: &Config) -> Value {
         access_log = access_log.as_ref().map(sections::access_log),
         http_compression = http_compression.as_ref().map(sections::http_compression),
         metrics = metrics.as_ref().map(sections::metrics),
+        region_health = region_health.as_ref().map(sections::region_health),
     })
 }
 fn read_registry(value: Value) -> Result<Value, String> {

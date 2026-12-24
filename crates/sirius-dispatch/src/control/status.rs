@@ -1,11 +1,15 @@
 //! The document of `GET .../asset-dispatch/status`.
 use crate::{
     failure::{FailureCode, OTHER},
+    metrics::Cycle,
     outbox::{Outbox, State},
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
+
+/// The worker stopped because the service does.
+pub(crate) const SHUTDOWN: &str = "shutdown";
 
 /// Worker state for `GET .../asset-dispatch/status`. Every string is a closed-set constant:
 /// no origin, token, target label, updater body or error text is ever stored here.
@@ -24,6 +28,34 @@ pub struct DispatchStatus {
     pub entries: EntryCounts,
     /// Working-ledger failures by code; unknown persisted codes count as `other`.
     pub failed_by_code: BTreeMap<&'static str, usize>,
+    /// Not in the document.
+    #[serde(skip)]
+    pub progress: Progress,
+}
+/// How far the worker has come, for whoever must not see a delivery.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// Failed cycles since the last completed one. A cycle during a maintenance of the game counts as
+    /// neither of them.
+    pub consecutive_failures: u32,
+    pub last_success_at: Option<DateTime<Utc>>,
+    /// The targets that do not get what the game has now before an operator helps. Older deliveries
+    /// that failed do not count.
+    pub given_up: usize,
+}
+impl Progress {
+    pub(crate) fn settle(&mut self, outcome: Cycle) {
+        match outcome {
+            Cycle::Completed => {
+                self.consecutive_failures = 0;
+                self.last_success_at = Some(Utc::now());
+            }
+            Cycle::Failed => {
+                self.consecutive_failures = self.consecutive_failures.saturating_add(1)
+            }
+            Cycle::Maintenance => {}
+        }
+    }
 }
 #[derive(Clone, Serialize)]
 pub struct ObservationStatus {
@@ -69,7 +101,12 @@ impl DispatchStatus {
             last_reconcile: None,
             entries,
             failed_by_code,
+            progress: Progress::default(),
         }
+    }
+    /// Whether the worker has ended although the service runs on.
+    pub fn broken(&self) -> bool {
+        self.status == "stopped" && self.stop_reason != Some(SHUTDOWN)
     }
     /// What the worker leaves behind when it ends for `reason`.
     pub(crate) fn stop(&mut self, reason: &'static str) {

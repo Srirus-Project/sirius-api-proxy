@@ -9,7 +9,7 @@ use sirius_master_pipeline::{
     database_stage,
     metrics::{Installed, Meter, Sink},
     reconciler::{doubled, reconcile, PublicationStage},
-    status::{Cause, Outcome, Progress, StatusDocument, Step},
+    status::{Cause, Outcome, Progress, StatusDocument, Step, Tally},
     sync::{self, Syncer},
 };
 use std::{
@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU8, Ordering},
-        Arc,
+        Arc, Mutex, PoisonError,
     },
     time::Duration,
 };
@@ -42,6 +42,13 @@ pub(crate) struct Settings {
     /// What `policy.source` accepts for reading.
     pub source_token: Option<String>,
 }
+/// How far the two halves of the passes have come.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Tallies {
+    /// Of the synchronization with the source. It stays at the beginning without one.
+    pub sync: Tally,
+    pub publication: Tally,
+}
 /// Keeps the snapshots of a registry up to date and publishes them. Every pass ends in its status.
 pub struct Owner {
     sync: Option<Arc<Syncer>>,
@@ -54,6 +61,7 @@ pub struct Owner {
     published: Notify,
     pending: AtomicU8,
     status: StatusDocument,
+    tallies: Mutex<Tallies>,
 }
 impl Owner {
     pub(crate) fn new(settings: Settings) -> Result<Arc<Self>, AppError> {
@@ -95,6 +103,7 @@ impl Owner {
             published: Notify::new(),
             pending: AtomicU8::new(0),
             status: StatusDocument::new(json!({"status":"pending","last_success":null})),
+            tallies: Mutex::default(),
         }))
     }
     pub(crate) fn has_source(&self) -> bool {
@@ -127,6 +136,9 @@ impl Owner {
     }
     pub(crate) fn status(&self) -> Value {
         self.status.get()
+    }
+    pub(crate) fn tallies(&self) -> Tallies {
+        *self.tallies.lock().unwrap_or_else(PoisonError::into_inner)
     }
     pub async fn run(self: Arc<Self>, shutdown: watch::Receiver<bool>) {
         reconcile(Stage::new(self).await, shutdown).await;
@@ -187,7 +199,8 @@ struct Stage {
     /// Whether the next pass asks the source. Only a request for a local publication prevents it.
     pull: bool,
     progress: Progress,
-    /// That of the second half alone.
+    /// That of each half alone.
+    sync: Progress,
     publication: Progress,
     /// Where the second half writes to, if the snapshots are not served from their directory.
     database: Option<Sink>,
@@ -206,6 +219,7 @@ impl Stage {
                 .resume(owner.directory.clone(), owner.scope.clone())
                 .await,
             progress,
+            sync: Progress::default(),
             publication: Progress::default(),
             database: database.map(|_| Sink::database(owner.scope.region)),
             last_success: Value::Null,
@@ -222,6 +236,12 @@ impl Stage {
     /// Counts both halves of the pass that ends now.
     fn settle(&mut self, pulled: Result<Value, Fault>, published: Result<db::Receipt, Fault>) {
         let now = Utc::now();
+        match &pulled {
+            // The source was not asked, or there is none.
+            Ok(Value::Null) => {}
+            Ok(_) => self.sync.settle(now, Outcome::Unchanged),
+            Err(fault) => self.sync.settle(now, Outcome::Failure(fault.cause)),
+        }
         let new = match &published {
             Ok(receipt) => self.published(now, receipt),
             Err(fault) => {
@@ -252,6 +272,12 @@ impl Stage {
                 document
             }
         };
+        let tallies = Tallies {
+            sync: self.sync.tally(),
+            publication: self.publication.tally(),
+        };
+        let shared = self.owner.tallies.lock();
+        *shared.unwrap_or_else(PoisonError::into_inner) = tallies;
         self.report(document);
     }
     /// Answers whether the content is new to those who read the registry through its database.

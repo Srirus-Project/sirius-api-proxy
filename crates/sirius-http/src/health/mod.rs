@@ -1,4 +1,6 @@
-//! The health document of a service: liveness only.
+//! The health document of a service: liveness only. What the regions can do is in [`regions`].
+pub mod regions;
+
 use axum::{routing::get, Json, Router};
 use serde_json::{json, Value};
 use std::{sync::OnceLock, time::Instant};

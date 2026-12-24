@@ -4,6 +4,7 @@
 mod config;
 mod consumer;
 mod documents;
+mod health;
 mod notifications;
 mod owner;
 mod publication;

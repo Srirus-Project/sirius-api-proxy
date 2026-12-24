@@ -3,7 +3,6 @@ use crate::source::{PinnedTable, Selection, Source};
 use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
-    middleware,
     response::Response,
     routing::get,
     Router,
@@ -22,7 +21,7 @@ pub(crate) fn router(source: Arc<Source>, tables: Gate, token: String) -> Router
     let pinned = Router::new()
         .route("/snapshots/{snapshot}/tables/{table}/{hash}", get(table))
         .with_state((source.clone(), tables));
-    Router::new()
+    let routes = Router::new()
         .route("/manifest", get(current))
         .route("/bundle", get(bundle_current))
         .route("/by-hash/{hash}/bundle", get(bundle_hash))
@@ -30,11 +29,8 @@ pub(crate) fn router(source: Arc<Source>, tables: Gate, token: String) -> Router
         .route("/snapshots/{snapshot}/manifest", get(snapshot_manifest))
         .route("/history", get(history))
         .with_state(source)
-        .merge(pinned)
-        .route_layer(middleware::from_fn_with_state(
-            Arc::<str>::from(token),
-            bearer::authorize,
-        ))
+        .merge(pinned);
+    bearer::protect(routes, token)
 }
 
 async fn manifest(

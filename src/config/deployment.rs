@@ -5,7 +5,7 @@ use sirius_core::{
     problems::ConfigProblems,
     region::{is_deprecated_alias, note_deprecated_alias, Region},
 };
-use sirius_http::{access_log, compression, listener::TlsConfig, metrics};
+use sirius_http::{access_log, compression, health::regions, listener::TlsConfig, metrics};
 use std::{collections::BTreeMap, net::SocketAddr};
 
 #[derive(Clone, Deserialize)]
@@ -22,6 +22,8 @@ pub struct MultiConfig {
     pub http_compression: Option<compression::Config>,
     #[serde(default)]
     pub metrics: Option<metrics::Config>,
+    #[serde(default)]
+    pub region_health: Option<regions::Config>,
     #[serde(deserialize_with = "region_map")]
     pub regions: BTreeMap<String, Config>,
 }
@@ -59,6 +61,7 @@ pub(crate) struct Process<'a> {
     /// For the public API routes of every region.
     pub http_compression: Option<&'a compression::Config>,
     pub metrics: Option<&'a metrics::Config>,
+    pub region_health: Option<regions::Config>,
     /// Whether the paths of a region name it.
     pub regional_paths: bool,
 }
@@ -87,6 +90,7 @@ impl DeploymentConfig {
                 access_log: c.access_log.as_ref(),
                 http_compression: c.http_compression.as_ref(),
                 metrics: c.metrics.as_ref(),
+                region_health: c.region_health,
                 regional_paths: false,
             },
             Self::Multi(m) => Process {
@@ -95,6 +99,7 @@ impl DeploymentConfig {
                 access_log: m.access_log.as_ref(),
                 http_compression: m.http_compression.as_ref(),
                 metrics: m.metrics.as_ref(),
+                region_health: m.region_health,
                 regional_paths: true,
             },
         }

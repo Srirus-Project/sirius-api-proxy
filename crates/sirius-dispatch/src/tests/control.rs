@@ -185,9 +185,11 @@ async fn control_reads_the_status_after_the_worker_has_gone() {
     drop(publisher);
     assert_eq!(state(&control), ("stopped", Some("exited")));
     assert!(control.status().next_cycle_at.is_none());
+    assert!(control.status().broken());
 
     let (control, _commands, publisher) = channel(DispatchStatus::pending(&store, 10));
     publisher.send_modify(|s| s.stop("shutdown"));
     drop(publisher);
     assert_eq!(state(&control), ("stopped", Some("shutdown")));
+    assert!(!control.status().broken());
 }

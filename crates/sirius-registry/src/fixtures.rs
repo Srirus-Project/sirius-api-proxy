@@ -20,6 +20,7 @@ pub fn files_config(scope: Scope, directory: PathBuf, token_env: String) -> Conf
         access_log: None,
         http_compression: None,
         metrics: None,
+        region_health: None,
     }
 }
 

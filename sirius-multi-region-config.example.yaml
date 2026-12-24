@@ -76,3 +76,8 @@ regions:
 # exist. See docs/METRICS.md.
 # metrics:
 #   token_env: SIRIUS_METRICS_TOKEN
+
+# Optional GET /health/regions for a monitoring system: whether every region can do its work. `internal`
+# asks for an internal token. See docs/HEALTH.md.
+# region_health:
+#   access: public
