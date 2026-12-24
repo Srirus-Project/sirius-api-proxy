@@ -72,7 +72,7 @@ impl PublishedManifest {
         Ok(())
     }
 }
-pub fn content_hash(
+pub(crate) fn content_hash(
     scope: &Scope,
     source: &Manifest,
     inventory: &Inventory,

@@ -1,5 +1,7 @@
-//! The table read gate outside of any router.
+//! Permits of the table read gate behind a real connection.
 
+use crate::admission_body::attach;
+use sirius_master::admission::Gate;
 use std::time::Duration;
 
 /// Through hyper, a 200 keeps its permit while a client that does not read leaves the body
@@ -9,7 +11,7 @@ async fn master_table_admission_holds_permit_until_the_connection_takes_the_body
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     // Larger than loopback socket buffers and hyper's write buffer together.
     const SIZE: usize = 32 * 1024 * 1024;
-    let gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
+    let gate = Gate::new(1, Duration::from_millis(50));
     let admitted = gate.clone();
     let app = axum::Router::new().route(
         "/",
@@ -17,9 +19,8 @@ async fn master_table_admission_holds_permit_until_the_connection_takes_the_body
             let gate = admitted.clone();
             async move {
                 let admission = gate.admit().await.unwrap();
-                admission.attach(axum::response::Response::new(axum::body::Body::from(
-                    vec![b'x'; SIZE],
-                )))
+                let body = axum::body::Body::from(vec![b'x'; SIZE]);
+                attach(admission, axum::response::Response::new(body))
             }
         }),
     );

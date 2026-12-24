@@ -11,10 +11,10 @@ pub use sirius_master::{
     history::{
         history, history_page, manifest_by_hash, valid_history_cursor, History, HistoryEntry,
     },
-    published::{content_hash, manifest, table, Document, PublishedManifest},
+    published::{manifest, table, Document, PublishedManifest},
     retention::Retention,
     store::current_snapshot,
-    tables::{file, File, Inventory},
+    tables::{File, Inventory},
 };
 #[cfg(test)]
 pub(crate) use sirius_master::{retention_boundary, Publication};

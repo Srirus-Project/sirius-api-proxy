@@ -25,7 +25,7 @@ pub struct Inventory {
     pub version: String,
     pub files: Vec<File>,
 }
-pub fn file(name: String, bytes: &[u8]) -> File {
+pub(crate) fn file(name: String, bytes: &[u8]) -> File {
     File {
         name,
         size: bytes.len() as u64,

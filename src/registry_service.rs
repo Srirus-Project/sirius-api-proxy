@@ -1,7 +1,7 @@
 //! Standalone Master reads without game configuration, credentials or runtime proto files.
 use crate::{
     error::{ApiError, AppError},
-    master_database as db, master_registry as registry,
+    master_database as db,
 };
 use axum::{
     extract::{Path, Query, State},
@@ -17,6 +17,12 @@ use sirius_core::{
     digest::{digest, hash_valid},
     names::safe_component,
     scope::Scope,
+};
+use sirius_master::{
+    admission::{Admission, Gate},
+    error::MasterError,
+    history::{history_page, manifest_by_hash, valid_history_cursor},
+    published::{self, PublishedManifest},
 };
 use std::{
     io::Read,
@@ -64,16 +70,13 @@ impl Config {
         yaml_serde::from_slice(&bytes).map_err(|_| invalid())
     }
     pub fn prepare(&self) -> Result<Prepared, AppError> {
-        self.prepare_with(crate::master_admission::Gate::tables())
+        self.prepare_with(Gate::tables())
     }
     #[cfg(test)]
-    pub(crate) fn prepare_with_table_gate(
-        &self,
-        gate: crate::master_admission::Gate,
-    ) -> Result<Prepared, AppError> {
+    pub(crate) fn prepare_with_table_gate(&self, gate: Gate) -> Result<Prepared, AppError> {
         self.prepare_with(gate)
     }
-    fn prepare_with(&self, tables: crate::master_admission::Gate) -> Result<Prepared, AppError> {
+    fn prepare_with(&self, tables: Gate) -> Result<Prepared, AppError> {
         if !self.scope.region.master_supported()
             || self.scope.environment.is_empty()
             || self.scope.environment.len() > 256
@@ -304,16 +307,16 @@ struct Service {
     owner: Option<Arc<crate::registry_owner::Worker>>,
     notify_status: Option<Arc<tokio::sync::RwLock<Value>>>,
     /// Admission for the table route; bundle loads stay under the bundle gate.
-    tables: crate::master_admission::Gate,
+    tables: Gate,
 }
 enum Selection {
     Current,
     Snapshot(String),
     Hash(String),
 }
-fn file_error(e: crate::master::MasterError) -> AppError {
+fn file_error(e: MasterError) -> AppError {
     match e {
-        crate::master::MasterError::NotFound => AppError::NotFound,
+        MasterError::NotFound => AppError::NotFound,
         _ => AppError::MasterUnavailable,
     }
 }
@@ -325,7 +328,7 @@ fn db_error(e: db::Error) -> AppError {
     }
 }
 fn invalid_table(snapshot: &str, name: &str, hash: &str) -> bool {
-    !registry::valid_history_cursor(snapshot) || !safe_component(name) || !hash_valid(hash)
+    !valid_history_cursor(snapshot) || !safe_component(name) || !hash_valid(hash)
 }
 impl Service {
     /// `hold` keeps a table admission until the read finishes, even if the caller is cancelled.
@@ -333,11 +336,11 @@ impl Service {
         &self,
         selection: Selection,
         table: Option<(String, String)>,
-        hold: Option<crate::master_admission::Admission>,
-    ) -> Result<registry::Document, AppError> {
+        hold: Option<Admission>,
+    ) -> Result<published::Document, AppError> {
         if match &selection {
             Selection::Hash(h) => !hash_valid(h),
-            Selection::Snapshot(s) => !registry::valid_history_cursor(s),
+            Selection::Snapshot(s) => !valid_history_cursor(s),
             Selection::Current => false,
         } || table
             .as_ref()
@@ -353,16 +356,14 @@ impl Service {
                     let _hold = hold;
                     match (selection, table) {
                         (Selection::Snapshot(id), Some((name, hash))) => {
-                            registry::table(&root, scope.region, &id, &name, &hash)
+                            published::table(&root, scope.region, &id, &name, &hash)
                         }
                         (Selection::Snapshot(id), None) => {
-                            registry::manifest(&root, Some(&id), scope)
+                            published::manifest(&root, Some(&id), scope)
                         }
-                        (Selection::Hash(hash), None) => {
-                            registry::manifest_by_hash(&root, scope, &hash)
-                        }
-                        (Selection::Current, None) => registry::manifest(&root, None, scope),
-                        _ => Err(crate::master::MasterError::Format),
+                        (Selection::Hash(hash), None) => manifest_by_hash(&root, scope, &hash),
+                        (Selection::Current, None) => published::manifest(&root, None, scope),
+                        _ => Err(MasterError::Format),
                     }
                 })
                 .await
@@ -395,9 +396,8 @@ impl Service {
                         return Err(AppError::NotFound);
                     }
                 } else {
-                    let mut manifest: registry::PublishedManifest =
-                        serde_json::from_slice(&doc.bytes)
-                            .map_err(|_| AppError::MasterUnavailable)?;
+                    let mut manifest: PublishedManifest = serde_json::from_slice(&doc.bytes)
+                        .map_err(|_| AppError::MasterUnavailable)?;
                     manifest.snapshot = format!("master-{}", manifest.content_sha256);
                     doc.bytes =
                         serde_json::to_vec(&manifest).map_err(|_| AppError::MasterUnavailable)?;
@@ -451,7 +451,10 @@ async fn table(
             Some(admission.clone()),
         )
         .await?;
-    Ok(admission.attach(crate::api::registry_document(doc, headers, true)?))
+    let response = crate::api::registry_document(doc, headers, true)?;
+    Ok(sirius_master_http::admission_body::attach(
+        admission, response,
+    ))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -474,14 +477,14 @@ async fn history(
         Source::Files(root) => {
             if q.before
                 .as_deref()
-                .is_some_and(|v| !registry::valid_history_cursor(v))
+                .is_some_and(|v| !valid_history_cursor(v))
             {
                 return Err(AppError::InvalidRequest.into());
             }
             let root = root.clone();
             let scope = s.scope.clone();
             let page = tokio::task::spawn_blocking(move || {
-                registry::history_page(&root, scope, q.limit, q.before.as_deref())
+                history_page(&root, scope, q.limit, q.before.as_deref())
             })
             .await
             .map_err(|_| AppError::MasterUnavailable)?
@@ -527,14 +530,14 @@ async fn bundle(
     selection: Selection,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let permit = crate::master_bundle::permit()?;
+    let permit = sirius_master::bundle::permit()?;
     let document = s.document(selection, None, None).await?;
-    let manifest: registry::PublishedManifest =
+    let manifest: PublishedManifest =
         serde_json::from_slice(&document.bytes).map_err(|_| AppError::MasterUnavailable)?;
     let snapshot = manifest.snapshot.clone();
     let version = manifest.version.clone();
     let hash = manifest.content_sha256.clone();
-    let bundle = crate::master_bundle::build(
+    let bundle = sirius_master::bundle::build(
         manifest,
         move |file| {
             let s = s.clone();
@@ -557,7 +560,9 @@ async fn bundle(
         permit,
     )
     .await?;
-    Ok(bundle.response(headers, &version, &hash)?)
+    Ok(sirius_master_http::bundle::response(
+        bundle, &headers, &version, &hash,
+    )?)
 }
 
 async fn owner_status(State(s): State<Arc<Service>>) -> Result<Json<Value>, ApiError> {
@@ -626,7 +631,7 @@ impl Notifier {
             .service
             .document(Selection::Current, None, None)
             .await?;
-        let manifest: registry::PublishedManifest =
+        let manifest: PublishedManifest =
             serde_json::from_slice(&document.bytes).map_err(|_| AppError::MasterUnavailable)?;
         Ok(manifest.content_sha256)
     }

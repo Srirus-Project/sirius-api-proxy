@@ -30,8 +30,9 @@ tokio-util = { workspace = true, features = ["io"] }
 tracing.workspace = true
 
 [dev-dependencies]
+sirius-master = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 tower.workspace = true
