@@ -4,8 +4,11 @@ use crate::{
     client_auth::Authenticator,
     config::{credentials, Config},
     error::AppError,
+    game_settings::ResourceSnapshotConfig,
+    global_account::LoginConfig,
     master_update::MasterUpdateConfig,
     region::Region,
+    response_cache,
     tests::support::{
         client_auth_config, master_database_config, master_sync_settings, notification_policy,
         prepare_registry, publication_hub, regional_config, registry_owner_config, routing_target,
@@ -14,6 +17,7 @@ use crate::{
 };
 #[cfg(unix)]
 use crate::{deployment::DeploymentConfig, tests::support::registry_fixture};
+use sirius_net::download::Network;
 use sirius_testkit::env::TempEnv;
 use std::collections::BTreeMap;
 
@@ -103,7 +107,7 @@ fn master_git_worker_rejects_credential_scope_reuse_and_invalid_configuration() 
 
 /// The pairs that share a secret, one row for each credential and one column for each of those
 /// above it. `+` is accepted, a letter names the rule that refuses it. Recorded before the rules came
-/// together in one module.
+/// together in one module. No rule looks at the last four: their rows record a gap, not a decision.
 const SHARED: &str = "\
 jp api
 jp internal           a
@@ -135,6 +139,10 @@ hk consumer           cccccccc++cccccdg+cccccccc
 hk database           dddddddd++ddddd+ddddddddddd
 hk git                gggggggg++gggggdg+gggggggggd
 hk git proxy          +++++++++++++++d+++++++++++d+
+hk sdk key            ++++++++++++++++++++++++++++++
+hk cache              +++++++++++++++++++++++++++++++
+hk snapshot user      ++++++++++++++++++++++++++++++++
+hk snapshot proxy     +++++++++++++++++++++++++++++++++
 ";
 /// The letters of [`SHARED`] with what an operator reads.
 const RULES: [(char, &str); 10] = [
@@ -155,8 +163,8 @@ enum Form {
     Plain,
     /// The header line that Git sends.
     Header,
-    /// The URL of a proxy with a password.
-    Url,
+    /// The URL of a service that takes the secret as a password. This is what precedes it.
+    Url(&'static str),
 }
 /// One credential of the deployment below.
 struct Credential {
@@ -174,14 +182,14 @@ impl Credential {
         let content = match self.form {
             Form::Plain => secret.to_owned(),
             Form::Header => format!("Authorization: Bearer {secret}"),
-            Form::Url => format!("http://git:{secret}@proxy.example.invalid:8080"),
+            Form::Url(start) => format!("{start}{secret}@service.example.invalid:8080"),
         };
         std::env::set_var(&self.variable, content);
     }
 }
 
-/// Gives every credential that a configuration can have to JP, which installs from the CDN, or to
-/// HK, which installs from an owner.
+/// JP, which installs from the CDN, and HK, which installs from an owner. Between them they have every
+/// credential that a configuration can name a variable for.
 fn every_credential(root: &std::path::Path) -> (Vec<Config>, Vec<Credential>) {
     let mut credentials = Vec::new();
     let configs = [Region::Jp, Region::Hk].map(|region| {
@@ -242,7 +250,7 @@ fn every_credential(root: &std::path::Path) -> (Vec<Config>, Vec<Credential>) {
             auth.signing_key_env = plain("client signing key");
             auth.database.password_env = plain("client database");
             c.client_auth = Some(auth);
-            let network = sirius_net::download::Network {
+            let network = Network {
                 proxy_url_env: c.upstream.proxy_url_env.clone(),
                 proxy_authorization_env: Some(plain("cdn proxy")),
                 ..Default::default()
@@ -279,11 +287,36 @@ fn every_credential(root: &std::path::Path) -> (Vec<Config>, Vec<Credential>) {
             remote: Some(crate::master_git::Remote {
                 url: format!("https://git.example.invalid/{}.git", region.name()),
                 authorization_env: Some(variable("git", Form::Header)),
-                proxy_url_env: Some(variable("git proxy", Form::Url)),
+                proxy_url_env: Some(variable("git proxy", Form::Url("http://git:"))),
                 allow_file: false,
                 allow_http: false,
             }),
         });
+        if region == Region::Hk {
+            c.global_login = Some(LoginConfig {
+                sdk_app_key_env: variable("sdk key", Form::Plain),
+                ..Default::default()
+            });
+            c.response_cache = response_cache::Config::Redis {
+                url_env: variable("cache", Form::Url("rediss://:")),
+                namespace: "sirius".into(),
+                ttl_ms: 1000,
+                stale_while_revalidate_ms: 0,
+                route_ttl_ms: BTreeMap::new(),
+                max_entry_bytes: 1024,
+                operation_timeout_ms: 100,
+            };
+            c.resource_snapshot = Some(ResourceSnapshotConfig {
+                cdn_authorization: Default::default(),
+                username_env: Some(variable("snapshot user", Form::Plain)),
+                catalog_hash_ttl_seconds: 60,
+                network: Network {
+                    proxy_url_env: c.upstream.proxy_url_env.clone(),
+                    proxy_authorization_env: Some(variable("snapshot proxy", Form::Plain)),
+                    ..Default::default()
+                },
+            });
+        }
         c
     });
     (configs.into(), credentials)
