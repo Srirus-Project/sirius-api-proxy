@@ -15,8 +15,19 @@ struct Health {
     open_until: Option<Instant>,
     probing: bool,
 }
+/// What the next call meets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// It is admitted.
+    Closed,
+    /// It is refused.
+    Open,
+    /// The cooldown is over: it is the probe, or refused as long as another one is.
+    HalfOpen,
+}
 /// What an operator sees of a breaker.
 pub(crate) struct Status {
+    pub phase: Phase,
     pub failures: u32,
     pub probing: bool,
     /// Zero without a cooldown and when the next call becomes the probe.
@@ -63,12 +74,18 @@ impl Breaker {
     }
     pub fn status(&self) -> Status {
         let health = self.health.lock().unwrap_or_else(|e| e.into_inner());
+        let cooldown_remaining = health.open_until.map_or(Duration::ZERO, |until| {
+            until.saturating_duration_since(Instant::now())
+        });
         Status {
+            phase: match health.open_until {
+                None => Phase::Closed,
+                Some(_) if health.probing || cooldown_remaining.is_zero() => Phase::HalfOpen,
+                Some(_) => Phase::Open,
+            },
             failures: health.failures,
             probing: health.probing,
-            cooldown_remaining: health.open_until.map_or(Duration::ZERO, |until| {
-                until.saturating_duration_since(Instant::now())
-            }),
+            cooldown_remaining,
         }
     }
 }

@@ -6,6 +6,7 @@ mod config;
 mod execution;
 mod failover;
 mod local;
+mod metrics;
 mod peers;
 mod service;
 

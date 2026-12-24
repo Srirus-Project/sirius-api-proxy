@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+const CHECKS: &str = "sirius_client_token_checks_total";
+
 pub struct Authenticator {
     key: Vec<u8>,
     region: Region,
@@ -37,6 +39,7 @@ impl Authenticator {
         if protected.contains(&password) {
             return Err(invalid());
         }
+        metrics::describe_counter!(CHECKS, "Tokens of clients by the decision about them.");
         Ok(Self {
             key: key.into_bytes(),
             region,
@@ -50,6 +53,16 @@ impl Authenticator {
     /// 401 for malformed/unknown/incorrect tokens, 403 without a region grant,
     /// 503 when the user store cannot answer. Nothing is cached on failure.
     pub async fn authorize(&self, token: &str) -> Result<(), AppError> {
+        let decision = self.decide(token).await;
+        metrics::counter!(
+            CHECKS,
+            "region" => self.region.name(),
+            "result" => decision.as_ref().map_or_else(AppError::code, |()| "ok")
+        )
+        .increment(1);
+        decision
+    }
+    async fn decide(&self, token: &str) -> Result<(), AppError> {
         let claims = verify(token, &self.key, now()).ok_or(AppError::Unauthorized)?;
         let key = (claims.uid.clone(), sha256(claims.credential.as_bytes()));
         if self.decisions.contains(&key) {
@@ -209,6 +222,30 @@ mod tests {
             ));
             assert_eq!(clients.cached_entries(), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn every_decision_is_counted_without_the_name_of_the_client() {
+        let metrics = sirius_testkit::metrics::Metrics::collect();
+        // Nothing listens there, so only a remembered client gets in.
+        let (config, _key, _password) = settings(1);
+        let clients = Authenticator::new(&config, Region::Jp, &[]).unwrap();
+        clients.decisions.remember(("u1".into(), sha256(b"c1")));
+        let token = |uid: &str| {
+            let claims = json!({"uid": uid, "credential": "c1"});
+            client_token(KEY.as_bytes(), json!({"alg": "HS256"}), claims)
+        };
+        for token in [token("u1"), token("u1"), token("u2"), "a.b.c".into()] {
+            let _ = clients.authorize(&token).await;
+        }
+        assert_eq!(
+            metrics.samples(""),
+            [
+                r#"sirius_client_token_checks_total{region="jp",result="auth_unavailable"} 1"#,
+                r#"sirius_client_token_checks_total{region="jp",result="ok"} 2"#,
+                r#"sirius_client_token_checks_total{region="jp",result="unauthorized"} 1"#,
+            ]
+        );
     }
 
     #[test]

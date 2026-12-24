@@ -1,5 +1,5 @@
 //! The bearer check of inbound requests.
-use crate::error::ApiError;
+use crate::{error::ApiError, request_id};
 use axum::{
     extract::{Request, State},
     http::{header::AUTHORIZATION, HeaderMap},
@@ -8,6 +8,10 @@ use axum::{
 };
 use sirius_core::{error::AppError, secret::token_matches};
 use std::sync::Arc;
+
+/// The checks by their result. The route of the metrics describes them, because this middleware has no
+/// constructor that could.
+pub(crate) const CHECKS: &str = "sirius_bearer_checks_total";
 
 /// Whether there is exactly one `Authorization` header and it is `Bearer`, one space and `token`.
 /// An empty `token` is no token, so nothing carries it.
@@ -25,7 +29,15 @@ pub async fn authorize(
     request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    if !carries(request.headers(), &token) {
+    let accepted = carries(request.headers(), &token);
+    metrics::counter!(
+        CHECKS,
+        // The template, so neither a parameter nor anything else that a caller chooses.
+        "route" => request_id::route(&request).to_owned(),
+        "result" => if accepted { "ok" } else { AppError::Unauthorized.code() }
+    )
+    .increment(1);
+    if !accepted {
         return Err(AppError::Unauthorized.into());
     }
     Ok(next.run(request).await)
@@ -108,5 +120,26 @@ mod tests {
         for headers in refused {
             assert!(!passes("", headers).await, "{headers:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn checks_are_counted_for_the_template_of_the_route() {
+        let metrics = sirius_testkit::metrics::Metrics::collect();
+        let app = Router::new()
+            .route("/private/{player}", get(|| async {}))
+            .route_layer(from_fn_with_state(Arc::<str>::from("token"), authorize));
+        for (player, token) in [("1234", "token"), ("5678", "token"), ("1234", "other")] {
+            let request = Request::get(format!("/private/{player}"))
+                .header(AUTHORIZATION, format!("Bearer {token}"));
+            let request = request.body(Body::empty()).unwrap();
+            app.clone().oneshot(request).await.unwrap();
+        }
+        assert_eq!(
+            metrics.samples(""),
+            [
+                r#"sirius_bearer_checks_total{route="/private/{player}",result="ok"} 2"#,
+                r#"sirius_bearer_checks_total{route="/private/{player}",result="unauthorized"} 1"#,
+            ]
+        );
     }
 }

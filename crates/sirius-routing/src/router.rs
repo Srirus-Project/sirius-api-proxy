@@ -3,10 +3,13 @@ use crate::{
     breaker::{Breaker, Transition},
     config::Settings,
     execution::{target_fault, Execution},
+    metrics,
     node::Node,
 };
 use serde_json::{json, Value};
-use sirius_core::{digest::sha256, error::AppError, rpc, single_flight::SingleFlight};
+use sirius_core::{
+    digest::sha256, error::AppError, region::Region, rpc, single_flight::SingleFlight,
+};
 use sirius_internal::{
     executor::LocalExecutor,
     peer::{Identity, Operation, Request},
@@ -15,6 +18,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::Instant};
 
 pub(crate) struct Router {
+    region: Region,
     /// In the order in which they are asked.
     nodes: Vec<Node>,
     /// For a whole query: admission and every attempt.
@@ -59,12 +63,16 @@ impl Router {
         }
         // Stable sort keeps local first on ties, followed by configured remote order.
         nodes.sort_by_key(|node| node.priority);
+        for node in &nodes {
+            metrics::begin(region, &node.name);
+        }
         tracing::info!(
             event = "node_router_ready",
             total = nodes.len() as u64,
             "Node routing enabled"
         );
         Ok(Self {
+            region,
             nodes,
             timeout: Duration::from_millis(policy.timeout_ms),
             inflight: Semaphore::new(policy.max_inflight),
@@ -78,6 +86,11 @@ impl Router {
                 "cooldown_remaining_ms":health.cooldown_remaining.as_millis() as u64})
         });
         json!({"enabled":true,"targets":nodes.collect::<Vec<_>>()})
+    }
+    pub fn record_metrics(&self) {
+        for node in &self.nodes {
+            metrics::state(self.region, &node.name, node.breaker.status().phase);
+        }
     }
     pub async fn call(&self, local: &Arc<dyn LocalExecutor>, operation: Operation) -> Execution {
         let route = match operation.rpc() {
@@ -126,6 +139,7 @@ impl Router {
             _ => return Execution::error(AppError::Timeout),
         };
         let mut last = Execution::error(AppError::NodeUnavailable);
+        let mut failed_before: Option<&Node> = None;
         for node in &self.nodes {
             if Instant::now() >= deadline {
                 return Execution::error(AppError::Timeout);
@@ -133,10 +147,17 @@ impl Router {
             let Some(permit) = node.breaker.admit() else {
                 continue;
             };
+            if let Some(before) = failed_before {
+                metrics::failed_over(self.region, &before.name);
+            }
+            let began = Instant::now();
             let attempt = node.attempt(local, &request, deadline).await;
             let error = attempt.execution.result.as_ref().err();
+            metrics::asked(self.region, &node.name, error, began.elapsed());
             let failed = error.is_some_and(target_fault);
-            log_transition(node, permit.finish(failed), error, attempt.status);
+            let transition = permit.finish(failed);
+            metrics::changed(self.region, &node.name, &transition);
+            log_transition(node, transition, error, attempt.status);
             // Authenticated reads fail over only when the attempt provably did not execute.
             let stop = !attempt.not_executed && rpc::authenticated(route);
             if failed {
@@ -153,6 +174,7 @@ impl Router {
                 return attempt.execution;
             }
             last = attempt.execution;
+            failed_before = Some(node);
         }
         if let Err(error) = &last.result {
             tracing::warn!(

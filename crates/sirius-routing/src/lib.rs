@@ -2,13 +2,15 @@
 //! deadlines and shared in-flight queries.
 //!
 //! [`QueryService`] is the entry point. Below it are, from top to bottom: `router` with the order of
-//! the nodes, the budget of a query and the rules of failover, `node` with one attempt on one node,
-//! `breaker` with the health of a node, and `execution` with the answer. A module only uses modules
-//! below it. The local node is only known by its port, `LocalExecutor`, and never as a game client.
+//! the nodes, the budget of a query and the rules of failover, [`metrics`] with what is counted about the
+//! nodes, `node` with one attempt on one node, `breaker` with the health of a node, and `execution` with
+//! the answer. A module only uses modules below it. The local node is only known by its port,
+//! `LocalExecutor`, and never as a game client.
 
 mod breaker;
 mod config;
 mod execution;
+pub mod metrics;
 mod node;
 mod router;
 mod service;

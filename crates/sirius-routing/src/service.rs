@@ -20,6 +20,13 @@ impl QueryService {
             .as_ref()
             .map_or_else(|| json!({"enabled":false}), Router::status)
     }
+    /// Writes the metrics that change without an event, such as the end of a cooldown. To be called
+    /// before each scrape.
+    pub fn record_metrics(&self) {
+        if let Some(router) = &self.router {
+            router.record_metrics();
+        }
+    }
     /// The answer with what the node that gave it last saw of the game.
     ///
     /// Every public read leaves through here, so this is where a ranking loses the place and the

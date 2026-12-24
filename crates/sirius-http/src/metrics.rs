@@ -56,6 +56,7 @@ pub type Scrape = Arc<dyn Fn() -> BoxFuture<'static, String> + Send + Sync>;
 
 /// The route. `scrape` runs only for a request with the token.
 pub fn router(token: String, scrape: Scrape) -> Router {
+    ::metrics::describe_counter!(bearer::CHECKS, "Checks of a bearer token by their result.");
     let headers = [
         (
             CONTENT_TYPE,
