@@ -79,6 +79,10 @@ impl VersionState {
     pub(crate) fn resource(&self) -> Option<&str> {
         self.resource.as_deref()
     }
+    /// Whether the game demands a newer client. Any call that succeeds ends that.
+    pub(crate) fn client_outdated(&self) -> bool {
+        self.client_outdated
+    }
     /// Authenticated calls need the Master version (and, on Global, the resource version).
     /// Versions older than the maximum age, or reported stale by the game, are due for a refresh
     /// unless a failed refresh is still backing off. Version itself and PlayerLogin never wait
@@ -379,7 +383,11 @@ mod tests {
         state.forget();
         let mut answered = |status, code| state.answered(Some(status), code, None);
         assert_eq!(answered(16, outdated), None);
+        assert!(state.client_outdated());
+        let mut answered = |status, code| state.answered(Some(status), code, None);
         assert_eq!(answered(0, None), None);
+        assert!(!state.client_outdated());
+        let mut answered = |status, code| state.answered(Some(status), code, None);
         assert_eq!(answered(16, outdated), Some(Signal::OutdatedClient));
         // The versions have nothing to do with it.
         assert_eq!(state.headers(RpcKind::Anonymous), VersionHeaders::default());

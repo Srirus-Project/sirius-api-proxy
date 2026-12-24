@@ -419,11 +419,10 @@ fn count_in(received: &[(String, HeaderMap, Vec<u8>)], path: &str) -> usize {
 #[tokio::test]
 async fn global_login_client_update_required_does_not_disable() {
     let e = env(Region::En).await;
-    e.script.login_errors.lock().unwrap().extend([
-        (16, "CLIENT_UPDATE_REQUIRED"),
-        (16, "CLIENT_UPDATE_REQUIRED"),
-    ]);
+    let refused = (16, "CLIENT_UPDATE_REQUIRED");
+    e.script.login_errors.lock().unwrap().push_back(refused);
     let c = GameClient::for_test(e.cfg.clone());
+    // Only the first call logs in: see `outdated_client`.
     for _ in 0..2 {
         assert!(matches!(
             c.call(PLAYER_DATA, json!({})).await,
@@ -433,10 +432,12 @@ async fn global_login_client_update_required_does_not_disable() {
     let s = status(&c);
     assert_eq!(s["disabled"], false);
     assert_eq!(s["last_error_code"], "CLIENT_UPDATE_REQUIRED");
+    assert_eq!(count(&e.f, PLAYER_LOGIN), 1);
+    c.age_version_for_test(Duration::from_secs(601)).await;
     c.call(PLAYER_DATA, json!({})).await.unwrap();
-    // The SDK identity was never marked stale: one cache.login for three PlayerLogins.
+    // The SDK identity was never marked stale: one cache.login for two PlayerLogins.
     assert_eq!(e.sdk.count(sirius_global_sdk::CACHE_LOGIN), 1);
-    assert_eq!(count(&e.f, PLAYER_LOGIN), 3);
-    assert_eq!(count(&e.f, V), 1);
+    assert_eq!(count(&e.f, PLAYER_LOGIN), 2);
+    assert_eq!(count(&e.f, V), 2);
     assert_eq!(status(&c)["session_state"], "active");
 }

@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use sirius_core::{
     error::AppError,
     region::Region,
-    rpc::{PLAYER_DATA, PLAYER_LOGIN},
+    rpc::{PLAYER_DATA, PLAYER_LOGIN, SERVER_LIST, VERSION},
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -427,6 +427,26 @@ async fn sdk_keepalive_never_revalidates_a_refused_identity() {
     assert_eq!(status(&clients[0])["sdk_session"], "refused");
     assert_eq!(clients[0].sdk_keepalive().await, 0);
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 1);
+}
+
+#[tokio::test]
+async fn sdk_keepalive_goes_on_while_the_game_demands_a_newer_client() {
+    let d = shared(true).await;
+    d.start()[0].call(PLAYER_DATA, json!({})).await.unwrap();
+    age_state(&d, 21, false);
+    let clients = d.start();
+    let (script, f, _) = &d.regions[0];
+    clients[0].call(VERSION, json!({})).await.unwrap();
+    let refused = (16, "CLIENT_UPDATE_REQUIRED");
+    script.call_errors.lock().unwrap().push_back(refused);
+    clients[0].call(SERVER_LIST, json!({})).await.unwrap_err();
+    let result = clients[0].call(PLAYER_DATA, json!({})).await;
+    assert!(matches!(result, Err(AppError::AccountUnavailable)));
+    assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 1);
+    // The identity expires without it.
+    assert_eq!(clients[0].sdk_keepalive().await, 1);
+    assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 2);
+    assert_eq!(count(f, PLAYER_LOGIN), 1);
 }
 
 #[tokio::test]

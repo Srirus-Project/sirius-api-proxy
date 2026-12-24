@@ -214,6 +214,14 @@ A login that is not allowed yet cools the account down until it is, and the requ
 restart. While the region's game path or the SDK path is open, a login is refused with 503
 `upstream_unavailable` before the attempt is counted, so an outage spends no login budget.
 
+Once any response in the region has carried `CLIENT_UPDATE_REQUIRED`, the game would refuse every
+login too. An account without a session then answers 503 `account_unavailable`, sends neither
+`cache.login` nor PlayerLogin and counts no attempt. Accounts with a session and the
+[SDK keepalive](#sdk-keepalive) go on. The next successful call of the region ends this. That is at
+the latest the Version call which a business request makes once the versions are older than
+`upstream.version_max_age_seconds`; an identity request makes none and cannot end it. If Version
+succeeds and only PlayerLogin is refused, every such Version call allows one more login.
+
 Signals are read from the `x-sirius-error-code` trailer first, then the gRPC status. The logical
 request that received a signal is never replayed.
 
@@ -226,7 +234,7 @@ request that received a signal is never replayed.
 | `BAN_*` | Disable the account |
 | `AEGIS_*` (login queue, server full) | Cool down for `aegis_cooldown_seconds`; the queue is never polled |
 | `UNDER_MAINTENANCE` | Recorded as maintenance; no account penalty |
-| `MASTER_VERSION_MISMATCH` / `CLIENT_UPDATE_REQUIRED` | Recorded in `last_error_code`; no session drop, no penalty (a failed PlayerLogin still answers 503 and counts toward the login limits); a mismatch refreshes the Master version before the next call |
+| `MASTER_VERSION_MISMATCH` / `CLIENT_UPDATE_REQUIRED` | Recorded in `last_error_code`; no session drop, no penalty (a failed PlayerLogin still answers 503 and counts toward the login limits); a mismatch refreshes the Master version before the next call, and an outdated client holds further logins back |
 | gRPC 7 without a code | Disable the account |
 | A changed uid | Disable the account |
 | SDK code 200007 (`SDK_CAPTCHA`) and other nonzero SDK codes (`SDK_REFUSED`, for example 900200 risk control) | Disable the account in every region that uses the identity; no `cache.login` of the identity for `sdk_refusal_retry_seconds`, across reloads and (with `state_directory`) restarts. For a CAPTCHA, complete verification in the official client first |

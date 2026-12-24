@@ -6,7 +6,10 @@ use crate::{
     rpc::{header_value, Caller, Exchange},
 };
 use serde_json::{json, Value};
-use sirius_core::{error::AppError, rpc::PLAYER_LOGIN};
+use sirius_core::{
+    error::AppError,
+    rpc::{CLIENT_UPDATE_REQUIRED, PLAYER_LOGIN},
+};
 use sirius_global_sdk::{Device, SdkAccount};
 use sirius_protocol::ProtocolBundle;
 use std::time::Instant;
@@ -43,6 +46,7 @@ impl GameClient {
         // A refused identity (in any region, before a restart too) is not retried before the
         // refusal retry time: repeating it only deepens a risk-control block.
         self.admit_identity(account, global)?;
+        self.admit_client(global).await?;
         self.admit_login(account, global, now)?;
         let (sdk_account, generation) = self
             .sdk_account(account, global, sdk, now, deadline)
@@ -50,6 +54,16 @@ impl GameClient {
         global.state().sdk_ready(generation);
         self.player_login(protocol, session, global, &sdk_account, deadline)
             .await
+    }
+    /// While the game demands a newer client it refuses every login, so none is spent on it. The next
+    /// call that succeeds ends this, at the latest the Version call that a business call makes once
+    /// the versions are too old. The demand itself has been logged.
+    async fn admit_client(&self, global: &GlobalAccount) -> Result<(), AppError> {
+        if !self.state.lock().await.version().client_outdated() {
+            return Ok(());
+        }
+        global.state().failed(CLIENT_UPDATE_REQUIRED, None);
+        Err(AppError::AccountUnavailable)
     }
     /// Cools the account down until its login interval and daily cap allow another attempt.
     fn admit_login(

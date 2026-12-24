@@ -118,7 +118,9 @@ error if it fails, as before. Afterwards the header is kept fresh, whatever the 
   (`error_code` is the refresh's error), and no refresh is tried for 30 s. So is a Version call
   that still returns the version the game called stale, to avoid one Version per call.
 - `CLIENT_UPDATE_REQUIRED` is logged once (warn, until the next successful answer) and needs a
-  new `client_version`; it does not trigger a refresh and never penalizes an account.
+  new `client_version`; it does not trigger a refresh and never penalizes an account. Until a call
+  succeeds again, Global accounts without a session do not log in (see
+  [ACCOUNTS.md](ACCOUNTS.md#login-lifecycle)).
 
 Workers' own Version calls (Master update, resource snapshots) refresh the header too. A
 protocol activation clears it together with the other version observations.
