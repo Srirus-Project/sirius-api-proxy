@@ -12,9 +12,7 @@ mod rijndael;
 #[cfg(test)]
 mod tests;
 
-mod native;
 mod path_health;
-mod proto_source;
 mod routes;
 
 pub mod region;

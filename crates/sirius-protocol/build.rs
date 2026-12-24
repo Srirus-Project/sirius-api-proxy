@@ -1,5 +1,5 @@
-#[path = "src/proto_source.rs"]
-mod proto_source;
+#[path = "src/source.rs"]
+mod source;
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use prost::Message;
 use sirius_core::{family::Family, rpc};
@@ -22,16 +22,16 @@ fn rust_type(message: prost_reflect::MessageDescriptor) -> String {
     )
 }
 fn main() {
-    generate(Family::Jp, "protocol/sirius/1.0.4");
-    generate(Family::Global, "protocol/global/1.0.3");
+    generate(Family::Jp, "../../protocol/sirius/1.0.4");
+    generate(Family::Global, "../../protocol/global/1.0.3");
 }
 fn generate(family: Family, path: &str) {
     let name = family.name();
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let bundle = root.join(path);
     println!("cargo:rerun-if-changed={}", bundle.display());
-    println!("cargo:rerun-if-changed=src/proto_source.rs");
-    let compiled = proto_source::compile(&bundle).expect("compile built-in proto bundle");
+    println!("cargo:rerun-if-changed=src/source.rs");
+    let compiled = source::compile(&bundle).expect("compile built-in proto bundle");
     let pool = prost_reflect::DescriptorPool::decode(compiled.encoded.as_slice()).unwrap();
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(name);
     fs::create_dir_all(&out).unwrap();

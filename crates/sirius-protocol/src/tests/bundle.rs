@@ -1,13 +1,17 @@
 //! Compilation, fingerprints and contents of the shipped protocol bundles.
 
-use crate::{
-    client::VERSION,
-    tests::support::{copy_protocol_bundle, edit_version_proto, message, pool},
-};
+use crate::{compatible, contract::method, ProtocolBundle};
 use prost::Message;
 use prost_reflect::DynamicMessage;
 use serde_json::json;
-use sirius_core::family::Family;
+use sirius_core::{
+    family::Family,
+    rpc::{ROUTES, VERSION},
+};
+use sirius_testkit::{
+    paths::protocol_directory,
+    protocol::{copy_protocol_bundle, edit_version_proto, message, pool},
+};
 
 #[test]
 fn proxy_descriptor_and_int64_json_are_lossless() {
@@ -27,9 +31,7 @@ fn proxy_descriptor_and_int64_json_are_lossless() {
 
 #[test]
 fn proto_sources_compile_against_independent_proxy_descriptor_baseline() {
-    let loaded =
-        crate::protocol::ProtocolBundle::load(&crate::config::default_protocol_directory())
-            .unwrap();
+    let loaded = ProtocolBundle::load(&protocol_directory("jp")).unwrap();
     let original = pool();
     assert_eq!(loaded.pool.files().len(), 47);
     assert_eq!(loaded.pool.services().len(), 6);
@@ -38,8 +40,8 @@ fn proto_sources_compile_against_independent_proxy_descriptor_baseline() {
         original.all_messages().len()
     );
     assert_eq!(loaded.pool.all_enums().len(), original.all_enums().len());
-    crate::protocol::compatible(&original, &loaded.pool).unwrap();
-    crate::protocol::compatible(&loaded.pool, &original).unwrap();
+    compatible(&original, &loaded.pool).unwrap();
+    compatible(&loaded.pool, &original).unwrap();
     let msg = DynamicMessage::deserialize(
         loaded
             .pool
@@ -60,7 +62,7 @@ fn proto_sources_compile_against_independent_proxy_descriptor_baseline() {
 #[test]
 fn native_selection_uses_content_not_path_and_dynamic_startup_supports_new_fields() {
     let directory = copy_protocol_bundle();
-    let load = || crate::protocol::ProtocolBundle::load(directory.path()).unwrap();
+    let load = || ProtocolBundle::load(directory.path()).unwrap();
     assert_eq!(load().status.codec, "native");
     edit_version_proto(
         directory.path(),
@@ -89,9 +91,7 @@ fn native_selection_uses_content_not_path_and_dynamic_startup_supports_new_field
 fn shipped_protocol_and_fixture_contain_only_proxy_dependency_closure() {
     use prost_reflect::Kind;
     use std::collections::BTreeSet;
-    let source =
-        crate::protocol::ProtocolBundle::load(&crate::config::default_protocol_directory())
-            .unwrap();
+    let source = ProtocolBundle::load(&protocol_directory("jp")).unwrap();
     for p in [source.pool, pool()] {
         let actual_routes: BTreeSet<_> = p
             .services()
@@ -102,15 +102,12 @@ fn shipped_protocol_and_fixture_contain_only_proxy_dependency_closure() {
                     .collect::<Vec<_>>()
             })
             .collect();
-        let expected_routes = sirius_core::rpc::ROUTES
-            .iter()
-            .map(|route| route.to_string())
-            .collect();
+        let expected_routes = ROUTES.iter().map(|route| route.to_string()).collect();
         assert_eq!(actual_routes, expected_routes);
         let mut reachable = BTreeSet::new();
         let mut pending = Vec::new();
-        for route in sirius_core::rpc::ROUTES {
-            let method = crate::protocol::method(&p, route).unwrap();
+        for route in ROUTES {
+            let method = method(&p, route).unwrap();
             pending.extend([
                 Kind::Message(method.input()),
                 Kind::Message(method.output()),
@@ -162,7 +159,7 @@ fn bundles_of_the_reserved_or_an_unknown_family_are_refused() {
             json!({"version": "1.0.4", "family": family}).to_string(),
         )
         .unwrap();
-        crate::protocol::ProtocolBundle::load(bundle.path())
+        ProtocolBundle::load(bundle.path())
     };
     assert_eq!(load("jp").unwrap().status.family, Family::Jp);
     for family in ["cn", "global", "JP", "hk", ""] {

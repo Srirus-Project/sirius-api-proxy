@@ -190,10 +190,6 @@ hyper-rustls.workspace = true
 hyper-util = { workspace = true, features = ["client-legacy", "http2", "tokio"] }
 ipnet.workspace = true
 md-5.workspace = true
-pbjson.workspace = true
-prost.workspace = true
-prost-reflect = { workspace = true, features = ["serde"] }
-protox.workspace = true
 redis.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
@@ -215,20 +211,6 @@ tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
 yaml_serde.workspace = true
-
-[build-dependencies]
-sirius-core.workspace = true
-heck.workspace = true
-pbjson-build.workspace = true
-prost.workspace = true
-prost-build.workspace = true
-prost-reflect.workspace = true
-prost-types.workspace = true
-protox.workspace = true
-semver.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
 
 [dev-dependencies]
 sirius-core = { workspace = true, features = ["test-support"] }
@@ -254,6 +236,8 @@ sirius-api = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
 futures.workspace = true
 hyper = { workspace = true, features = ["server", "http2"] }
+prost.workspace = true
+prost-reflect = { workspace = true, features = ["serde"] }
 reqwest = { workspace = true, features = ["http2"] }
 tokio-rustls.workspace = true
 toml_edit.workspace = true

@@ -1,8 +1,7 @@
 //! Native wire and Protobuf JSON codecs generated at project build time.
-use crate::error::AppError;
 use prost::Message;
 use serde::{de::DeserializeOwned, Serialize};
-use sirius_core::family::Family;
+use sirius_core::{error::AppError, family::Family};
 // Each protocol family has independent generated messages and dispatch tables.
 #[allow(clippy::all, dead_code)]
 mod jp {
@@ -16,8 +15,6 @@ mod global {
     include!(concat!(env!("OUT_DIR"), "/global/messages.rs"));
     include!(concat!(env!("OUT_DIR"), "/global/dispatch.rs"));
 }
-#[cfg(test)]
-pub const SHA256: &str = jp::SHA256;
 /// The bundle the generated codecs of a family belong to.
 pub fn fingerprint(family: Family) -> Option<&'static str> {
     match family {

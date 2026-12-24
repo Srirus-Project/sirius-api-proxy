@@ -5,9 +5,8 @@ RUN apk add --no-cache musl-dev cmake && cargo install cargo-chef --version 0.1.
 WORKDIR /app
 
 FROM chef AS planner
-# The recipe is made from the manifests, targets and build scripts of the whole workspace. Without
-# build.rs its build-dependencies would not be cooked.
-COPY Cargo.toml Cargo.lock build.rs ./
+# The recipe is made from the manifests, targets and build scripts of the whole workspace.
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY src ./src
 RUN cargo chef prepare --recipe-path recipe.json
@@ -16,7 +15,7 @@ FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 # -p: only what the program needs, with the same features as the build below.
 RUN cargo chef cook --release --locked --recipe-path recipe.json -p sirius-api-proxy
-COPY Cargo.toml Cargo.lock build.rs ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY src ./src
 COPY protocol ./protocol

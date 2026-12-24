@@ -36,14 +36,14 @@ fn default_bundle_fingerprints_match_the_independent_vectors() {
     assert_eq!(bundles.as_array().unwrap().len(), defaults.len());
     for (bundle, default) in bundles.as_array().unwrap().iter().zip(defaults) {
         assert_eq!(default, Path::new(bundle["directory"].as_str().unwrap()));
-        let status = crate::protocol::ProtocolBundle::load(&default)
+        let status = sirius_protocol::ProtocolBundle::load(&default)
             .unwrap()
             .status;
         assert_eq!(status.family.name(), bundle["family"].as_str().unwrap());
         assert_eq!(status.version, bundle["version"].as_str().unwrap());
         assert_eq!(status.sha256, bundle["sha256"].as_str().unwrap());
         assert_eq!(
-            crate::native::fingerprint(status.family),
+            sirius_protocol::native_fingerprint(status.family),
             bundle["sha256"].as_str()
         );
     }

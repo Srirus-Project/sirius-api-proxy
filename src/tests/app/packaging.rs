@@ -32,10 +32,10 @@ fn dockerfile_caches_dependencies_before_sources() {
     let chef = dockerfile_stage(dockerfile, &format!("FROM rust:{compiler}-alpine AS chef"));
     assert!(chef.contains("cargo install cargo-chef --version 0.1.78 --locked"));
     let planner = dockerfile_stage(dockerfile, "FROM chef AS planner");
-    // Without build.rs the recipe has no build script and cook skips the build-dependencies.
-    // Without the crates cargo cannot even read the workspace.
+    // Without the crates cargo cannot even read the workspace, and the recipe misses the build
+    // script of sirius-protocol, so cook skips its build-dependencies.
     for input in [
-        "COPY Cargo.toml Cargo.lock build.rs ./",
+        "COPY Cargo.toml Cargo.lock ./",
         "COPY crates ./crates",
         "COPY src ./src",
     ] {
@@ -54,7 +54,7 @@ fn dockerfile_caches_dependencies_before_sources() {
     );
     let build = at("RUN cargo build --release --locked -p sirius-api-proxy\n");
     for input in [
-        "COPY Cargo.toml Cargo.lock build.rs ./",
+        "COPY Cargo.toml Cargo.lock ./",
         "COPY crates ./crates",
         "COPY src ./src",
         "COPY protocol ./protocol",
@@ -84,7 +84,6 @@ fn dockerfile_caches_dependencies_before_sources() {
     for input in [
         "!Cargo.toml",
         "!Cargo.lock",
-        "!build.rs",
         "!crates/**",
         "!src/**",
         "!protocol/**",

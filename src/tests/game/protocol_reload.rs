@@ -8,8 +8,6 @@ use crate::{
         message, Reply,
     },
 };
-use prost::Message;
-use prost_reflect::DynamicMessage;
 use serde_json::json;
 use sirius_core::family::Family;
 use std::{collections::BTreeMap, time::Duration};
@@ -110,39 +108,7 @@ async fn proto_bundle_symlink_deployment_reloads_but_nested_symlinks_are_rejecte
 }
 
 #[test]
-fn global_native_codec_and_protocol_family_are_independent() {
-    let bundle =
-        crate::protocol::ProtocolBundle::load(&crate::config::default_global_protocol_directory())
-            .unwrap();
-    assert_eq!(bundle.status.codec, "native");
-    assert_eq!(bundle.status.family, Family::Global);
-    assert_ne!(bundle.status.sha256, crate::native::SHA256);
-    let wire = vec![0x0a, 1, b'm', 0x12, 1, b'r'];
-    assert_eq!(
-        bundle.decode(VERSION, &wire).unwrap(),
-        json!({"version":"m","resourceVersion":"r"})
-    );
-    // The client's descriptor names ServerInfo field 8 `areaID`; the proxy publishes `areaId`.
-    let servers = json!({"servers":[{"name":"EN Region","areaID":"3","cdnRoot":"https://cdn.example/prod/en_fixture","apiServerRoot":"https://api.example"}]});
-    let method = crate::protocol::method(&bundle.pool, crate::routes::SERVER_LIST).unwrap();
-    let bytes = DynamicMessage::deserialize(method.output(), servers.clone())
-        .unwrap()
-        .encode_to_vec();
-    let mut decoded = bundle.decode(crate::routes::SERVER_LIST, &bytes).unwrap();
-    assert_eq!(decoded, servers);
-    crate::protocol::normalize_servers(&bundle.pool, &mut decoded);
-    assert_eq!(
-        decoded,
-        json!({"servers":[{"name":"EN Region","areaId":"3","cdnRoot":"https://cdn.example/prod/en_fixture","apiServerRoot":"https://api.example"}]})
-    );
-    assert_eq!(
-        crate::protocol::server_area_json_name(&bundle.pool).as_deref(),
-        Some("areaID")
-    );
-    assert!(bundle
-        .encode(crate::routes::SERVER_LIST, json!({}))
-        .unwrap()
-        .is_empty());
+fn a_global_region_refuses_a_jp_bundle() {
     let mut cfg = config();
     cfg.region = crate::region::Region::En;
     cfg.endpoint = "https://api.example".into();

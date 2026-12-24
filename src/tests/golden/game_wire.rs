@@ -33,6 +33,7 @@ use prost_reflect::{DynamicMessage, SerializeOptions};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sirius_core::family::Family;
+use sirius_protocol::ProtocolBundle;
 use std::{
     collections::{BTreeSet, HashSet},
     convert::Infallible,
@@ -452,7 +453,7 @@ fn assert_recorded(file: &str, recorded: &str, codec: &str, steps: &[Step]) {
 /// Every RPC of the family was sent and, in a native run, encoded by the native codec, which hands
 /// values it cannot express to the dynamic one without saying so.
 fn assert_complete(family: Family, codec: &str, steps: &[Step]) {
-    let pool = crate::protocol::ProtocolBundle::load(&match family {
+    let pool = ProtocolBundle::load(&match family {
         Family::Jp => crate::config::default_protocol_directory(),
         Family::Global => crate::config::default_global_protocol_directory(),
         Family::Cn => unreachable!("reserved"),
@@ -467,7 +468,7 @@ fn assert_complete(family: Family, codec: &str, steps: &[Step]) {
         }
         routes.insert(route);
         if codec == "native" {
-            let input = crate::protocol::method(&pool, route).unwrap().input();
+            let input = sirius_protocol::method(&pool, route).unwrap().input();
             let value = DynamicMessage::decode(input, &sent.body[5..])
                 .unwrap()
                 .serialize_with_options(
@@ -475,7 +476,7 @@ fn assert_complete(family: Family, codec: &str, steps: &[Step]) {
                     &SerializeOptions::new().use_enum_numbers(true),
                 )
                 .unwrap();
-            let native = crate::native::encode(family, route, &value).unwrap();
+            let native = sirius_protocol::native_encode(family, route, &value).unwrap();
             assert_eq!(native.as_deref(), Some(&sent.body[5..]), "{route}");
         }
     }
