@@ -102,7 +102,7 @@ impl Outbox {
     }
     /// Rotate across nonterminal work. Persist selection before any network side effect so
     /// restarting cannot repeatedly favor the same blocked prefix of the ledger.
-    pub fn next_batch(&mut self, limit: usize) -> Result<Vec<(String, Entry)>, Error> {
+    pub(crate) fn next_batch(&mut self, limit: usize) -> Result<Vec<(String, Entry)>, Error> {
         if !(1..=256).contains(&limit) {
             return Err(Error::Invalid);
         }

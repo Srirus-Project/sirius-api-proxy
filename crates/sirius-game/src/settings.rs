@@ -225,7 +225,7 @@ impl UpstreamConfig {
             })
     }
     /// Anonymous call slots used while `session_lock` is true.
-    pub fn anonymous_slots(&self) -> usize {
+    pub(crate) fn anonymous_slots(&self) -> usize {
         self.anonymous_max_inflight
             .unwrap_or(4)
             .min(self.max_inflight)

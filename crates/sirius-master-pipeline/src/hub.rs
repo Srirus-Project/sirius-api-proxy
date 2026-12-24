@@ -80,13 +80,13 @@ impl PublicationHub {
     pub fn update_status(&self) -> Value {
         self.update.get()
     }
-    pub fn record_git(&self, document: Value) {
+    pub(crate) fn record_git(&self, document: Value) {
         self.git.set(document);
     }
     pub fn git_status(&self) -> Value {
         self.git.get()
     }
-    pub fn record_database(&self, document: Value) {
+    pub(crate) fn record_database(&self, document: Value) {
         self.database.set(document);
     }
     pub fn database_status(&self) -> Value {
@@ -117,7 +117,7 @@ impl PublicationHub {
         self.installed_for_git.notified().await;
     }
     /// Waits until there is a snapshot for the database publisher.
-    pub async fn installed_for_database(&self) {
+    pub(crate) async fn installed_for_database(&self) {
         self.installed_for_database.notified().await;
     }
     /// Waits until there is a snapshot to announce to consumers.
