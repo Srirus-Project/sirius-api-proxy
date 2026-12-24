@@ -17,7 +17,19 @@ pub struct Remote {
     pub allow_file: bool,
 }
 impl Remote {
+    /// Checks the settings and the content of the variables that they name.
     pub fn validate(&self) -> Result<(), Error> {
+        self.validate_settings()?;
+        if let Some(name) = &self.proxy_url_env {
+            validate_proxy(&variable(name)?)?;
+        }
+        if let Some(name) = &self.authorization_env {
+            validate_authorization(&variable(name)?)?;
+        }
+        Ok(())
+    }
+    /// Checks the settings alone. No variable is read.
+    pub fn validate_settings(&self) -> Result<(), Error> {
         let url = Url::parse(&self.url).map_err(|_| Error::RemoteConfig)?;
         if self.url.len() > 2048
             || self.url.bytes().any(|b| b.is_ascii_whitespace())
@@ -43,10 +55,10 @@ impl Remote {
             {
                 return Err(Error::RemoteConfig);
             }
-            validate_proxy(&variable(name)?)?;
         }
-        if let Some(name) = &self.authorization_env {
-            validate_authorization(&variable(name)?)?;
+        let names = [&self.proxy_url_env, &self.authorization_env];
+        if !names.into_iter().flatten().all(|name| usable_name(name)) {
+            return Err(Error::RemoteConfig);
         }
         Ok(())
     }
@@ -85,15 +97,14 @@ impl Remote {
         args
     }
 }
+fn usable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && !name.starts_with("GIT_")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 /// The secret in the variable `name`, which Git reads itself through `--config-env`.
 fn variable(name: &str) -> Result<String, Error> {
-    if name.is_empty()
-        || name.len() > 256
-        || name.starts_with("GIT_")
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        return Err(Error::RemoteConfig);
-    }
     secret(name).map_err(|_| Error::RemoteConfig)
 }
 fn validate_proxy(value: &str) -> Result<(), Error> {

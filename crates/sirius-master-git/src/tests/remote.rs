@@ -190,6 +190,30 @@ async fn master_git_http_auth_is_explicit_and_redirects_are_not_followed() {
 }
 
 #[test]
+fn master_git_remote_settings_are_checked_without_their_variables() {
+    let unset = || Some("SIRIUS_GIT_TEST_UNSET".to_owned());
+    let remote = Remote {
+        url: "https://git.example/repo.git".into(),
+        authorization_env: unset(),
+        proxy_url_env: unset(),
+        allow_http: false,
+        allow_file: false,
+    };
+    assert!(remote.validate_settings().is_ok());
+    assert!(remote.validate().is_err());
+    let long = "A".repeat(257);
+    // `GIT_` variables would change what Git itself does.
+    for name in ["", "GIT_TOKEN", "WITH-DASH", &long] {
+        let mut invalid = remote.clone();
+        invalid.authorization_env = Some(name.into());
+        assert!(invalid.validate_settings().is_err(), "{name}");
+        let mut invalid = remote.clone();
+        invalid.proxy_url_env = Some(name.into());
+        assert!(invalid.validate_settings().is_err(), "{name}");
+    }
+}
+
+#[test]
 fn master_git_timeout_env_override_is_strict() {
     use std::ffi::OsStr;
     let mut options = Options::default();
