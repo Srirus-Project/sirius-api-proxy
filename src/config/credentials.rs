@@ -259,7 +259,7 @@ pub(crate) fn databases(configs: &[&Config]) -> Result<(), AppError> {
 }
 /// The credentials of `configs` that are for one purpose each: neither a consumer, nor a Git
 /// remote, a database or the client authorization may have one of them.
-pub(crate) fn protected(configs: &[&Config]) -> Vec<String> {
+pub(super) fn protected(configs: &[&Config]) -> Vec<String> {
     let mut protected = Vec::new();
     for c in configs {
         let mut names: Vec<&String> = vec![&c.api_token_env, &c.internal_token_env];
@@ -349,7 +349,7 @@ fn git_proxy(config: &Config) -> Option<&String> {
 }
 
 /// An `Authorization` header line with everything in it that is a credential by itself.
-pub(crate) fn authorization_parts(value: &str) -> Result<Vec<String>, AppError> {
+fn authorization_parts(value: &str) -> Result<Vec<String>, AppError> {
     let bad = || AppError::Config("invalid Master Git authorization");
     let mut parts = vec![value.to_owned()];
     if let Some(token) = value.strip_prefix("Authorization: Bearer ") {
