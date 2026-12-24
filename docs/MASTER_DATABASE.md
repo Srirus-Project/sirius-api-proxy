@@ -129,8 +129,9 @@ notification and Git credentials in every deployment profile. Profiles may share
 credentials deliberately; rows remain scoped by region/environment/platform. CN is
 rejected. Other service functions do not require the database to be up.
 
-A standalone registry service remains separate pending work.
-Only PostgreSQL is implemented; no database fallback occurs.
+The [standalone registry](REGISTRY_SERVICE.md) serves the same tables with `backend: {kind: postgres}`
+and, with an `owner`, also publishes to them. Only PostgreSQL is implemented; no database fallback
+occurs.
 
 The optional test `master_database_postgres_atomic_history_retention_integrity_and_retry` requires
 an isolated PostgreSQL server with a `sirius_test` database and `postgres` user. Set

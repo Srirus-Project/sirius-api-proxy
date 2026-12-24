@@ -198,11 +198,22 @@ Upstream availability is outside this service's control.
 
 ## Development and release
 
+The source is a Cargo workspace: the library crates in `crates/` have one responsibility each, and the
+program in `src/` puts them together. [Architecture](docs/ARCHITECTURE.md) describes the crates and their
+dependencies, [AGENTS.md](AGENTS.md) the development rules. The whole test gate runs in containers:
+
+```sh
+docker compose -f scripts/test-gate.compose.yaml run --build --rm gate
+docker compose -f scripts/test-gate.compose.yaml down --volumes
+```
+
+These commands are its fast part:
+
 ```sh
 cargo fmt --all -- --check
-cargo check --locked --all-targets
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked
+cargo check --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace
 ```
 
 Tests use local fixtures and do not require the game servers. The optional per-stage latency

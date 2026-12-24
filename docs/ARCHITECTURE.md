@@ -1,29 +1,169 @@
 # Architecture
 
-HTTP routes → allowlisted RPCs → active native/dynamic codec → HTTP/2 unary gRPC.
-Each configured region owns its environment, protocol bundle, bounded account pool and state.
-Single-region deployments preserve the original routes; multi-region deployments add region prefixes.
-Authenticated queries first establish the Master version, which is refreshed by age and on a mismatch signal; anonymous RPCs omit account credentials.
+The source is a Cargo workspace. The package `sirius-api-proxy` in the root is the program: it reads the
+configuration, builds the services and holds the commands. Everything that a service does is in a
+library crate in `crates/`, and each of them has one responsibility. A crate can only use what its
+manifest names, so the compiler keeps the borders.
 
-- `src/api.rs`: public queries and internal state/account routes.
-- `src/peer.rs`: separately authorized, local-only node query contract.
-- `src/node_routing.rs`, `src/peer_transport.rs`: public query priorities, passive health and bounded peer calls.
-- `src/deployment.rs`, `src/accounts.rs`: region assembly, account selection and credential reload.
-- `src/response_cache.rs`: bounded memory/Redis cache with opt-in stale refresh.
-- `src/single_flight.rs`: in-process shared execution of identical in-flight reads.
-- `src/asset_dispatch.rs`, `src/asset_outbox.rs`: durable updater dispatch and recovery.
-- `build.rs`, `src/native.rs`: generated Protobuf/JSON codecs and static RPC dispatch.
-- `src/proto_source.rs`: shared source snapshot compiler and semantic fingerprint.
-- `src/protocol.rs`: contract validation, codec selection and atomic reload.
-- `src/client.rs`: metadata, TLS, trailers, configurable deadlines/concurrency/response limits and bounded anonymous retries.
-- `src/resources.rs`: compatible resource version selection and credential references.
-- `src/master.rs`, `src/rijndael.rs`: validated Master decoding and atomic local snapshots.
-- `src/master_registry.rs`: scoped plaintext manifests, pinned files and integrity indexes.
-- `src/master_update.rs`: manifest downloads, version rechecks, writer locking and periodic updates.
-- `src/config.rs`, `src/error.rs`: configuration validation and sanitized errors.
-- `src/tests.rs`: local protocol, boundary and integration fixtures.
+- [Crates](#crates) lists them with their dependencies.
+- [Ports](#ports) shows how two crates work together that must not know each other.
+- [Calls](#calls), [Master data](#master-data) and [Start and stop](#start-and-stop) follow the work
+  through the crates.
+- [Rules](#rules) and [Adding a crate](#adding-a-crate) keep it this way.
 
-Sirius Asset Updater consumes resource snapshots without owning the account lifecycle.
-No Sekai account models or arbitrary RPC passthrough are included. Other game versions
-require independent validation. Original project attribution is preserved without unrelated
-source code or development history.
+The documentation of a crate begins in its `src/lib.rs`, which also names the order of its modules.
+
+## Crates
+
+A crate depends only on crates of lower layers. The last column is complete for the crates of this
+repository.
+
+| Layer | Crate | Responsibility | Uses |
+| --- | --- | --- | --- |
+| L0 | `sirius-core` | Facts and small tools that every layer shares: regions and protocol families, scopes, the error type with its codes, the RPC table, names, digests, secrets, private files, shared in-flight calls. No network, HTTP server, SQL or logging | none |
+| L0 | `sirius-telemetry` | The process log: outputs with rotation, and which events and fields are written | none |
+| L1 | `sirius-net` | Rules for requests to every service that is not the game: proxies, downloads with limits and retries, CDN authorization, origins, service tokens, the one HTTP client constructor | `core` |
+| L1 | `sirius-postgres` | PostgreSQL connection policy: TLS, loopback, refused libpq variables, deadlines | none |
+| L1 | `sirius-protocol` | Protocol bundles: compilation, fingerprint, the generated and the dynamic codec, the check against the RPC contract | `core` |
+| L1 | `sirius-cache` | Response cache in memory or Redis | `core` |
+| L1 | `sirius-global-sdk` | OneSDK client of the Global regions: device, signatures, shared session with its state file, identity files and their creation | `core` |
+| L1 | `sirius-master` | Master snapshots on disk: manifests, decoding, import, publication through `CURRENT`, tables, history, retention, bundles, read admission. No network, SQL or HTTP | `core` |
+| L1 | `sirius-http` | Inbound runtime of both services: listener with TLS, shutdown, access log, compression, bearer checks, `/health`, errors as responses | `core`, `telemetry` |
+| L2 | `sirius-internal` | Contracts between Sirius services, and the client for other nodes: peer operations and failures, observations, update hints, resource snapshots, internal paths | `core`, `net` |
+| L2 | `sirius-client-auth` | Tokens of single API clients and their users in PostgreSQL | `core`, `postgres` |
+| L2 | `sirius-master-git` | Commits of Master snapshots, signatures, pushes and the adoption of a remote branch. The only crate that runs other programs | `core`, `master` |
+| L2 | `sirius-master-db` | PostgreSQL mirror of the Master store: publication, migration, bounded reads | `core`, `postgres`, `master` |
+| L3 | `sirius-game` | Game access of one region: transport, versions, accounts, logins, calls, resource snapshots, health of the upstream path | `core`, `protocol`, `net`, `cache`, `global-sdk`, `internal` |
+| L3 | `sirius-routing` | Choice between this node and its peers for each read: priorities, circuit breakers, deadlines, shared queries | `core`, `internal` |
+| L3 | `sirius-dispatch` | Durable delivery of jobs to the asset updater | `core`, `net`, `internal` |
+| L3 | `sirius-master-pipeline` | The way of a Master snapshot through one service: update from the CDN or synchronization from an owner, then Git, database and notices to consumers | `core`, `net`, `internal`, `master`, `master-git`, `master-db` |
+| L3 | `sirius-master-http` | The HTTP form of Master documents that the API and the registry share: entity tags, bundles, history pages, answers that hold their read permit | `core`, `http`, `master`, `master-db` |
+| L4 | `sirius-registry` | The standalone Master registry service | `core`, `telemetry`, `http`, `internal`, `master`, `master-db`, `master-pipeline`, `master-http` |
+| L4 | `sirius-api` | All routes of the API service: public, internal, peer and dispatch | `core`, `protocol`, `http`, `internal`, `game`, `routing`, `client-auth`, `dispatch`, `master`, `master-db`, `master-pipeline`, `master-http` |
+| L5 | `sirius-api-proxy` | The program: configuration, assembly of the parts, adapters between them, commands | `core`, `telemetry`, `net`, `cache`, `global-sdk`, `master`, `http`, `internal`, `client-auth`, `master-git`, `master-db`, `game`, `routing`, `dispatch`, `master-pipeline`, `registry`, `api` |
+| tests | `sirius-testkit` | Fake services and fixtures for the tests of every crate. Only dev-dependencies may name it | none |
+
+What is deliberately impossible: the game client knows no Master store, router or client token; the
+Master workers and the asset dispatcher do not know the game; the registry does not know the API, the
+game or its protocol; the codecs do not know the client; the cache, the router and the dispatcher do not
+know HTTP routes.
+
+## Ports
+
+Where one crate has to call another that it must not know, it defines a trait and somebody above both
+supplies the implementation.
+
+| Trait | Defined in | Implemented by | Purpose |
+| --- | --- | --- | --- |
+| `LocalExecutor` | `crates/sirius-internal/src/executor.rs` | `GameClient` in `sirius-game` | The router and the peer route use the game of this node without its client |
+| `MasterTargetSource` | `crates/sirius-master-pipeline/src/target.rs` | `src/adapters.rs` | The updater learns which Master data the game announces |
+| `SnapshotSource` | `crates/sirius-dispatch/src/source.rs` | `src/adapters.rs` | The dispatcher learns which resources the game has |
+
+The adapters are types of the root package, because it owns neither the traits nor the client.
+
+## Calls
+
+A public read passes these places. Every step is in one crate, and a step knows nothing of the ones
+above it.
+
+1. `crates/sirius-api/src/auth.rs` checks the bearer or the client token, a handler in
+   `crates/sirius-api/src/game` turns the path into an `Operation`.
+2. `crates/sirius-routing/src/router.rs` takes this node or a peer. A peer answers through
+   `crates/sirius-api/src/peer.rs` and never forwards.
+3. On this node `crates/sirius-game/src/calls.rs` runs the logical call: first the response cache, then
+   admission, account, session and version headers.
+4. `sirius-protocol` encodes the request. At a start or reload it selects the generated codec when the
+   fingerprint of the bundle is the one that was compiled in, and the dynamic codec otherwise.
+5. `crates/sirius-game/src/rpc` sends it as HTTP/2 unary gRPC and classifies the answer. The outcome goes
+   to the account, to the health of the path and into the state of the region.
+
+Only the RPCs in `crates/sirius-core/src/rpc.rs` can be called. There is no arbitrary passthrough.
+
+Each region has its own configuration, protocol bundle, accounts, state, routes and workers. The regions
+of one process share the listener, the logs, the SDK sessions and the limits for Master reads. A
+single-region deployment keeps the plain paths; several regions add a prefix
+([multi-region configuration](MULTI_REGION.md)).
+
+## Master data
+
+Only `sirius-master` installs a snapshot and switches `CURRENT`. A snapshot is complete and verified
+before `CURRENT` points to it, and readers pin the one that they started with.
+
+`sirius-master-pipeline` installs snapshots with `update` (from the CDN of the game) or `sync` (from
+another Sirius service) and passes them on with `git_stage`, `database_stage` and `notify`. The workers
+meet only in the hub, which wakes them and holds their status documents. A failed stage never changes
+the installed snapshot and does not stop the others.
+
+The API and the registry serve the same documents with some differences that consumers rely on. What is
+equal is in `sirius-master-http`; `tests/fixtures/contracts` records the rest.
+
+## Start and stop
+
+1. `src/main.rs` starts the clock of `/health` and chooses a command from `src/cli`.
+2. The log starts with the `logging` section of the configuration, or with defaults for commands that
+   use no service configuration.
+3. `src/config` reads the YAML file and judges its text alone. After that it reads the environment, which
+   holds every secret.
+4. `src/assembly` checks that no credential opens two doors, then builds the SDK sessions and, for each
+   region, the game client, the state of the routes, the workers and the router. Nothing listens or runs
+   yet, and neither the game nor a CDN is contacted.
+5. `src/cli/service.rs` takes the port. Only then do the workers start, because another process may be at
+   work with the same state as long as the port is taken.
+6. On SIGINT or SIGTERM the listener stops accepting and the workers get the stop signal at the same
+   time. The program ends when open requests are answered and every worker has finished.
+
+`registry-serve` follows the same steps with its own file and builds a `sirius-registry` instead of the
+regions.
+
+Every component has a settings type beside its code. The keys of a region are one flat mapping that only
+`src/config/region.rs` knows; it builds the settings from it. Which credentials may be equal is decided in
+`src/config/credentials.rs` alone.
+
+## Rules
+
+`tests/workspace_boundaries.rs` holds the only list of allowed edges between crates and checks the
+manifests against it. A new edge needs an entry there and a reason in the commit.
+
+- Some external crates stand for a responsibility and may only be linked where it lives: `axum` in
+  `sirius-http`, `sirius-master-http`, `sirius-registry`, `sirius-api` and the program, `sqlx` in
+  `sirius-postgres`, `sirius-client-auth` and `sirius-master-db`, `redis` in `sirius-cache`, `reqwest` in
+  the crates that send requests. The same test holds that list.
+- `sirius-core` takes only what two crates need that must not know each other.
+- The root package has no protocol family checks, SQL, RPC names or file formats.
+- A crate does not re-export the modules of another crate.
+- An unsafe relaxation, such as plain HTTP or an SDK on loopback, is a constructor argument. It is never a
+  Cargo feature. The feature `test-support` is enabled by dev-dependencies only and never part of a release.
+- Limits of the process, such as the 16 permits for table reads, exist once, in `sirius-master`.
+- A source file has at most 500 lines without tests.
+
+These formats are shared with running nodes, consumers, stored state and other programs. They change only
+with a new version or a migration, never as a side effect:
+
+- the messages between nodes and to consumers, and the job calls to the asset updater;
+- Master manifests, snapshots, the history chain and content hashes, resource snapshots;
+- the keys and files of the dispatch ledger, the Git state and commit trailers, SDK session files;
+- the `sirius_*` tables, their advisory locks and the migration digest;
+- the fingerprint of a protocol bundle.
+
+The samples in `tests/fixtures/contracts` and `tests/fixtures/game-wire` pin them, together with every
+request to the game and to its SDK. The Rust interfaces of the crates are internal and carry no such
+promise.
+
+## Adding a crate
+
+Add one only when it cuts a real edge: a group of code that some user must not see, a dependency that
+must not spread, or a second user of the same code that is not allowed to know the first. A new module is
+enough for everything else. A crate needs
+
+1. a manifest like its neighbours: version `0.0.0`, `publish = false`, no default features, every
+   dependency inherited from the workspace;
+2. an entry in `members`, `default-members` and `[workspace.dependencies]` of `Cargo.toml`;
+3. a row with its layer and edges in `tests/workspace_boundaries.rs`;
+4. its name in `crates/sirius-telemetry/src/targets.rs`, or its log events are dropped;
+5. a row in the table above and in the one of `AGENTS.md`.
+
+Tests check all five.
+
+Sirius Asset Updater consumes resource snapshots without owning the account lifecycle. No Sekai account
+models are included. Other game versions require independent validation. Original project attribution is
+preserved without unrelated source code or development history.
