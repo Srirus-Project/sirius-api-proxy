@@ -456,6 +456,25 @@ fn every_crate_is_a_member_with_the_shape_of_an_internal_crate() {
     }
 }
 
+/// Cargo warns about a dependency that a crate does not use, but not about a version here that no crate
+/// inherits.
+#[test]
+fn every_shared_dependency_has_a_user() {
+    let mut used = BTreeSet::new();
+    for krate in CRATES {
+        let text = read(&manifest(krate.name));
+        let document = Document::parse(text.as_str()).unwrap();
+        let names = dependencies(&document).into_iter().map(|it| it.name);
+        used.extend(names.map(str::to_owned));
+    }
+    let text = read("Cargo.toml");
+    let workspace = Document::parse(text.as_str()).unwrap();
+    let shared = workspace["workspace"]["dependencies"].as_table_like();
+    let names = shared.unwrap().iter().map(|(name, _)| name);
+    let unused: Vec<_> = names.filter(|name| !used.contains(*name)).collect();
+    assert!(unused.is_empty(), "[workspace.dependencies]: {unused:?}");
+}
+
 /// `cargo tree` of the program for this platform, one package or feature on each line.
 fn tree(edges: &str) -> String {
     let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
