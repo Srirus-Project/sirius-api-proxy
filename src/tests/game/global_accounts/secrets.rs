@@ -4,7 +4,6 @@ use crate::{
     api,
     client::GameClient,
     region::Region,
-    routes::WHOAMI,
     tests::support::{
         body, count,
         global::env,
@@ -12,6 +11,7 @@ use crate::{
     },
 };
 use hyper::Request;
+use sirius_core::rpc::WHOAMI;
 use sirius_testkit::capture::Capture;
 use tower::ServiceExt;
 

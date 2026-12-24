@@ -4,7 +4,6 @@ use crate::{
     client::GameClient,
     global_sdk,
     region::Region,
-    routes::{PLAYER_DATA, PLAYER_LOGIN, VERSION as V, WHOAMI},
     tests::support::{
         client, fixture, framed,
         global::{global_config, status, upstream, Upstream},
@@ -14,6 +13,7 @@ use crate::{
     },
 };
 use serde_json::json;
+use sirius_core::rpc::{PLAYER_DATA, PLAYER_LOGIN, VERSION as V, WHOAMI};
 
 #[tokio::test]
 async fn multi_region_jp_hk_en_kr_keep_accounts_and_sessions_isolated() {

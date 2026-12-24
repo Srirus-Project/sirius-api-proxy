@@ -11,7 +11,6 @@ use crate::{
     global_sdk::{self, OriginPolicy, SdkClient, CACHE_LOGIN, TOURIST_LOGIN},
     peer::Operation,
     region::Region,
-    routes::{contract_for_family, PLAYER_DATA, PLAYER_LOGIN, PROFILE, VERSION, WHOAMI},
     tests::support::{
         copy_tree, framed, global, global_version_reply, lf, master_version_reply,
         sdk::{device, ACCESS_KEY, APP_KEY, ID_TOKEN, REFRESHED_ID_TOKEN, UID},
@@ -33,6 +32,7 @@ use prost_reflect::{DynamicMessage, SerializeOptions};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sirius_core::family::Family;
+use sirius_core::rpc::{contract_for_family, PLAYER_DATA, PLAYER_LOGIN, PROFILE, VERSION, WHOAMI};
 use sirius_protocol::ProtocolBundle;
 use std::{
     collections::{BTreeSet, HashSet},

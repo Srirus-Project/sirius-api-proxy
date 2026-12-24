@@ -12,7 +12,6 @@ pub mod resources;
 mod tests;
 
 mod path_health;
-mod routes;
 
 pub mod region;
 

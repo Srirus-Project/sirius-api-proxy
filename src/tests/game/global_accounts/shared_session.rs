@@ -6,7 +6,6 @@ use crate::{
     error::AppError,
     global_sdk,
     region::Region,
-    routes::{PLAYER_DATA, PLAYER_LOGIN},
     tests::support::{
         count,
         global::{global_config, global_pool, status, upstream, Upstream},
@@ -18,6 +17,7 @@ use crate::{
 };
 use prost_reflect::DynamicMessage;
 use serde_json::{json, Value};
+use sirius_core::rpc::{PLAYER_DATA, PLAYER_LOGIN};
 use std::{path::PathBuf, sync::Arc};
 
 /// A JWT-shaped `id_token` expiring `seconds` from now (payload `{"exp": ..}`).

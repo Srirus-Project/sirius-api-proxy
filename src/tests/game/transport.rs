@@ -159,7 +159,7 @@ async fn connect_proxy_preserves_http2_trailers_and_separates_proxy_and_account_
     cfg.player_id_env = Some(id);
     cfg.player_credential_env = Some(key);
     let c = client(&f, cfg);
-    c.call(crate::routes::PROFILE, json!({"playerProfileId":"1"}))
+    c.call(sirius_core::rpc::PROFILE, json!({"playerProfileId":"1"}))
         .await
         .unwrap();
     assert!(matches!(

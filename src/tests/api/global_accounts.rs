@@ -5,7 +5,6 @@ use crate::{
     client::GameClient,
     error::AppError,
     region::Region,
-    routes::{PLAYER_DATA, PLAYER_LOGIN, PROFILE, WHOAMI},
     tests::support::{
         body, count,
         global::{env, status},
@@ -14,6 +13,7 @@ use crate::{
 };
 use hyper::Request;
 use serde_json::json;
+use sirius_core::rpc::{PLAYER_DATA, PLAYER_LOGIN, PROFILE, WHOAMI};
 use tower::ServiceExt;
 
 #[tokio::test]

@@ -102,7 +102,7 @@ async fn global_sends_android_headers_and_needs_an_account_for_player_routes() {
     cfg.endpoint = f.url.clone();
     let c = GameClient::for_test(cfg);
     assert!(matches!(
-        c.call(crate::routes::PROFILE, json!({"playerProfileId":"1"}))
+        c.call(sirius_core::rpc::PROFILE, json!({"playerProfileId":"1"}))
             .await,
         Err(AppError::AccountUnavailable)
     ));

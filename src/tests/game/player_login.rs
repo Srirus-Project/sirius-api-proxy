@@ -1,10 +1,8 @@
 //! Wire format of PlayerLogin.
 
-use crate::{
-    global_sdk,
-    routes::{PLAYER_LOGIN, WHOAMI},
-};
+use crate::global_sdk;
 use serde_json::json;
+use sirius_core::rpc::{PLAYER_LOGIN, WHOAMI};
 
 #[test]
 fn player_login_wire_format_matches_verified_probe_bytes() {

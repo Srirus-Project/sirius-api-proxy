@@ -5,7 +5,6 @@ use crate::{
     error::AppError,
     global_sdk,
     region::Region,
-    routes::{EVENT_RANKING, PLAYER_DATA, PLAYER_LOGIN, VERSION as V, WHOAMI},
     tests::support::{
         config, count,
         global::{env, global_pool, status},
@@ -16,6 +15,7 @@ use crate::{
 use hyper::header::HeaderMap;
 use prost_reflect::DynamicMessage;
 use serde_json::json;
+use sirius_core::rpc::{EVENT_RANKING, PLAYER_DATA, PLAYER_LOGIN, VERSION as V, WHOAMI};
 use std::time::Duration;
 
 fn x_headers(headers: &HeaderMap) -> std::collections::BTreeSet<String> {

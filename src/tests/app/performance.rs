@@ -124,8 +124,8 @@ fn perf_stages() {
         master_registry as registry,
         protocol::{ProtocolBundle, ProtocolStatus},
         region::Region,
-        routes::{EVENT_RANKING, GLOBAL_ROUTES, ROUTES},
     };
+    use sirius_core::rpc::{EVENT_RANKING, GLOBAL_ROUTES, ROUTES};
     use sirius_master::Rijndael256;
     use std::{hint::black_box, io::Read};
     let none = || ();

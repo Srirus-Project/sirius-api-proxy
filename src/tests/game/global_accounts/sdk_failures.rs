@@ -5,7 +5,6 @@ use crate::{
     error::AppError,
     global_sdk,
     region::Region,
-    routes::{PLAYER_DATA, PLAYER_LOGIN, SERVER_LIST, VERSION as V},
     tests::support::{
         count,
         global::{env, status},
@@ -14,6 +13,7 @@ use crate::{
     },
 };
 use serde_json::{json, Value};
+use sirius_core::rpc::{PLAYER_DATA, PLAYER_LOGIN, SERVER_LIST, VERSION as V};
 
 #[tokio::test]
 async fn sdk_failures_stop_logins_and_captcha_needs_an_operator() {
