@@ -1,8 +1,8 @@
 //! Unit and integration tests, split by the part of the service that owns the behaviour.
 //!
-//! The areas follow the dependency direction of the code, lowest first: `routing`, `dispatch`,
-//! `pipeline`; `registry`, `api`; `app`. A test that needs several areas belongs to the
-//! highest one, and to `app` when neither of them may know the other. `golden` holds recorded wire
+//! The areas follow the dependency direction of the code, lowest first: `dispatch`, `pipeline`;
+//! `registry`, `api`; `app`. A test that needs several areas belongs to the highest one, and to
+//! `app` when neither of them may know the other. `golden` holds recorded wire
 //! and file formats, `support` the shared builders and the names of the fakes. The tests of code
 //! that has moved to a crate are in that crate.
 //!
@@ -16,5 +16,4 @@ mod dispatch;
 mod golden;
 mod pipeline;
 mod registry;
-mod routing;
 mod support;

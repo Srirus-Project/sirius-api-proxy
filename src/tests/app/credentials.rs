@@ -7,6 +7,7 @@ use crate::{
     game_settings::ResourceSnapshotConfig,
     global_account::LoginConfig,
     master_update::MasterUpdateConfig,
+    node_routing::QueryService,
     region::Region,
     response_cache,
     tests::support::{
@@ -18,8 +19,9 @@ use crate::{
 #[cfg(unix)]
 use crate::{deployment::DeploymentConfig, tests::support::registry_fixture};
 use sirius_net::download::Network;
+use sirius_routing::fixtures::FakeExecutor;
 use sirius_testkit::env::TempEnv;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[cfg(unix)]
 #[test]
@@ -424,12 +426,13 @@ async fn a_component_refuses_another_number_of_tokens_than_of_targets() {
     let root = tempfile::tempdir().unwrap();
     let (configs, _) = every_credential(root.path());
     let c = &configs[0];
+    let local = Arc::new(FakeExecutor::new(Err(AppError::NodeUnavailable)));
     for (tokens, accepted) in [(0, false), (1, true), (2, false)] {
         let tokens = vec!["token".to_owned(); tokens];
         let mut routing = c.runtime_settings().unwrap().routing.unwrap();
         routing.tokens = tokens.clone();
-        let router = crate::node_routing::Router::new(routing);
-        assert_eq!(router.is_ok(), accepted);
+        let queries = QueryService::new(local.clone(), Some(routing));
+        assert_eq!(queries.is_ok(), accepted);
         let mut dispatch = c.dispatch_settings().unwrap();
         dispatch.tokens = tokens.clone();
         let worker = crate::asset_dispatch::Worker::new(dispatch, Box::new(NoSnapshots));

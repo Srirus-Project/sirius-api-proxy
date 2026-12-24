@@ -1,12 +1,12 @@
 //! The public reads of one region.
-use super::{Execution, Router, Settings};
-use crate::error::AppError;
+use crate::{config::Settings, execution::Execution, router::Router};
 use serde_json::{json, Value};
+use sirius_core::error::AppError;
 use sirius_internal::{executor::LocalExecutor, peer::Operation};
 use std::sync::Arc;
 
 /// Answers through the router of a region that has one, and otherwise only on this node.
-pub(crate) struct QueryService {
+pub struct QueryService {
     local: Arc<dyn LocalExecutor>,
     router: Option<Router>,
 }
@@ -22,12 +22,12 @@ impl QueryService {
     }
     /// The answer with what the node that gave it last saw of the game.
     pub async fn query(&self, operation: Operation) -> Execution {
-        if let Some(router) = &self.router {
-            return router.call(&self.local, operation).await;
-        }
-        Execution {
-            result: self.local.clone().run(&operation, None).await,
-            observation: self.local.observation().await,
+        match &self.router {
+            Some(router) => router.call(&self.local, operation).await,
+            None => Execution {
+                result: self.local.clone().run(&operation, None).await,
+                observation: self.local.observation().await,
+            },
         }
     }
     pub async fn call(&self, operation: Operation) -> Result<Value, AppError> {

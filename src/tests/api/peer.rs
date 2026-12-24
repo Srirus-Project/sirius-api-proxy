@@ -14,7 +14,8 @@ use crate::{
 use hyper::Request;
 use serde_json::json;
 use sirius_internal::executor::LocalExecutor;
-use std::time::Duration;
+use sirius_routing::fixtures::FakeExecutor;
+use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -332,4 +333,19 @@ async fn peer_executor_mismatch_keeps_the_game_failure_wire_format() {
         c.account_status().unwrap()["accounts"][0]["disabled"],
         false
     );
+}
+
+#[tokio::test]
+async fn the_peer_route_offers_any_local_executor() {
+    let node = Arc::new(FakeExecutor::new(Ok(json!({"answer": 42}))));
+    let mut request = outgoing_peer_request();
+    request.identity = node.identity().unwrap();
+    let app = crate::peer::router(node.clone(), "/internal/v1/peer", "peer".into());
+    let request = serde_json::to_value(request).unwrap();
+    let reply = body(peer_send(app, "peer", request).await).await;
+    assert_eq!(
+        reply["outcome"],
+        json!({"status": "success", "data": {"answer": 42}})
+    );
+    assert_eq!(node.ran(), [Some("a".repeat(64))]);
 }
