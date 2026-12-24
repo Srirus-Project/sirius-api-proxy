@@ -4,6 +4,7 @@ mod compression;
 mod credentials;
 mod deployment_config;
 mod examples;
+mod game_settings;
 mod global_accounts;
 mod master_publication;
 mod master_routes;

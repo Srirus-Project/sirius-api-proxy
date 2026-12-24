@@ -7,7 +7,7 @@ use crate::{
     tests::support::{
         account_config, api_region, body, client, config, empty_profile_reply, fixture,
         idle_region, peer_http_server, peer_request, peer_send, protocol_failure_reply,
-        routing_mock, routing_target, Reply,
+        routing_mock, routing_target, wait_for_requests, Reply,
     },
 };
 use hyper::Request;
@@ -243,4 +243,41 @@ async fn node_routing_public_ranking_strips_remote_account_fields() {
     assert!(data.get("myRank").is_none());
     assert!(data.get("myScore").is_none());
     server.abort();
+}
+
+/// A call that waits for the account's session lock until its routed deadline never reached the
+/// upstream.
+#[tokio::test]
+async fn a_routed_deadline_behind_a_busy_account_is_no_path_fault() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let mut blocked = empty_profile_reply();
+    blocked.gate = Some(gate.clone());
+    let f = fixture(vec![Reply::version(), blocked]).await;
+    let mut cfg = account_config();
+    cfg.node_routing = Some(crate::node_routing::Config {
+        timeout_ms: 200,
+        ..Default::default()
+    });
+    let region = api_region(&f, cfg);
+    let c = region.client();
+    c.call(VERSION, json!({})).await.unwrap();
+    let a = c.clone();
+    let first = tokio::spawn(async move {
+        a.call(sirius_core::rpc::PROFILE, json!({"playerProfileId":"1"}))
+            .await
+    });
+    wait_for_requests(&f, 2).await;
+    assert!(matches!(
+        region
+            .queries()
+            .call(sirius_internal::peer::Operation::Profile { profile_id: 2 })
+            .await,
+        Err(AppError::Timeout)
+    ));
+    let status = c.account_status().unwrap();
+    assert_eq!(status["path"]["failures"], 0);
+    assert_eq!(status["accounts"][0]["consecutive_failures"], 0);
+    gate.add_permits(1);
+    first.await.unwrap().unwrap();
+    assert_eq!(f.received.lock().unwrap().len(), 2);
 }
