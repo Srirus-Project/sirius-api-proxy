@@ -1,15 +1,42 @@
-//! The Git worker of a region and its configuration.
+//! The Git worker with a store, a state directory and a remote.
 
-use crate::tests::support::{
-    config, git_output, install_plain_master, peer_http_server, publication_hub, region_git_worker,
-    regional_config, registry_fixture, registry_scope,
+use crate::{
+    git_stage::{Config, Settings, Worker},
+    hub::PublicationHub,
 };
-#[cfg(unix)]
-use crate::tests::support::{master_fixture, wait_git_status};
-#[cfg(unix)]
-use serde_json::json;
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use sirius_master::fixtures::{install_plain_master, registry_fixture, registry_scope};
+use sirius_master_git as git;
+use sirius_testkit::{git::git_output, http::peer_http_server};
+use std::{path::Path, sync::Arc, time::Duration};
+#[cfg(unix)]
+use {
+    crate::fixtures::wait_git_status,
+    serde_json::json,
+    sirius_master::{fixtures::master_fixture, import::import_directory},
+};
+
+/// Publishes to `state` and, if there is one, to `remote`, every ten seconds.
+fn policy(state: &Path, remote: Option<git::Remote>) -> Config {
+    Config {
+        layout: Default::default(),
+        branch: git::DEFAULT_BRANCH.into(),
+        commit: Default::default(),
+        state_directory: state.into(),
+        interval_seconds: 10,
+        timeout_seconds: 120,
+        remote,
+    }
+}
+fn worker(policy: Config, snapshots: &Path) -> (Worker, Arc<PublicationHub>) {
+    let hub = super::support::hub();
+    let settings = Settings {
+        policy,
+        scope: registry_scope(),
+        directory: snapshots.into(),
+    };
+    (Worker::new(settings, hub.clone()).unwrap(), hub)
+}
 
 #[cfg(unix)]
 #[tokio::test]
@@ -23,25 +50,15 @@ async fn master_git_worker_periodically_retries_rejected_push_preserving_install
         .status()
         .unwrap()
         .success());
-    let mut cfg = config();
-    cfg.master_directory = Some(source.clone());
-    cfg.master_git = Some(crate::master_git_worker::Config {
-        layout: Default::default(),
-        branch: crate::master_git::DEFAULT_BRANCH.into(),
-        commit: Default::default(),
-        state_directory: root.path().join("git"),
-        interval_seconds: 10,
-        timeout_seconds: 120,
-        remote: Some(crate::master_git::Remote {
-            proxy_url_env: None,
-            url: url::Url::from_directory_path(&remote).unwrap().to_string(),
-            authorization_env: None,
-            allow_file: true,
-            allow_http: false,
-        }),
-    });
-    let hub = publication_hub(&cfg);
-    let worker = region_git_worker(&cfg, hub.clone());
+    let destination = git::Remote {
+        proxy_url_env: None,
+        url: url::Url::from_directory_path(&remote).unwrap().to_string(),
+        authorization_env: None,
+        allow_file: true,
+        allow_http: false,
+    };
+    let policy = policy(&root.path().join("git"), Some(destination));
+    let (worker, hub) = worker(policy, &source);
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(receiver));
     let first = wait_git_status(&hub, "ready", None).await;
@@ -56,7 +73,7 @@ async fn master_git_worker_periodically_retries_rejected_push_preserving_install
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     let current = std::fs::read(source.join("CURRENT")).unwrap();
     hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
     let failed = wait_git_status(&hub, "failed", None).await;
@@ -90,25 +107,15 @@ async fn master_git_worker_shutdown_cancels_stalled_remote_request() {
     let (origin, server) = peer_http_server(app).await;
     let (root, _, source, _) = registry_fixture();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
-    let mut cfg = config();
-    cfg.master_directory = Some(source.clone());
-    cfg.master_git = Some(crate::master_git_worker::Config {
-        layout: Default::default(),
-        branch: crate::master_git::DEFAULT_BRANCH.into(),
-        commit: Default::default(),
-        state_directory: root.path().join("git"),
-        interval_seconds: 10,
-        timeout_seconds: 120,
-        remote: Some(crate::master_git::Remote {
-            proxy_url_env: None,
-            url: format!("{origin}/repository.git"),
-            authorization_env: None,
-            allow_file: false,
-            allow_http: true,
-        }),
-    });
-    let hub = publication_hub(&cfg);
-    let worker = region_git_worker(&cfg, hub.clone());
+    let destination = git::Remote {
+        proxy_url_env: None,
+        url: format!("{origin}/repository.git"),
+        authorization_env: None,
+        allow_file: false,
+        allow_http: true,
+    };
+    let policy = policy(&root.path().join("git"), Some(destination));
+    let (worker, hub) = worker(policy, &source);
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(receiver));
     // Reaching the stalled remote spawns several Git processes (init, refs, git-remote-http);
@@ -127,7 +134,7 @@ async fn master_git_worker_shutdown_cancels_stalled_remote_request() {
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), before);
     // Cancellation must also release the managed-state lock for restart recovery.
     assert!(
-        crate::master_git::commit(&source, &root.path().join("git"), registry_scope())
+        git::commit(&source, &root.path().join("git"), registry_scope())
             .await
             .is_ok()
     );
@@ -140,22 +147,16 @@ async fn master_git_worker_reports_missing_asset_version_and_retries_after_insta
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     install_plain_master(&source, "3.0.0", None, &[("MasterA", b"[]")]);
-    let mut cfg = regional_config(crate::region::Region::Jp);
-    cfg.master_directory = Some(source.clone());
-    cfg.master_git = Some(crate::master_git_worker::Config {
-        layout: crate::master_git::Layout::IndentedRoot,
+    let policy = Config {
+        layout: git::Layout::IndentedRoot,
         branch: "main".into(),
-        commit: Default::default(),
-        state_directory: root.path().join("git"),
         interval_seconds: 86400,
-        timeout_seconds: 120,
-        remote: None,
-    });
-    let hub = publication_hub(&cfg);
-    let mut worker = region_git_worker(&cfg, hub.clone());
+        ..policy(&root.path().join("git"), None)
+    };
+    let (mut worker, hub) = worker(policy, &source);
     assert!(matches!(
         worker.update_once().await,
-        Err(crate::master_git::Error::AssetVersion)
+        Err(git::Error::AssetVersion)
     ));
     let status = hub.git_status();
     assert_eq!(status["status"], "failed");
@@ -173,50 +174,4 @@ async fn master_git_worker_reports_missing_asset_version_and_retries_after_insta
         git_output(&repository, &["show", "main:version.json"]).unwrap(),
         "{\n  \"dataVersion\": \"3.0.1\",\n  \"assetVersion\": \"a-3\"\n}\n"
     );
-}
-
-#[test]
-fn master_git_layout_and_branch_configuration_is_strict_and_defaults_to_native() {
-    use crate::master_git_worker::Config as GitConfig;
-    let parsed: GitConfig = yaml_serde::from_str("state_directory: ./git\n").unwrap();
-    assert_eq!(parsed.layout, crate::master_git::Layout::Native);
-    assert_eq!(parsed.branch, "master-data");
-    assert_eq!(parsed.options(), crate::master_git::Options::default());
-    let parsed: GitConfig =
-        yaml_serde::from_str("state_directory: ./git\nlayout: indented_root\nbranch: main\n")
-            .unwrap();
-    assert_eq!(parsed.layout, crate::master_git::Layout::IndentedRoot);
-    assert_eq!(parsed.branch, "main");
-    for invalid in [
-        "state_directory: ./git\nlayout: pretty\n",
-        "state_directory: ./git\nlayout: IndentedRoot\n",
-        "state_directory: ./git\nbranches: main\n",
-    ] {
-        assert!(
-            yaml_serde::from_str::<GitConfig>(invalid).is_err(),
-            "{invalid}"
-        );
-    }
-    let (root, _, source, _) = registry_fixture();
-    let mut cfg = regional_config(crate::region::Region::Jp);
-    cfg.master_directory = Some(source);
-    cfg.master_git = Some(parsed);
-    cfg.master_git.as_mut().unwrap().state_directory = root.path().join("git");
-    assert!(cfg.validate().is_ok());
-    for branch in ["feature/x-1.2", "a_b"] {
-        cfg.master_git.as_mut().unwrap().branch = branch.into();
-        assert!(cfg.validate().is_ok(), "{branch}");
-    }
-    for branch in [
-        "",
-        "refs/heads/../x",
-        "main.lock",
-        "main\n",
-        "a:b",
-        "a@{1}",
-        "a*",
-    ] {
-        cfg.master_git.as_mut().unwrap().branch = branch.into();
-        assert!(cfg.validate().is_err(), "{branch:?}");
-    }
 }

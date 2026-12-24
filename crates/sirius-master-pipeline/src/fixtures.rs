@@ -1,8 +1,10 @@
 //! Settings for the tests of every crate that uses the workers. The caller sets the variables that
 //! hold their secrets.
 
-use crate::{notify, sync, update::MasterUpdateConfig};
+use crate::{hub::PublicationHub, notify, sync, update::MasterUpdateConfig};
+use serde_json::Value;
 use sirius_net::authorization::CdnAuthorization;
+use std::time::Duration;
 
 /// HTTP Basic with the user in `username_env`; without one the updater is anonymous. `keys` names
 /// the variables of the key and the IV.
@@ -47,4 +49,25 @@ pub fn notification_policy(origin: String, token_env: String) -> notify::Config 
         interval_seconds: 3600,
         request_timeout_ms: 1000,
     }
+}
+
+/// Waits until the Git worker reports `status`, and then with another commit than `different`.
+pub async fn wait_git_status(hub: &PublicationHub, status: &str, different: Option<&str>) -> Value {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let value = hub.git_status();
+            if value["status"] == status
+                && different.is_none_or(|old| {
+                    value["last_success"]["commit"]
+                        .as_str()
+                        .is_some_and(|c| c != old)
+                })
+            {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap()
 }

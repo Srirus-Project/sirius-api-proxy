@@ -1,8 +1,15 @@
-//! Acquires Master snapshots by update or by synchronization and publishes them: the workers for
-//! Git, PostgreSQL and update notices, their wake-ups and their status.
+//! The way of a Master snapshot through one service. [`update`] installs what the game announces or
+//! [`sync`] what another service publishes. [`git_stage`], [`database_stage`] and [`notify`] pass
+//! the installed snapshot on, each at its own pace and without an effect on the others.
+//!
+//! The workers meet only in the [`hub`], which wakes them and keeps their status documents. The
+//! game is known only through the port in [`target`]. Every worker is built from the `Settings`
+//! beside it and checks its section of the configuration again.
 
+pub mod database_stage;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
+pub mod git_stage;
 pub mod hub;
 pub mod notify;
 pub mod sync;

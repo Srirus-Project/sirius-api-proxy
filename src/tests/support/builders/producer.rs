@@ -10,16 +10,14 @@ use crate::{
     region_runtime::RegionRuntime,
     tests::support::{config, regional_config, Fixture},
 };
-#[cfg(unix)]
-use serde_json::Value;
 use sirius_core::scope::Scope;
+#[cfg(unix)]
+pub(crate) use sirius_master_pipeline::fixtures::wait_git_status;
 use sirius_master_pipeline::{fixtures, hub::PublicationHub};
 use sirius_testkit::{
     env::{master_key_env, TempEnv},
     postgres,
 };
-#[cfg(unix)]
-use std::time::Duration;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// The updater of a region, connected to its client as in the service.
@@ -96,31 +94,6 @@ pub(crate) fn master_sync_settings(origin: String) -> crate::master_sync::Config
 pub(crate) fn notification_policy(origin: String) -> crate::master_notify::Config {
     let token = TempEnv::new("SIRIUS_NOTIFY_TEST", "consumer-admin").keep();
     fixtures::notification_policy(origin, token)
-}
-
-#[cfg(unix)]
-pub(crate) async fn wait_git_status(
-    hub: &PublicationHub,
-    status: &str,
-    different: Option<&str>,
-) -> Value {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let value = hub.git_status();
-            if value["status"] == status
-                && different.is_none_or(|old| {
-                    value["last_success"]["commit"]
-                        .as_str()
-                        .is_some_and(|c| c != old)
-                })
-            {
-                return value;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap()
 }
 
 /// Valid settings for tests that reach no server or name another port.
