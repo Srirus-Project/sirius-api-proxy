@@ -68,8 +68,7 @@ rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/Srirus-Project/sirius-api-proxy"
 
-# A dependency that this reports is a mistake, unless its line says "declared ahead": the work that
-# needs it has not landed yet.
+# A dependency that this reports has to go.
 [workspace.lints.cargo]
 unused_dependencies = "warn"
 
