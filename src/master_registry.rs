@@ -15,4 +15,3 @@ pub use sirius_master::{
     store::current_snapshot,
     tables::{File, Inventory},
 };
-pub(crate) use sirius_master::{published::table_intact, retention::retain};

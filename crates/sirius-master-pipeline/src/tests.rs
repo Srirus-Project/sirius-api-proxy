@@ -2,6 +2,7 @@
 //! port: what an updater does with a real client is tested in the root package, where the two meet.
 
 mod support;
+mod sync;
 mod update;
 mod update_network;
 mod update_targets;

@@ -1,7 +1,5 @@
 //! Old paths of the Master store, which lives in `sirius-master`.
 
-#[cfg(test)]
-pub(crate) use sirius_master::json_shape::validate_json;
 pub use sirius_master::{
     decoder::{key_from_hex, MasterDecoder},
     error::MasterError,
@@ -12,4 +10,5 @@ pub use sirius_master::{
     snapshot::ImportReceipt,
     store::{read_current, read_current_in, MasterDocument},
 };
-pub(crate) use sirius_master::{import::prepare_registry, store::WriterLock};
+#[cfg(test)]
+pub(crate) use sirius_master::{json_shape::validate_json, store::WriterLock};

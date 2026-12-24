@@ -89,15 +89,8 @@ pub(crate) fn master_sync_config(origin: String, output: std::path::PathBuf) -> 
     cfg
 }
 pub(crate) fn master_sync_settings(origin: String) -> crate::master_sync::Config {
-    crate::master_sync::Config {
-        origin,
-        token_env: TempEnv::new("SIRIUS_MASTER_SYNC_TEST", "owner-read").keep(),
-        regional_paths: false,
-        allow_http: true,
-        interval_seconds: 60,
-        timeout_seconds: 5,
-        request_timeout_ms: 2000,
-    }
+    let token = TempEnv::new("SIRIUS_MASTER_SYNC_TEST", "owner-read").keep();
+    fixtures::sync_policy(origin, token)
 }
 
 pub(crate) fn notification_policy(origin: String) -> crate::master_notify::Config {
