@@ -1,9 +1,10 @@
 //! The SDK identity of an account and the private file that holds it.
 use crate::device::Device;
-use http::HeaderValue;
 use serde::Deserialize;
 use serde_json::Value;
-use sirius_core::{error::AppError, files::read_private_file, region::Region};
+use sirius_core::{
+    error::AppError, files::read_private_file, header::header_value, region::Region,
+};
 use std::{collections::BTreeMap, path::Path};
 
 pub(crate) const IDENTITY_SCHEMA: u32 = 1;
@@ -29,10 +30,10 @@ pub(crate) fn text(value: &Value) -> Option<String> {
 }
 /// Whether the game can be sent `value` as a header.
 pub(crate) fn header_safe(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 4096 && value.parse::<HeaderValue>().is_ok()
+    !value.is_empty() && value.len() <= 4096 && header_value(value).is_some()
 }
 /// Like [`header_safe`]. A blank value in an identity file is a mistake too.
-fn header_value(value: &str) -> bool {
+fn usable(value: &str) -> bool {
     !value.trim().is_empty() && header_safe(value)
 }
 
@@ -82,9 +83,9 @@ impl Identity {
             id_token: file.sdk.id_token,
             mid: file.sdk.mid.as_ref().and_then(text),
         };
-        if !header_value(&sdk.uid)
-            || !header_value(&sdk.access_key)
-            || !(sdk.id_token.is_empty() || header_value(&sdk.id_token))
+        if !usable(&sdk.uid)
+            || !usable(&sdk.access_key)
+            || !(sdk.id_token.is_empty() || usable(&sdk.id_token))
         {
             return Err(invalid());
         }
@@ -93,7 +94,7 @@ impl Identity {
             let region = Region::from_config_name(&name)
                 .filter(|r| r.family().logs_in_through_sdk())
                 .ok_or_else(invalid)?;
-            if !header_value(&pin.expected_player_id) {
+            if !usable(&pin.expected_player_id) {
                 return Err(invalid());
             }
             players.insert(region.name(), pin.expected_player_id);

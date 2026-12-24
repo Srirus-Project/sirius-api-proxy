@@ -3,7 +3,7 @@
 use super::{health::Verdict, AccountConfig, PoolPolicy};
 use crate::{
     login::{GlobalAccount, LoginStatus},
-    rpc::{header_value, UNDER_MAINTENANCE},
+    rpc::{sendable, UNDER_MAINTENANCE},
     settings::GameSettings,
 };
 use serde::Deserialize;
@@ -59,7 +59,7 @@ impl StaticCredentials {
                 credential: named(&config.credential_env)?,
             }
         };
-        if !header_value(&loaded.player_id) || !header_value(&loaded.credential) {
+        if !sendable(&loaded.player_id) || !sendable(&loaded.credential) {
             return Err(unusable());
         }
         Ok(loaded)

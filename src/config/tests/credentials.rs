@@ -337,6 +337,33 @@ async fn only_the_recorded_pairs_of_credentials_may_be_equal() {
     assert_eq!(shared(&configs, &credentials).await, SHARED);
 }
 
+/// A password may be any text. Only what is sent as a token to or by another service, and a key, has a
+/// rule of its own.
+#[tokio::test]
+async fn a_credential_may_have_letters_outside_of_ascii() {
+    const ASCII: [&str; 9] = [
+        "other node",
+        "updater",
+        "owner",
+        "consumer",
+        "resource read",
+        "master notify",
+        "master key",
+        "master iv",
+        "git",
+    ];
+    let root = tempfile::tempdir().unwrap();
+    let (configs, credentials) = every_credential(root.path());
+    for credential in &credentials {
+        credential.set(&format!("{}\u{fc}", credential.own_secret()));
+        let (verdict, texts) = answer(&configs).await;
+        let (_, purpose) = credential.name.split_once(' ').unwrap();
+        let expected = if ASCII.contains(&purpose) { 'x' } else { '+' };
+        assert_eq!(verdict, expected, "{}: {texts:?}", credential.name);
+        credential.set(&credential.own_secret());
+    }
+}
+
 /// The text alone already tells it, before anything is read.
 #[test]
 fn a_token_for_one_route_has_a_variable_of_its_own() {

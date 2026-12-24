@@ -3,16 +3,17 @@
 
 use crate::{
     tests::support::{
-        announcements_reply, client, empty_profile_reply, fixture, global, master_version_reply,
-        single_account_config, whoami_reply, Fixture,
+        account_config, announcements_reply, client, config, empty_profile_reply, fixture, global,
+        master_version_reply, single_account_config, whoami_reply, Fixture,
     },
-    GameClient,
+    AccountConfig, GameClient, GameSettings,
 };
 use serde_json::json;
 use sirius_core::{
     region::Region,
     rpc::{ANNOUNCEMENTS, PLAYER_DATA, PLAYER_LOGIN, PROFILE, SERVER_LIST, VERSION, WHOAMI},
 };
+use sirius_testkit::{env::TempEnv, files::write_private};
 
 /// What every request begins with.
 const EVERY: [&str; 8] = [
@@ -112,4 +113,44 @@ async fn global_calls_send_the_headers_of_their_kind_in_a_fixed_order() {
             ),
         ]
     );
+}
+
+/// What the game gave out is sent back as it is, whatever letters it has.
+#[tokio::test]
+async fn a_player_with_letters_outside_of_ascii_is_sent_as_it_is() {
+    let [id, credential, version] = ["spi\u{eb}ler", "\u{5bc6}\u{94a5}", "v\u{e9}"];
+    let variables = GameSettings {
+        player_id_env: Some(TempEnv::new("SIRIUS_LETTERS_ID", id).keep()),
+        player_credential_env: Some(TempEnv::new("SIRIUS_LETTERS_KEY", credential).keep()),
+        ..account_config()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("account.json");
+    write_private(&path, &json!({"player_id": id, "credential": credential}));
+    let file = GameSettings {
+        accounts: vec![AccountConfig {
+            name: "file".into(),
+            player_id_env: None,
+            credential_env: None,
+            credentials_file: Some(path),
+            global_identity_file: None,
+        }],
+        ..config()
+    };
+    for settings in [variables, file] {
+        let f = fixture(vec![master_version_reply(version), empty_profile_reply()]).await;
+        let c = client(&f, settings);
+        c.call(PROFILE, json!({"playerProfileId":"1"}))
+            .await
+            .unwrap();
+        let received = f.received.lock().unwrap();
+        let (_, headers, _) = &received[1];
+        for (name, value) in [
+            ("x-player-id", id),
+            ("x-player-credential", credential),
+            ("x-master-version", version),
+        ] {
+            assert_eq!(headers[name].as_bytes(), value.as_bytes(), "{name}");
+        }
+    }
 }

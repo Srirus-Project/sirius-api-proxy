@@ -1,5 +1,5 @@
 //! Secrets: configuration names environment variables, never the values themselves.
-use crate::digest::sha256;
+use crate::{digest::sha256, header::header_value};
 use std::fmt;
 
 /// Why the content of a variable is not used. Never says what that is.
@@ -56,7 +56,7 @@ impl std::error::Error for SecretError {}
 /// The secret in the environment variable `name`. It must be usable as a header value.
 pub fn secret(name: &str) -> Result<String, SecretError> {
     let value = password(name)?;
-    if value.parse::<http::HeaderValue>().is_err() {
+    if header_value(&value).is_none() {
         return Err(SecretError::new(name, Reason::Unusable));
     }
     Ok(value)

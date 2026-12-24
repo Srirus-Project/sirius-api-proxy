@@ -3,7 +3,7 @@ use super::{state::Session, GlobalAccount};
 use crate::{
     accounts::{Account, Auth, SessionGuard},
     client::GameClient,
-    rpc::{header_value, Caller, Exchange},
+    rpc::{sendable, Caller, Exchange},
 };
 use serde_json::{json, Value};
 use sirius_core::{
@@ -174,7 +174,7 @@ pub(crate) fn parse_login(value: &Value) -> Option<Session> {
     let credential = value.get("credential")?;
     let player_id = credential.get("id")?.as_str()?.to_owned();
     let secret = credential.get("credential")?.as_str()?.to_owned();
-    let usable = |value: &str| value.len() <= MAX_HEADER_VALUE && header_value(value);
+    let usable = |value: &str| value.len() <= MAX_HEADER_VALUE && sendable(value);
     if !usable(&player_id) || !usable(&secret) {
         return None;
     }

@@ -12,4 +12,4 @@ mod request;
 pub(crate) use classify::{header, UNDER_MAINTENANCE};
 pub(crate) use exchange::Exchange;
 pub(crate) use kind::{MasterVersion, RpcKind};
-pub(crate) use request::{header_value, Caller};
+pub(crate) use request::{sendable, Caller};

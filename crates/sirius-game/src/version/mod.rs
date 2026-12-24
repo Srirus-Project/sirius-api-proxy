@@ -12,10 +12,11 @@ use crate::{
     state::{Cdn, Observed, Report},
 };
 use chrono::Utc;
-use hyper::header::{HeaderMap, HeaderValue};
+use hyper::header::HeaderMap;
 use serde_json::{json, Value};
 use sirius_core::{
     error::AppError,
+    header::header_value,
     names::safe_version,
     rpc::{CLIENT_UPDATE_REQUIRED, MASTER_VERSION_MISMATCH, VERSION},
 };
@@ -147,7 +148,7 @@ impl GameClient {
         let version = value
             .get("version")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && s.len() <= 256 && s.parse::<HeaderValue>().is_ok())
+            .filter(|s| !s.is_empty() && s.len() <= 256 && header_value(s).is_some())
             .ok_or(AppError::Protocol)?;
         let body_resource = value
             .get("resourceVersion")

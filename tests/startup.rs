@@ -600,6 +600,40 @@ async fn registry_serve_starts_and_answers() {
     assert_eq!(get(address, "/api/v1/master-data/manifest").await.0, 401);
 }
 
+/// 1.3.7 started with such a password. No connection is made before a request needs one.
+#[tokio::test]
+async fn a_password_with_letters_outside_of_ascii_does_not_stop_the_start() {
+    const PASSWORD: (&str, &str) = (
+        "SIRIUS_DATABASE_PASSWORD",
+        "pass\u{fc}wort \u{5bc6}\u{7801}",
+    );
+    let connection = json!({
+        "host": "127.0.0.1",
+        "port": 9,
+        "database": "sirius",
+        "username": "sirius",
+        "password_env": PASSWORD.0,
+        "plaintext_loopback": true,
+    });
+    for service in Service::ALL {
+        let directory = tempfile::tempdir().unwrap();
+        let remote = TcpListener::bind(ANY_PORT).unwrap();
+        let connection = &connection;
+        let mut config = service.config(remote.local_addr().unwrap());
+        match service {
+            Service::Api => {
+                config["master_database"] = json!({"connection": connection});
+            }
+            Service::Registry => {
+                config["backend"] = json!({"kind": "postgres", "connection": connection});
+                config["owner"]["staging_directory"] = json!("staging");
+            }
+        }
+        let (_program, address) = service.start(directory.path(), config, &[PASSWORD]).await;
+        assert_eq!(get(address, "/health").await.0, 200, "{service:?}");
+    }
+}
+
 /// Both files have the section at their root, and only it opens the route.
 #[tokio::test]
 async fn a_service_tells_the_health_of_its_region_when_configured() {

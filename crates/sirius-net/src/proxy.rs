@@ -1,7 +1,7 @@
 //! Addresses of HTTP proxies. The configuration names environment variables; their values never
 //! appear in an error.
-use http::{HeaderValue, Uri};
-use sirius_core::error::AppError;
+use http::Uri;
+use sirius_core::{error::AppError, header::header_value};
 
 const INVALID: AppError =
     AppError::Config("proxy URL must be an HTTP(S) origin without credentials");
@@ -34,8 +34,8 @@ pub fn http_proxy(url: &str, authorization: Option<&str>) -> Result<reqwest::Pro
     let Some(authorization) = authorization else {
         return Ok(proxy);
     };
-    let mut value = HeaderValue::from_str(authorization)
-        .map_err(|_| AppError::Config("invalid proxy authorization"))?;
+    let mut value =
+        header_value(authorization).ok_or(AppError::Config("invalid proxy authorization"))?;
     value.set_sensitive(true);
     Ok(proxy.custom_http_auth(value))
 }
@@ -80,8 +80,10 @@ mod tests {
 
     #[test]
     fn a_proxy_credential_is_not_printed() {
-        let proxy = http_proxy("http://proxy.example", Some("Basic proxy-secret")).unwrap();
-        assert!(!format!("{proxy:?}").contains("proxy-secret"));
+        for credential in ["Basic proxy-secret", "Bearer proxy-secr\u{e9}t"] {
+            let proxy = http_proxy("http://proxy.example", Some(credential)).unwrap();
+            assert!(!format!("{proxy:?}").contains("proxy-secr"));
+        }
         let error = http_proxy("http://proxy.example", Some("proxy-\nsecret")).unwrap_err();
         assert!(!format!("{error} {error:?}").contains("secret"));
     }

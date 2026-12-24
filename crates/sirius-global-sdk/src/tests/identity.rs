@@ -20,6 +20,10 @@ fn identity_files_hold_sendable_values_and_pins_of_global_regions() {
     let pins: Vec<_> = identity.players.iter().collect();
     assert_eq!(pins, [(&"hk", &"a".to_owned()), (&"kr", &"b".to_owned())]);
 
+    let letters = json!({"uid": "\u{fc}ser", "access_key": "schl\u{fc}ssel"});
+    let identity = Identity::parse(&file(letters, json!({}))).unwrap();
+    assert_eq!(identity.sdk.access_key, "schl\u{fc}ssel");
+
     let changed = |key: &str, value: Value| {
         let mut sdk = sdk.clone();
         sdk[key] = value;
