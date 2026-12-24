@@ -46,7 +46,7 @@ impl Config {
     }
     /// Reads the token for the owner.
     pub fn token(&self) -> Result<String, AppError> {
-        secret(&self.token_env)
+        Ok(secret(&self.token_env)?)
     }
 }
 

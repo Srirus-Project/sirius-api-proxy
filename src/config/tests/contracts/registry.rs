@@ -120,7 +120,7 @@ fn registry_yaml_is_judged_without_its_variables() {
         let refused = prepare_registry(&config).err();
         (config.validate().is_ok(), refused.unwrap().to_string())
     };
-    let missing = "invalid configuration: missing secret environment variable";
+    let missing = "invalid configuration: environment variable CONTRACT_REGISTRY_UNSET is not set";
     assert_eq!(refusal(&connection), (true, missing.into()));
     let invalid = "invalid configuration: invalid standalone registry configuration";
     for name in ["", "bad name!", &"A".repeat(129)] {

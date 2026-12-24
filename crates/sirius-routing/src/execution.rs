@@ -33,6 +33,7 @@ pub fn target_fault(error: &AppError) -> bool {
         AppError::NodeUnavailable
         | AppError::ProtocolDefinition
         | AppError::Config(_)
+        | AppError::Settings(_)
         | AppError::InvalidRequest
         | AppError::Unauthorized
         | AppError::Forbidden

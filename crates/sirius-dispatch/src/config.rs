@@ -86,7 +86,10 @@ impl Config {
     }
     /// Reads the token of every target, in their order.
     pub fn tokens(&self) -> Result<Vec<String>, AppError> {
-        self.targets.iter().map(|t| secret(&t.token_env)).collect()
+        self.targets
+            .iter()
+            .map(|t| Ok(secret(&t.token_env)?))
+            .collect()
     }
 }
 impl Target {

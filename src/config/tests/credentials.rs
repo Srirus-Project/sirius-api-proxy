@@ -323,8 +323,9 @@ async fn the_metrics_token_is_no_other_credential() {
         variable.set(part);
         assert_eq!(separate().is_ok(), accepted, "{part}");
     }
+    let name = variable.name().to_owned();
     drop(variable);
-    let missing = "invalid configuration: missing secret environment variable";
+    let missing = format!("invalid configuration: environment variable {name} is not set");
     assert_eq!(separate().err().unwrap().to_string(), missing);
 }
 

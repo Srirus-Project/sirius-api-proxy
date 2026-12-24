@@ -253,7 +253,8 @@ fn a_token_for_callers_fits_into_a_header() {
             assert_eq!(c.secrets().is_ok(), accepted);
         }
         std::env::remove_var(name);
-        assert_eq!(refusal(c.secrets()), "missing secret environment variable");
+        let missing = c.secrets().err().unwrap().to_string();
+        assert!(missing.ends_with(&format!("variable {name} is not set")));
         std::env::set_var(name, "restored");
     }
 }

@@ -51,7 +51,8 @@ impl StaticCredentials {
                 .map_err(|_| AppError::Config("invalid account credentials file"))?
         } else {
             let named = |variable: &Option<String>| {
-                secret(variable.as_deref().ok_or(AppError::AccountUnavailable)?)
+                let variable = variable.as_deref().ok_or(AppError::AccountUnavailable)?;
+                Ok::<_, AppError>(secret(variable)?)
             };
             Self {
                 player_id: named(&config.player_id_env)?,

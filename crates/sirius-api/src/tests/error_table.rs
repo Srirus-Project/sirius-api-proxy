@@ -2,7 +2,7 @@
 
 use axum::response::IntoResponse;
 use serde_json::{json, Value};
-use sirius_core::error::AppError;
+use sirius_core::{error::AppError, problems::ConfigProblem};
 use sirius_http::error::ApiError;
 use sirius_internal::peer::Failure;
 use sirius_routing::{failure_error, target_fault};
@@ -21,6 +21,7 @@ fn variant(error: &AppError) -> &'static str {
         AppError::UnsupportedRegionOperation => "UnsupportedRegionOperation",
         AppError::ProtocolDefinition => "ProtocolDefinition",
         AppError::Config(_) => "Config",
+        AppError::Settings(_) => "Settings",
         AppError::InvalidRequest => "InvalidRequest",
         AppError::Unauthorized => "Unauthorized",
         AppError::Forbidden => "Forbidden",
@@ -47,6 +48,7 @@ fn errors() -> Vec<AppError> {
         AppError::UnsupportedRegionOperation,
         AppError::ProtocolDefinition,
         AppError::Config("synthetic"),
+        AppError::Settings(ConfigProblem::new("section.setting", "synthetic").into()),
         AppError::InvalidRequest,
         AppError::Unauthorized,
         AppError::Forbidden,
@@ -102,7 +104,7 @@ async fn error_table_is_recorded_for_every_variant() {
         variants.insert(variant(&error));
         actual.push(row(error).await);
     }
-    assert_eq!(variants.len(), 21, "{variants:?}");
+    assert_eq!(variants.len(), 22, "{variants:?}");
     let answers: Vec<_> = actual.iter().map(Value::to_string).collect();
     assert!(
         expected == actual,

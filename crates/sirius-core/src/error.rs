@@ -1,4 +1,8 @@
 //! The error every layer reports. How it looks over HTTP is decided in `sirius-http`.
+use crate::{
+    problems::{ConfigProblem, ConfigProblems},
+    secret::SecretError,
+};
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum AppError {
@@ -14,6 +18,9 @@ pub enum AppError {
     ProtocolDefinition,
     #[error("invalid configuration: {0}")]
     Config(&'static str),
+    /// Settings that cannot be used, each with its path.
+    #[error("invalid configuration:{}", .0.under_heading())]
+    Settings(#[source] ConfigProblems),
     #[error("invalid request")]
     InvalidRequest,
     #[error("authentication required")]
@@ -47,6 +54,37 @@ pub enum AppError {
     #[error("Master snapshot is unavailable or invalid")]
     MasterUnavailable,
 }
+
+/// The text of `error`, followed by those of its causes that it does not repeat.
+pub fn with_causes(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        let more = error.to_string();
+        if !text.contains(&more) {
+            text = format!("{text}: {more}");
+        }
+        cause = error.source();
+    }
+    text
+}
+
+impl From<ConfigProblems> for AppError {
+    fn from(problems: ConfigProblems) -> Self {
+        Self::Settings(problems)
+    }
+}
+impl From<ConfigProblem> for AppError {
+    fn from(problem: ConfigProblem) -> Self {
+        Self::Settings(problem.into())
+    }
+}
+/// For a caller that does not know which setting names the variable.
+impl From<SecretError> for AppError {
+    fn from(error: SecretError) -> Self {
+        ConfigProblem::new("", error.to_string()).into()
+    }
+}
 impl AppError {
     /// Stable machine-readable identifier; the message text may change between releases.
     pub fn code(&self) -> &'static str {
@@ -56,7 +94,7 @@ impl AppError {
             Self::PeerIdentityMismatch => "peer_identity_mismatch",
             Self::UnsupportedRegionOperation => "unsupported_operation",
             Self::ProtocolDefinition => "protocol_definition_invalid",
-            Self::Config(_) => "invalid_configuration",
+            Self::Config(_) | Self::Settings(_) => "invalid_configuration",
             Self::InvalidRequest => "invalid_request",
             Self::Unauthorized => "unauthorized",
             Self::Forbidden => "forbidden",

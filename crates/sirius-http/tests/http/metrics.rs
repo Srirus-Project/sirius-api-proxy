@@ -80,7 +80,6 @@ fn the_metrics_section_names_a_variable_with_a_usable_token() {
     for unusable in ["", " ", "two words", "tab\t", "ä", &"x".repeat(4097)] {
         variable.set(unusable);
         let error = config.token().unwrap_err().to_string();
-        assert!(!error.contains(variable.name()), "{error}");
         assert!(!unusable.contains("two") || !error.contains(unusable));
     }
     variable.set("x".repeat(4096));

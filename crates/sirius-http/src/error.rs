@@ -38,6 +38,7 @@ impl IntoResponse for ApiError {
             | AppError::Grpc(14) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Timeout => StatusCode::GATEWAY_TIMEOUT,
             AppError::Config(_)
+            | AppError::Settings(_)
             | AppError::Transport
             | AppError::Proxy
             | AppError::Protocol

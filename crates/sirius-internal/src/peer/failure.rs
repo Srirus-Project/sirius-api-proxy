@@ -38,6 +38,7 @@ impl From<AppError> for Failure {
             AppError::NodeUnavailable
             | AppError::ProtocolDefinition
             | AppError::Config(_)
+            | AppError::Settings(_)
             | AppError::InvalidRequest
             | AppError::Unauthorized
             | AppError::Forbidden
