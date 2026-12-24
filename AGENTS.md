@@ -35,8 +35,10 @@ what each one does, what it uses and when a new one is justified.
 
 - `tests/workspace_boundaries.rs` holds the only list of allowed edges. Do not add one to get something compiled: move the
   code, pass a value or use a port. A new edge needs its reason in the commit.
-- Do not re-export the modules of another crate, and make nothing more visible than its users need.
-- Keep source files below 500 lines without tests, with one responsibility per module.
+- `tests/module_boundaries.rs` checks the code: the order of the modules in `src/`, no protocol families or game calls
+  there, no re-export of another crate, no region or family compared by its name, no file above 500 lines without its
+  tests and none that is not compiled. An exception needs its reason in the list there.
+- Give a module one responsibility, and make nothing more visible than its users need.
 - Library code returns typed errors and does not unwrap. Errors and logs never carry credentials, URLs or free text from an
   upstream.
 - Change the documents, `docs/ARCHITECTURE.md` included, in the same commit as the code that they describe.

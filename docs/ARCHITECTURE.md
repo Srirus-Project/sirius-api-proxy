@@ -37,10 +37,10 @@ repository.
 | L3 | `sirius-routing` | Choice between this node and its peers for each read: priorities, circuit breakers, deadlines, shared queries | `core`, `internal` |
 | L3 | `sirius-dispatch` | Durable delivery of jobs to the asset updater | `core`, `net`, `internal` |
 | L3 | `sirius-master-pipeline` | The way of a Master snapshot through one service: update from the CDN or synchronization from an owner, then Git, database and notices to consumers | `core`, `net`, `internal`, `master`, `master-git`, `master-db` |
-| L3 | `sirius-master-http` | The HTTP form of Master documents that the API and the registry share: entity tags, bundles, history pages, answers that hold their read permit | `core`, `http`, `master`, `master-db` |
+| L3 | `sirius-master-http` | The HTTP form of Master documents that the API and the registry share: entity tags, bundles, history pages, answers that hold their read permit | `core`, `master`, `master-db` |
 | L4 | `sirius-registry` | The standalone Master registry service | `core`, `telemetry`, `http`, `internal`, `master`, `master-db`, `master-pipeline`, `master-http` |
 | L4 | `sirius-api` | All routes of the API service: public, internal, peer and dispatch | `core`, `protocol`, `http`, `internal`, `game`, `routing`, `client-auth`, `dispatch`, `master`, `master-db`, `master-pipeline`, `master-http` |
-| L5 | `sirius-api-proxy` | The program: configuration, assembly of the parts, adapters between them, commands | `core`, `telemetry`, `net`, `cache`, `global-sdk`, `master`, `http`, `internal`, `client-auth`, `master-git`, `master-db`, `game`, `routing`, `dispatch`, `master-pipeline`, `registry`, `api` |
+| L5 | `sirius-api-proxy` | The program: configuration, assembly of the parts, adapters between them, commands | `core`, `telemetry`, `cache`, `global-sdk`, `master`, `http`, `internal`, `client-auth`, `master-git`, `master-db`, `game`, `routing`, `dispatch`, `master-pipeline`, `registry`, `api` |
 | tests | `sirius-testkit` | Fake services and fixtures for the tests of every crate. Only dev-dependencies may name it | none |
 
 What is deliberately impossible: the game client knows no Master store, router or client token; the
@@ -102,11 +102,14 @@ equal is in `sirius-master-http`; `tests/fixtures/contracts` records the rest.
 1. `src/main.rs` starts the clock of `/health` and chooses a command from `src/cli`.
 2. The log starts with the `logging` section of the configuration, or with defaults for commands that
    use no service configuration.
-3. `src/config` reads the YAML file and judges its text alone. After that it reads the environment, which
-   holds every secret.
+3. `src/config` reads the YAML file and judges its text alone, before any secret. The file holds none, it
+   only names them: tokens, keys and passwords are in environment variables, the key of the listener and
+   the credentials of game accounts (`credentials_file`, `global_identity_file`) can be in private files.
 4. `src/assembly` checks that no credential opens two doors, then builds the SDK sessions and, for each
-   region, the game client, the state of the routes, the workers and the router. Nothing listens or runs
-   yet, and neither the game nor a CDN is contacted.
+   region, the game client, the state of the routes, the workers and the router. Every part reads the
+   secrets that its settings name when it is built. The game client reads those of its accounts again with
+   every reload of the accounts, and the SDK sessions keep theirs in `global_login.state_directory`.
+   Nothing listens or runs yet, and neither the game nor a CDN is contacted.
 5. `src/cli/service.rs` takes the port. Only then do the workers start, because another process may be at
    work with the same state as long as the port is taken.
 6. On SIGINT or SIGTERM the listener stops accepting and the workers get the stop signal at the same
@@ -122,19 +125,30 @@ Every component has a settings type beside its code. The keys of a region are on
 ## Rules
 
 `tests/workspace_boundaries.rs` holds the only list of allowed edges between crates and checks the
-manifests against it. A new edge needs an entry there and a reason in the commit.
+manifests against it. A new edge needs an entry there and a reason in the commit, and an entry that no
+manifest uses has to go.
 
 - Some external crates stand for a responsibility and may only be linked where it lives: `axum` in
   `sirius-http`, `sirius-master-http`, `sirius-registry`, `sirius-api` and the program, `sqlx` in
-  `sirius-postgres`, `sirius-client-auth` and `sirius-master-db`, `redis` in `sirius-cache`, `reqwest` in
-  the crates that send requests. The same test holds that list.
+  `sirius-postgres`, `sirius-client-auth` and `sirius-master-db`, `redis` in `sirius-cache`, `sha2` in
+  `sirius-core`, `metrics-exporter-prometheus` in `sirius-telemetry`, `reqwest` in the crates that send
+  requests. The same test holds that list.
 - `sirius-core` takes only what two crates need that must not know each other.
-- The root package has no protocol family checks, SQL, RPC names or file formats.
-- A crate does not re-export the modules of another crate.
 - An unsafe relaxation, such as plain HTTP or an SDK on loopback, is a constructor argument. It is never a
   Cargo feature. The feature `test-support` is enabled by dev-dependencies only and never part of a release.
 - Limits of the process, such as the 16 permits for table reads, exist once, in `sirius-master`.
-- A source file has at most 500 lines without tests.
+
+`tests/module_boundaries.rs` checks the code itself for what no manifest can state:
+
+- The modules of the root package have an order: `config`, `adapters`, `assembly`, `cli`, `main`. Each one
+  names only those before it, and a new one needs its place there.
+- The root package has no protocol family checks, RPC names, SQL or file formats. The test finds the first
+  two, and the manifest links no database client.
+- A crate does not re-export the modules of another crate.
+- Regions and families are compared by their types. Only the files listed there write out a name.
+- A source file has at most 500 lines without tests, and a `mod` declaration reaches every one.
+
+Its exceptions have their reasons beside them, and it fails when one is no longer needed.
 
 These formats are shared with running nodes, consumers, stored state and other programs. They change only
 with a new version or a migration, never as a side effect:

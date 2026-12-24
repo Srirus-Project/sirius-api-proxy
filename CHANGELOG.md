@@ -23,6 +23,7 @@
   | Up to 1.3.7 | Now | Events |
   | --- | --- | --- |
   | `sirius_api_proxy` | `sirius_api_proxy::cli::service` | `Sirius API Proxy listening`, `Sirius Master registry listening` |
+  | `sirius_api_proxy::region` | `sirius_api_proxy::config::deprecated_alias` | `deprecated_region_alias` |
   | `sirius_api_proxy::client` | `sirius_game::version` | Version refresh, `MASTER_VERSION_MISMATCH`, `CLIENT_UPDATE_REQUIRED` |
   | | `sirius_game::path` | State of the upstream and the SDK path |
   | | `sirius_game::login::revalidate`, `sirius_game::login::player_login`, `sirius_game::keepalive` | Global logins and SDK sessions |
