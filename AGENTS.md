@@ -18,7 +18,7 @@ Keep Haruki MIT attribution and Sirius attribution in LICENSE; sources are in do
 
 Build generates native prost/pbjson codecs separately for JP and Global protocol families. Runtime loads the configured
 `.proto` bundle and prefers native only on exact fingerprint match; otherwise use dynamic hot reload.
-Keep build/runtime compilation and fingerprinting shared in src/proto_source.rs.
+Keep build/runtime compilation and fingerprinting shared in crates/sirius-protocol/src/source.rs.
 Keep only the RPCs in crates/sirius-core/src/rpc.rs and their transitive message/enum dependencies.
 The reduced tests/fixtures/proxy-descriptors.pb is an independent regression baseline, not runtime input.
 Do not add full game descriptors, protocol inventories, private research links or reverse-engineering artifacts.
@@ -27,11 +27,13 @@ gRPC trailers, request deadlines, response limits and Protobuf JSON int64 string
 Game credentials and API/internal bearer tokens have separate scopes. Shared-account fields
 must not appear in public rankings.
 
-Tests live in `src/tests/<area>/`; `src/tests.rs` lists the areas and explains how tests are sorted. Put a test into the
-highest area it needs, and never mix tests that need the regional `Config` or a `GameClient` with tests that do not in one
-file. Shared fakes belong in `crates/sirius-testkit`, which must not depend on another crate of this workspace; builders
-of configurations, clients and stores belong in `src/tests/support/`. Tests that need the built program or a process of
-their own belong in `tests/`. Keep test files below 1,500 lines and test names unique across the repository.
+Tests of a crate live in that crate. Those of the code that is still in `src/`, and those that need several crates, live in
+`src/tests/<area>/`; `src/tests.rs` lists the areas and explains how tests are sorted. Put a test into the highest area it
+needs, and never mix tests that need the regional `Config` or a `GameClient` with tests that do not in one file. Shared
+fakes belong in `crates/sirius-testkit`, which must not depend on another crate of this workspace; builders of
+configurations and clients belong in `src/tests/support/`, those of a crate's own types behind its feature `test-support`.
+Tests that need the built program or a process of their own belong in `tests/`. Keep test files below 1,500 lines and test
+names unique across the repository.
 
 Write README.md, AGENTS.md, release notes and user-facing documentation in English.
 Use Sirius names and SIRIUS_* environment variables. The game is BanG Dream! Our Notes.
