@@ -5,7 +5,7 @@ use crate::{
     json_shape::validate_json,
     limits::MAX_JSON,
     manifest::Manifest,
-    snapshot::{snapshot_directory, source, source_with_provenance},
+    snapshot::{snapshot_directory, snapshot_name, source, source_with_provenance},
     store::current_snapshot,
     tables::{inventory, verify_indexed_digest, File, Inventory},
 };
@@ -40,8 +40,7 @@ impl PublishedManifest {
         if self.schema_version != 1
             || &self.scope != scope
             || !scope.region.master_supported()
-            || !self.snapshot.starts_with("master-")
-            || !safe_component(&self.snapshot)
+            || !snapshot_name(&self.snapshot)
             || self.version != self.source_manifest.version
             || self
                 .resource_version

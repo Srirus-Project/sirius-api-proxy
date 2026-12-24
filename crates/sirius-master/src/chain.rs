@@ -3,9 +3,9 @@
 use crate::{
     error::MasterError,
     files::{read_regular, replace},
+    snapshot::snapshot_name,
 };
 use serde::{Deserialize, Serialize};
-use sirius_core::names::safe_component;
 use std::{collections::BTreeSet, path::Path};
 
 /// Installed with the snapshot before CURRENT changes. The predecessor is the last
@@ -31,11 +31,10 @@ pub(crate) fn publication(
                 serde_json::from_slice(&bytes).map_err(|_| MasterError::Format)?;
             if record.schema_version != 1
                 || record.snapshot != snapshot
-                || record.previous_snapshot.as_ref().is_some_and(|previous| {
-                    !previous.starts_with("master-")
-                        || !safe_component(previous)
-                        || visited.contains(previous)
-                })
+                || record
+                    .previous_snapshot
+                    .as_ref()
+                    .is_some_and(|previous| !snapshot_name(previous) || visited.contains(previous))
             {
                 return Err(MasterError::Format);
             }
@@ -63,10 +62,7 @@ pub fn retention_boundary(root: &Path) -> Result<Option<String>, MasterError> {
     };
     let record: RetentionRecord =
         serde_json::from_slice(&bytes).map_err(|_| MasterError::Format)?;
-    if record.schema_version != 1
-        || !record.boundary.starts_with("master-")
-        || !safe_component(&record.boundary)
-    {
+    if record.schema_version != 1 || !snapshot_name(&record.boundary) {
         return Err(MasterError::Format);
     }
     Ok(Some(record.boundary))

@@ -50,8 +50,12 @@ pub(crate) fn recorded_region(receipt: &serde_json::Value) -> Result<Region, Mas
             .ok_or(MasterError::Format),
     }
 }
+/// Checks the name of a snapshot from a file or a request before it becomes a path.
+pub(crate) fn snapshot_name(value: &str) -> bool {
+    value.starts_with("master-") && safe_component(value)
+}
 pub(crate) fn snapshot_directory(root: &Path, snapshot: &str) -> Result<PathBuf, MasterError> {
-    if !snapshot.starts_with("master-") || !safe_component(snapshot) {
+    if !snapshot_name(snapshot) {
         return Err(MasterError::NotFound);
     }
     let path = root.join(snapshot);

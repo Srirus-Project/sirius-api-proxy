@@ -145,3 +145,24 @@ fn master_history_pagination_reads_more_than_one_hundred_installations_without_g
     assert!(before.is_none());
     assert_eq!(actual, expected);
 }
+
+/// The same rule decides over cursors, predecessors, CURRENT and the names in published manifests.
+#[test]
+fn master_snapshot_names_are_single_path_components() {
+    let longest = format!("master-{}", "0".repeat(121));
+    for name in ["master-0f", "master-a_b", longest.as_str()] {
+        assert!(history::valid_history_cursor(name), "{name}");
+    }
+    let too_long = format!("{longest}0");
+    for name in [
+        "",
+        "0f",
+        "Master-0f",
+        "master-../x",
+        "master-a/b",
+        "master-a.b",
+        &too_long,
+    ] {
+        assert!(!history::valid_history_cursor(name), "{name}");
+    }
+}

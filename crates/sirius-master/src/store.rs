@@ -7,8 +7,8 @@ use crate::{
     limits::{MAX_JSON, MAX_MANIFEST},
     manifest::Manifest,
     snapshot::{
-        recorded_region, recorded_resource_version, snapshot_directory, snapshot_region,
-        source_with_provenance, ImportReceipt,
+        recorded_region, recorded_resource_version, snapshot_directory, snapshot_name,
+        snapshot_region, source_with_provenance, ImportReceipt,
     },
     tables::verify_indexed_digest,
 };
@@ -132,7 +132,7 @@ fn read_current_inner(
 ) -> Result<(MasterDocument, bool), MasterError> {
     let pointer = read_bounded(&directory.join("CURRENT"), 128)?;
     let snapshot = std::str::from_utf8(&pointer).map_err(|_| MasterError::Format)?;
-    if !snapshot.starts_with("master-") || !safe_component(snapshot) {
+    if !snapshot_name(snapshot) {
         return Err(MasterError::Format);
     }
     let directory = directory.join(snapshot);

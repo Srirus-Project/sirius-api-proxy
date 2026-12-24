@@ -3,11 +3,11 @@ use crate::{
     chain::{publication, retention_boundary, Publication},
     error::MasterError,
     published::{manifest, Document, PublishedManifest},
-    snapshot::snapshot_directory,
+    snapshot::{snapshot_directory, snapshot_name},
     store::predecessor,
 };
 use serde::Serialize;
-use sirius_core::{digest::hash_valid, names::safe_component, scope::Scope};
+use sirius_core::{digest::hash_valid, scope::Scope};
 use std::{collections::BTreeSet, path::Path};
 
 #[derive(Serialize)]
@@ -42,8 +42,9 @@ pub fn history(root: &Path, scope: Scope, limit: usize) -> Result<History, Maste
     history_page(root, scope, limit, None)
 }
 
+/// Whether a request may use `value` as `before` or as the name of a snapshot.
 pub fn valid_history_cursor(value: &str) -> bool {
-    value.len() <= 128 && value.starts_with("master-") && safe_component(value)
+    snapshot_name(value)
 }
 
 pub fn history_page(
