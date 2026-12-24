@@ -28,7 +28,10 @@ use sirius_master::fixtures::{
 };
 use sirius_master_pipeline::notify;
 #[cfg(unix)]
-use sirius_master_pipeline::{fixtures::wait_git_status, git_stage};
+use sirius_master_pipeline::{
+    fixtures::{install, installed_for_notices, wait_git_status},
+    git_stage,
+};
 use sirius_testkit::{
     cdn::{cdn_fixture, cdn_reply},
     game_server::fixture,
@@ -76,8 +79,8 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
     )
     .unwrap();
     sirius_master::import::import_directory(&input, &source, &decoder).unwrap();
-    hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
-    tokio::time::timeout(Duration::from_secs(2), hub.installed_for_notices())
+    install(&hub);
+    tokio::time::timeout(Duration::from_secs(2), installed_for_notices(&hub))
         .await
         .unwrap();
     let updated = wait_git_status(&hub, "ready", first["last_success"]["commit"].as_str()).await;

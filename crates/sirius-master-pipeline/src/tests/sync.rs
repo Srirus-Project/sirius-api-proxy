@@ -12,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json, Router,
 };
+use futures::FutureExt;
 use serde_json::{json, Value};
 use sirius_core::region::Region;
 use sirius_master::{
@@ -127,6 +128,7 @@ async fn a_failed_synchronization_keeps_the_last_success_and_names_its_cause() {
     *mode.lock().unwrap() = Mode::Healthy;
     let result = syncer.update_once().await.unwrap();
     assert_eq!(result["action"], "updated");
+    assert!(hub.installed_for_git().now_or_never().is_some());
     let success = hub.update_status();
     assert_eq!(success["mode"], "sync");
     assert_eq!(success["consecutive_failures"], 0);
@@ -159,6 +161,7 @@ async fn a_failed_synchronization_keeps_the_last_success_and_names_its_cause() {
     }
     drop(writer);
     assert_eq!(syncer.update_once().await.unwrap()["action"], "unchanged");
+    assert!(hub.installed_for_git().now_or_never().is_none());
     assert_eq!(hub.update_status()["consecutive_failures"], 0);
 }
 

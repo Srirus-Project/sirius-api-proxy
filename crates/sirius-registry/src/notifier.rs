@@ -5,14 +5,14 @@ use crate::{
     source::{Selection, Source},
 };
 use chrono::Utc;
-use serde_json::json;
+use serde_json::{json, Value};
 use sirius_core::error::AppError;
 use sirius_master::published::PublishedManifest;
 use sirius_master_pipeline::{
     metrics::Meter,
     notify::{Config, Targets},
     reconciler::{reconcile, PublicationStage},
-    status::{Cause, Outcome, Progress, StatusDocument, Step},
+    status::{Cause, Latest, Outcome, Progress, Step},
 };
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
@@ -28,7 +28,7 @@ pub struct Notifier {
     /// Wakes the notifier when it has published.
     owner: Option<Arc<Owner>>,
     progress: Progress,
-    status: Arc<StatusDocument>,
+    status: Arc<Latest<Value>>,
 }
 impl Notifier {
     /// `tokens` has one for every target of `policy`.
@@ -44,12 +44,12 @@ impl Notifier {
             progress: Progress::of(Meter::new(source.scope().region, "registry_notify")),
             source,
             owner,
-            status: Arc::new(StatusDocument::new(
+            status: Arc::new(Latest::new(
                 json!({"status":"pending","content_sha256":null,"targets":[]}),
             )),
         })
     }
-    pub(crate) fn status(&self) -> Arc<StatusDocument> {
+    pub(crate) fn status(&self) -> Arc<Latest<Value>> {
         self.status.clone()
     }
     async fn served_hash(&self) -> Result<String, AppError> {

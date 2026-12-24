@@ -9,7 +9,10 @@ use axum::http::Request;
 use serde_json::{json, Value};
 use sirius_core::{digest::digest, region::Region};
 use sirius_master::{import, published, retention::Retention, store};
-use sirius_master_pipeline::sync;
+use sirius_master_pipeline::{
+    fixtures::{install, sync_requested},
+    sync,
+};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -318,11 +321,11 @@ async fn master_sync_notifications_are_scoped_coalesced_and_fetch_verified_owner
             202
         );
     }
-    tokio::time::timeout(Duration::from_secs(1), hub.sync_requested())
+    tokio::time::timeout(Duration::from_secs(1), sync_requested(&hub))
         .await
         .unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_millis(30), hub.sync_requested())
+        tokio::time::timeout(Duration::from_millis(30), sync_requested(&hub))
             .await
             .is_err()
     );
@@ -411,9 +414,7 @@ async fn master_notification_worker_wakes_verified_consumer_after_publication() 
     )
     .unwrap();
     import::import_directory(&input, &output, &decoder).unwrap();
-    owner
-        .hub
-        .record_update(json!({"status":"ready","result":{"action":"updated"}}));
+    install(&owner.hub);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let current = published::manifest(

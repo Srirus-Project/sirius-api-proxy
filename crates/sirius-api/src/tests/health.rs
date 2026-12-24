@@ -13,7 +13,7 @@ use sirius_dispatch::{
 use sirius_http::health::regions;
 use sirius_internal::health::{Probe, Probes};
 use sirius_master::admission::Gate;
-use sirius_master_pipeline::hub::Workers;
+use sirius_master_pipeline::{fixtures::report_update, hub::Workers, status::Tally};
 use sirius_testkit::http::get_json;
 use std::sync::Arc;
 
@@ -106,10 +106,11 @@ async fn the_worker_that_installs_snapshots_is_named_with_its_failures() {
     ] {
         let region = with_workers(workers);
         for (failures, reasons) in [(2, json!([])), (3, json!([reason])), (0, json!([]))] {
-            region.hub.record_update(json!({
-                "status":"any","consecutive_failures":failures,"last_success_at":NOON,
-                "last_error":{"step":"download","code":"secret","at":NOON},
-            }));
+            let tally = Tally {
+                consecutive_failures: failures,
+                last_success_at: Some(NOON.parse().unwrap()),
+            };
+            report_update(&region.hub, tally);
             let now = shown(&region, None).await;
             assert_eq!(now["reasons"], reasons, "{name} {failures}");
             let passes = json!({"consecutive_failures":failures,"last_success_at":NOON});

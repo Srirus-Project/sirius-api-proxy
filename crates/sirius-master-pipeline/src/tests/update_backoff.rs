@@ -65,6 +65,7 @@ impl Passes {
         let now = self.start + Duration::from_secs(60 * minute);
         let result = self.updater.check(&mut self.backoff, now).await;
         let requests = self.cdn.received.lock().unwrap().len();
+        let result = result.map(|done| json!(done));
         (result.map_err(|failure| failure.error), requests)
     }
     fn status(&self) -> Value {

@@ -1,5 +1,5 @@
 //! Where the Master workers of one region meet: what each of them reports, and who wakes whom.
-use crate::status::{StatusDocument, Tally};
+use crate::status::{Latest, Report, Tally};
 use serde_json::{json, Value};
 use sirius_core::{error::AppError, scope::Scope};
 use sirius_internal::hint::UpdateHint;
@@ -38,9 +38,12 @@ impl Worker {
 }
 
 /// What is known about a worker before it reports.
-fn unreported(present: bool) -> StatusDocument {
+fn unreported(present: bool) -> Latest<Report> {
     let status = if present { "pending" } else { "disabled" };
-    StatusDocument::new(json!({"status": status}))
+    Latest::new(Report {
+        document: json!({"status": status}),
+        tally: Tally::default(),
+    })
 }
 
 /// Created once for a region and shared by its workers and its routes.
@@ -51,9 +54,9 @@ fn unreported(present: bool) -> StatusDocument {
 pub struct PublicationHub {
     scope: Scope,
     workers: Workers,
-    update: StatusDocument,
-    git: StatusDocument,
-    database: StatusDocument,
+    update: Latest<Report>,
+    git: Latest<Report>,
+    database: Latest<Report>,
     sync_requested: Notify,
     installed_for_git: Notify,
     installed_for_database: Notify,
@@ -80,31 +83,30 @@ impl PublicationHub {
         &self.scope
     }
 
-    /// Reports the updater or the synchronization. A newly installed snapshot wakes everyone who
-    /// publishes it; no other report wakes anyone.
-    pub fn record_update(&self, document: Value) {
-        let installed = document["status"] == "ready" && document["result"]["action"] == "updated";
-        self.update.set(document);
-        if installed {
-            self.installed_for_notices.notify_one();
-            self.installed_for_git.notify_one();
-            self.installed_for_database.notify_one();
-        }
+    /// Takes the report of the updater or of the synchronization.
+    pub(crate) fn record_update(&self, report: Report) {
+        self.update.set(report);
+    }
+    /// There is a new snapshot: wakes everyone who publishes it.
+    pub(crate) fn snapshot_installed(&self) {
+        self.installed_for_notices.notify_one();
+        self.installed_for_git.notify_one();
+        self.installed_for_database.notify_one();
     }
     pub fn update_status(&self) -> Value {
-        self.update.get()
+        self.update.get().document
     }
-    pub(crate) fn record_git(&self, document: Value) {
-        self.git.set(document);
+    pub(crate) fn record_git(&self, report: Report) {
+        self.git.set(report);
     }
     pub fn git_status(&self) -> Value {
-        self.git.get()
+        self.git.get().document
     }
-    pub(crate) fn record_database(&self, document: Value) {
-        self.database.set(document);
+    pub(crate) fn record_database(&self, report: Report) {
+        self.database.set(report);
     }
     pub fn database_status(&self) -> Value {
-        self.database.get()
+        self.database.get().document
     }
 
     /// How far each worker of the region has come. Those that it does not have are not there.
@@ -122,7 +124,7 @@ impl PublicationHub {
             (database, Worker::Database, &self.database),
         ];
         let present = all.into_iter().filter(|(present, ..)| *present);
-        present.map(|(_, worker, document)| (worker, Tally::read(&document.get())))
+        present.map(|(_, worker, report)| (worker, report.get().tally))
     }
 
     /// Takes the announcement of an owner. It only wakes the synchronization, which fetches and
@@ -141,11 +143,11 @@ impl PublicationHub {
         Ok(())
     }
     /// Waits until an owner has announced something.
-    pub async fn sync_requested(&self) {
+    pub(crate) async fn sync_requested(&self) {
         self.sync_requested.notified().await;
     }
     /// Waits until there is a snapshot for the Git publisher.
-    pub async fn installed_for_git(&self) {
+    pub(crate) async fn installed_for_git(&self) {
         self.installed_for_git.notified().await;
     }
     /// Waits until there is a snapshot for the database publisher.
@@ -153,7 +155,7 @@ impl PublicationHub {
         self.installed_for_database.notified().await;
     }
     /// Waits until there is a snapshot to announce to consumers.
-    pub async fn installed_for_notices(&self) {
+    pub(crate) async fn installed_for_notices(&self) {
         self.installed_for_notices.notified().await;
     }
 }
@@ -183,8 +185,11 @@ mod tests {
             },
         )
     }
-    fn installed() -> Value {
-        json!({"status": "ready", "result": {"action": "updated"}})
+    fn report(document: Value) -> Report {
+        Report {
+            document,
+            tally: Tally::default(),
+        }
     }
     /// Who has a wake-up waiting, taking it: the synchronization, Git, the database, the notices.
     fn wakes(hub: &PublicationHub) -> [bool; 4] {
@@ -199,31 +204,26 @@ mod tests {
     #[test]
     fn only_a_newly_installed_snapshot_wakes_its_publishers() {
         let hub = hub();
-        for quiet in [
+        // What a document says is for operators. Only the installation itself wakes somebody.
+        for document in [
             json!({"status": "running", "started_at": "2026-01-01T00:00:00Z"}),
             json!({"status": "ready", "result": {"action": "unchanged"}}),
             json!({"status": "ready"}),
             json!({"status": "failed", "error": "Master CDN request failed"}),
-            // The action alone does not count either.
             json!({"status": "running", "result": {"action": "updated"}}),
             json!({"status": "failed", "result": {"action": "updated"}}),
+            json!({"status": "ready", "result": {"action": "updated"}}),
         ] {
-            hub.record_update(quiet.clone());
-            assert_eq!(wakes(&hub), [false; 4], "{quiet}");
-            assert_eq!(hub.update_status(), quiet);
+            hub.record_update(report(document.clone()));
+            assert_eq!(wakes(&hub), [false; 4], "{document}");
+            assert_eq!(hub.update_status(), document);
+            // What the publishers report themselves wakes nobody either.
+            hub.record_git(report(document.clone()));
+            hub.record_database(report(document));
+            assert_eq!(wakes(&hub), [false; 4]);
         }
-        for update in [
-            installed(),
-            json!({"mode": "sync", "status": "ready", "result": {"action": "updated"}}),
-        ] {
-            hub.record_update(update.clone());
-            assert_eq!(wakes(&hub), [false, true, true, true], "{update}");
-            assert_eq!(hub.update_status(), update);
-        }
-        // What the publishers report themselves wakes nobody.
-        hub.record_git(installed());
-        hub.record_database(installed());
-        assert_eq!(wakes(&hub), [false; 4]);
+        hub.snapshot_installed();
+        assert_eq!(wakes(&hub), [false, true, true, true]);
     }
 
     #[test]
@@ -234,11 +234,11 @@ mod tests {
             content_sha256: "a".repeat(64),
         };
         for _ in 0..3 {
-            hub.record_update(installed());
+            hub.snapshot_installed();
             hub.request_sync(&hint).unwrap();
         }
         // A later report without a new snapshot does not take the wake-up back.
-        hub.record_update(json!({"status": "ready", "result": {"action": "unchanged"}}));
+        hub.record_update(report(json!({"status": "ready"})));
         assert_eq!(wakes(&hub), [true; 4]);
         assert_eq!(wakes(&hub), [false; 4]);
     }
@@ -252,7 +252,7 @@ mod tests {
         });
         tokio::task::yield_now().await;
         assert!(!waiting.is_finished());
-        hub.record_update(installed());
+        hub.snapshot_installed();
         tokio::time::timeout(Duration::from_secs(5), waiting)
             .await
             .unwrap()
@@ -345,7 +345,13 @@ mod tests {
     fn only_the_workers_of_the_region_have_a_tally() {
         let tallies = |workers| {
             let hub = PublicationHub::new(scope(), workers);
-            let failed = |n| json!({"status":"failed","consecutive_failures":n});
+            let failed = |consecutive_failures| Report {
+                document: json!({"status":"failed"}),
+                tally: Tally {
+                    consecutive_failures,
+                    last_success_at: None,
+                },
+            };
             hub.record_update(failed(1));
             hub.record_git(failed(2));
             hub.record_database(failed(3));

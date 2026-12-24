@@ -7,11 +7,15 @@ use super::support::{
 };
 use axum::http::Request;
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sirius_core::scope::Scope;
 use sirius_master::{admission::Gate, import, published};
 use sirius_master_db::Reader;
-use sirius_master_pipeline::{database_stage, hub::PublicationHub};
+use sirius_master_pipeline::{
+    database_stage,
+    fixtures::{install, installed_for_git, installed_for_notices},
+    hub::PublicationHub,
+};
 use std::time::Duration;
 use tower::ServiceExt;
 
@@ -70,11 +74,11 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
     .unwrap();
     import::import_directory(&input, &source, &decoder).unwrap();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
-    hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
-    tokio::time::timeout(Duration::from_secs(1), hub.installed_for_notices())
+    install(&hub);
+    tokio::time::timeout(Duration::from_secs(1), installed_for_notices(&hub))
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(1), hub.installed_for_git())
+    tokio::time::timeout(Duration::from_secs(1), installed_for_git(&hub))
         .await
         .unwrap();
     let failed = wait_database_status(&hub, "failed", None).await;
@@ -124,7 +128,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
     )
     .unwrap();
     import::import_directory(&input, &source, &decoder).unwrap();
-    hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
+    install(&hub);
     wait_database_status(&hub, "running", None).await;
     stop.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(2), task)

@@ -4,7 +4,7 @@
 //!
 //! Every worker runs in the same loop, the [`reconciler`], and has a task of its own. The workers meet
 //! only in the [`hub`], which wakes them and keeps their status documents; [`status`] has what these say
-//! alike and [`metrics`] what the workers count. The registry has workers of its own that use these three
+//! alike, [`installation`] what a new snapshot is, and [`metrics`] what the workers count. The registry has workers of its own that use these three
 //! as well. The game is known only through the port in [`target`]. Every worker is built from the
 //! `Settings` beside it and checks its section of the configuration again; `section` has what these
 //! checks ask alike.
@@ -14,6 +14,7 @@ pub mod database_stage;
 pub mod fixtures;
 pub mod git_stage;
 pub mod hub;
+pub mod installation;
 pub mod metrics;
 pub mod notify;
 pub mod reconciler;

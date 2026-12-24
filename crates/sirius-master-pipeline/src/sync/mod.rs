@@ -11,4 +11,4 @@ mod worker;
 
 pub use config::{Config, Settings};
 pub use error::Error;
-pub use syncer::Syncer;
+pub use syncer::{Details, Syncer};

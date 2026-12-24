@@ -12,7 +12,6 @@ use std::{path::Path, sync::Arc, time::Duration};
 #[cfg(unix)]
 use {
     crate::fixtures::wait_git_status,
-    serde_json::json,
     sirius_master::{fixtures::master_fixture, import::import_directory},
 };
 
@@ -75,7 +74,7 @@ async fn master_git_worker_periodically_retries_rejected_push_preserving_install
     .unwrap();
     import_directory(&input, &source, &decoder).unwrap();
     let current = std::fs::read(source.join("CURRENT")).unwrap();
-    hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
+    hub.snapshot_installed();
     let failed = wait_git_status(&hub, "failed", None).await;
     assert_eq!(failed["last_success"], first["last_success"]);
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), current);

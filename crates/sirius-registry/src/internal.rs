@@ -17,13 +17,13 @@ use sirius_internal::{
     capability::{Capability, InternalTokens},
     hint::UpdateHint,
 };
-use sirius_master_pipeline::status::StatusDocument;
+use sirius_master_pipeline::status::Latest;
 use std::sync::Arc;
 
 /// `notices` is the status of the notifier, if there is one.
 pub(crate) fn router(
     owner: Arc<Owner>,
-    notices: Option<Arc<StatusDocument>>,
+    notices: Option<Arc<Latest<Value>>>,
     tokens: &InternalTokens,
 ) -> Router {
     let notices = Router::new()
@@ -74,7 +74,7 @@ async fn owner_publish(State(owner): State<Arc<Owner>>) -> Accepted {
     accepted()
 }
 async fn notification_status(
-    State(notices): State<Option<Arc<StatusDocument>>>,
+    State(notices): State<Option<Arc<Latest<Value>>>>,
 ) -> Result<Json<Value>, ApiError> {
     let status = notices.ok_or(AppError::NotFound)?;
     Ok(Json(status.get()))

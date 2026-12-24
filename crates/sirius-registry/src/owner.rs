@@ -7,9 +7,10 @@ use sirius_internal::hint::UpdateHint;
 use sirius_master_db as db;
 use sirius_master_pipeline::{
     database_stage,
+    installation::Installation,
     metrics::{Installed, Meter, Sink},
     reconciler::{doubled, reconcile, PublicationStage},
-    status::{Cause, Outcome, Progress, StatusDocument, Step, Tally},
+    status::{Cause, Latest, Outcome, Progress, Step, Tally},
     sync::{self, Syncer},
 };
 use std::{
@@ -17,7 +18,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU8, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc,
     },
     time::Duration,
 };
@@ -60,8 +61,8 @@ pub struct Owner {
     wake: Notify,
     published: Notify,
     pending: AtomicU8,
-    status: StatusDocument,
-    tallies: Mutex<Tallies>,
+    status: Latest<Value>,
+    tallies: Latest<Tallies>,
 }
 impl Owner {
     pub(crate) fn new(settings: Settings) -> Result<Arc<Self>, AppError> {
@@ -102,8 +103,8 @@ impl Owner {
             wake: Notify::new(),
             published: Notify::new(),
             pending: AtomicU8::new(0),
-            status: StatusDocument::new(json!({"status":"pending","last_success":null})),
-            tallies: Mutex::default(),
+            status: Latest::new(json!({"status":"pending","last_success":null})),
+            tallies: Latest::default(),
         }))
     }
     pub(crate) fn has_source(&self) -> bool {
@@ -138,17 +139,17 @@ impl Owner {
         self.status.get()
     }
     pub(crate) fn tallies(&self) -> Tallies {
-        *self.tallies.lock().unwrap_or_else(PoisonError::into_inner)
+        self.tallies.get()
     }
     pub async fn run(self: Arc<Self>, shutdown: watch::Receiver<bool>) {
         reconcile(Stage::new(self).await, shutdown).await;
     }
-    /// Installs what the source has now. Null without a source.
-    async fn pull(&self) -> Result<Value, Fault> {
+    /// Installs what the source has now. `None` without a source.
+    async fn pull(&self) -> Result<Pulled, Fault> {
         let Some(sync) = &self.sync else {
-            return Ok(Value::Null);
+            return Ok(None);
         };
-        sync.check().await.map_err(|failure| Fault {
+        sync.check().await.map(Some).map_err(|failure| Fault {
             code: "owner_sync_failed",
             cause: failure.cause,
         })
@@ -175,6 +176,9 @@ impl Owner {
         })
     }
 }
+
+/// What a synchronization has done. `None` if the source was not asked.
+type Pulled = Option<Installation<sync::Details>>;
 
 /// Why one half of a pass failed. `code` names the half in the status and the log, `cause` tells more.
 struct Fault {
@@ -234,12 +238,11 @@ impl Stage {
         self.owner.status.set(self.progress.describe(document));
     }
     /// Counts both halves of the pass that ends now.
-    fn settle(&mut self, pulled: Result<Value, Fault>, published: Result<db::Receipt, Fault>) {
+    fn settle(&mut self, pulled: Result<Pulled, Fault>, published: Result<db::Receipt, Fault>) {
         let now = Utc::now();
         match &pulled {
-            // The source was not asked, or there is none.
-            Ok(Value::Null) => {}
-            Ok(_) => self.sync.settle(now, Outcome::Unchanged),
+            Ok(None) => {}
+            Ok(Some(_)) => self.sync.settle(now, Outcome::Unchanged),
             Err(fault) => self.sync.settle(now, Outcome::Failure(fault.cause)),
         }
         let new = match &published {
@@ -252,7 +255,7 @@ impl Stage {
         };
         let document = match (pulled, published) {
             (Ok(pulled), Ok(receipt)) => {
-                let new = new || pulled["action"] == "updated";
+                let new = new || pulled.as_ref().is_some_and(Installation::changed);
                 self.progress.settle(now, Outcome::success(new));
                 let mirrored = self.database.is_some();
                 let receipt = json!({
@@ -272,12 +275,10 @@ impl Stage {
                 document
             }
         };
-        let tallies = Tallies {
+        self.owner.tallies.set(Tallies {
             sync: self.sync.tally(),
             publication: self.publication.tally(),
-        };
-        let shared = self.owner.tallies.lock();
-        *shared.unwrap_or_else(PoisonError::into_inner) = tallies;
+        });
         self.report(document);
     }
     /// Answers whether the content is new to those who read the registry through its database.
@@ -304,7 +305,7 @@ impl PublicationStage for Stage {
         self.report(json!({"status":"running"}));
         let pulled = match pull {
             true => self.owner.pull().await,
-            false => Ok(Value::Null),
+            false => Ok(None),
         };
         let published = self.owner.publish().await;
         self.settle(pulled, published);

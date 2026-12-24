@@ -2,17 +2,19 @@
 use super::{backoff::Backoff, download::Cdn, Settings, UpdateError};
 use crate::{
     hub::{self, PublicationHub},
+    installation::Installation,
     metrics::{Installed, Meter, Sink},
     status::{Cause, Failure, Outcome, Position, Progress, Step},
     target::{MasterTarget, MasterTargetSource},
 };
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde_json::{json, Value};
 use sirius_core::region::Region;
 use sirius_master::{
     decoder::MasterDecoder,
     import::prepare_directory,
-    retention::{retain, Retention},
+    retention::Retention,
     snapshot::ImportReceipt,
     store::{current_table_intact, read_current_in, PreparedImport, WriterLock},
 };
@@ -22,6 +24,16 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
+
+/// The snapshot that is installed after a pass.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Details {
+    /// It is new.
+    Receipt(ImportReceipt),
+    /// It was there already, and this is what its status says.
+    Current(Value),
+}
 
 pub struct MasterUpdater {
     source: Box<dyn MasterTargetSource>,
@@ -77,12 +89,14 @@ impl MasterUpdater {
         updater.deadline = deadline;
         updater.interval = interval;
     }
-    /// One bounded pass. Errors never echo URLs, credentials or upstream response bodies.
+    /// One bounded pass, with the answer of the command `master-update`. Errors never echo URLs, credentials or upstream response bodies.
     pub async fn update_once(&self) -> Result<Value, UpdateError> {
         // One pass has nothing to wait for.
         let mut backoff = Backoff::new(self.interval);
         let result = self.check(&mut backoff, Instant::now()).await;
-        result.map_err(|failure| failure.error)
+        result
+            .map(|done| json!(done))
+            .map_err(|failure| failure.error)
     }
     pub(super) async fn resume(&self) -> Installed {
         let progress = self.progress.lock().await;
@@ -99,7 +113,7 @@ impl MasterUpdater {
         &self,
         backoff: &mut Backoff,
         now: Instant,
-    ) -> Result<Value, Failure<UpdateError>> {
+    ) -> Result<Installation<Details>, Failure<UpdateError>> {
         let deadline = tokio::time::Instant::now() + self.deadline;
         let position = Position::default();
         let failure = |error: UpdateError| {
@@ -116,7 +130,7 @@ impl MasterUpdater {
         progress.begin();
         let started = Utc::now();
         let running = json!({"status":"running","started_at":started});
-        self.hub.record_update(progress.describe(running));
+        self.hub.record_update(progress.report(running));
         let update = self.update(&mut progress, &position, backoff, now);
         let mut result = tokio::time::timeout_at(deadline, update)
             .await
@@ -124,17 +138,15 @@ impl MasterUpdater {
             .map_err(failure);
         // Retention follows the settled result, outside the update deadline: it can never
         // turn an installed update into a reported timeout, and it never changes the result.
-        if let Ok(value) = &mut result {
-            if let Some(pruned) = retain(&self.output, self.retention).await {
-                value["pruned_snapshots"] = json!(pruned);
-            }
+        if let Ok(done) = &mut result {
+            done.prune(&self.output, self.retention).await;
         }
         let completed = Utc::now();
         let mut document = json!({"started_at":started,"completed_at":completed});
         let (status, outcome) = match &result {
-            Ok(value) => {
-                document["result"] = value.clone();
-                ("ready", Outcome::installation(value))
+            Ok(done) => {
+                document["result"] = json!(done);
+                ("ready", Outcome::success(done.changed()))
             }
             Err(Failure { error, cause }) => {
                 document["error"] = json!(error.to_string());
@@ -149,11 +161,12 @@ impl MasterUpdater {
         if let Some(wait) = backoff.wait(now) {
             document["retry_at"] = json!(started + wait);
         }
-        if matches!(outcome, Outcome::Changed) {
-            self.files.received();
-        }
         progress.settle(completed, outcome);
-        self.hub.record_update(progress.describe(document));
+        self.hub.record_update(progress.report(document));
+        if result.as_ref().is_ok_and(Installation::changed) {
+            self.files.received();
+            self.hub.snapshot_installed();
+        }
         result
     }
     async fn update(
@@ -162,7 +175,7 @@ impl MasterUpdater {
         position: &Position,
         backoff: &mut Backoff,
         now: Instant,
-    ) -> Result<Value, UpdateError> {
+    ) -> Result<Installation<Details>, UpdateError> {
         let _writer = WriterLock::acquire(&self.output)?;
         position.enter(Step::Version);
         let announced = self.source.current().await?;
@@ -171,7 +184,7 @@ impl MasterUpdater {
         // Installed JSON is independently usable during maintenance/download failures.
         if let Some(current) = self.installed(&target).await? {
             backoff.forget();
-            return Ok(json!({"action":"unchanged","current":current}));
+            return Ok(Installation::unchanged(Details::Current(current)));
         }
         if backoff.holds(&target, now) {
             return Err(UpdateError::Held);
@@ -182,7 +195,7 @@ impl MasterUpdater {
             Err(error) if error.blames_version() => backoff.failed(target, now),
             Err(_) => {}
         }
-        Ok(json!({"action":"updated","receipt":result?}))
+        Ok(Installation::updated(Details::Receipt(result?)))
     }
     async fn install(
         &self,

@@ -2,17 +2,20 @@
 use super::{error::Fault, owner::Owner, Error, Settings};
 use crate::{
     hub::{self, PublicationHub},
+    installation::Installation,
     metrics::{Installed, Meter, Sink},
     status::{Cause, Failure, Outcome, Position, Progress, Step},
 };
 use chrono::Utc;
+use serde::Serialize;
 use serde_json::{json, Value};
 use sirius_core::{digest::digest, error::AppError, scope::Scope};
 use sirius_master::{
     error::MasterError,
     import::prepare_registry,
     published::{manifest, table, table_intact, PublishedManifest},
-    retention::{retain, Retention},
+    retention::Retention,
+    snapshot::ImportReceipt,
     store::WriterLock,
     tables::File,
 };
@@ -34,6 +37,20 @@ pub struct Syncer {
     timeout: Duration,
     pub(super) interval: Duration,
     retention: Option<Retention>,
+}
+/// What the owner publishes, and so what is installed after a pass.
+#[derive(Clone, Serialize)]
+pub struct Details {
+    content_sha256: String,
+    #[serde(flatten)]
+    loaded: Option<Loaded>,
+}
+/// How a new snapshot came here.
+#[derive(Clone, Serialize)]
+struct Loaded {
+    receipt: ImportReceipt,
+    downloaded_files: usize,
+    reused_files: usize,
 }
 /// The tables of a manifest in a directory of their own.
 struct Staged {
@@ -86,8 +103,12 @@ impl Syncer {
             retention,
         }))
     }
+    /// One bounded pass, with the answer of the command `master-sync`.
     pub async fn update_once(&self) -> Result<Value, Error> {
-        self.check().await.map_err(|failure| failure.error)
+        let result = self.check().await;
+        result
+            .map(|done| json!(done))
+            .map_err(|failure| failure.error)
     }
     pub(super) async fn resume(&self) -> Installed {
         let progress = self.progress.lock().await;
@@ -96,7 +117,7 @@ impl Syncer {
             .await
     }
     /// [`Self::update_once`] with the cause of a failure.
-    pub async fn check(&self) -> Result<Value, Failure<Error>> {
+    pub async fn check(&self) -> Result<Installation<Details>, Failure<Error>> {
         let deadline = Instant::now() + self.timeout;
         let position = Position::default();
         let failure = |fault: Fault| Failure {
@@ -118,36 +139,41 @@ impl Syncer {
             .map_err(failure);
         // Retention follows the settled result, outside the sync deadline. A concurrent pass waits
         // for it instead of finding the writer lock busy.
-        if let Ok(value) = &mut result {
-            if let Some(pruned) = retain(&self.output, self.retention).await {
-                value["pruned_snapshots"] = json!(pruned);
-            }
+        if let Ok(done) = &mut result {
+            done.prune(&self.output, self.retention).await;
         }
         let completed = Utc::now();
         let (document, outcome) = match &result {
-            Ok(value) => (
-                json!({"status":"ready","completed_at":completed,"result":value}),
-                Outcome::installation(value),
+            Ok(done) => (
+                json!({"status":"ready","completed_at":completed,"result":done}),
+                Outcome::success(done.changed()),
             ),
             Err(Failure { error, cause }) => (
                 json!({"status":"failed","error":error.to_string()}),
                 Outcome::Failure(*cause),
             ),
         };
-        if matches!(outcome, Outcome::Changed) {
-            self.files.received();
-        }
         progress.settle(completed, outcome);
         self.report(&progress, document);
+        if result.as_ref().is_ok_and(Installation::changed) {
+            self.files.received();
+            if let Some(hub) = &self.hub {
+                hub.snapshot_installed();
+            }
+        }
         result
     }
     fn report(&self, progress: &Progress, mut document: Value) {
         if let Some(hub) = &self.hub {
             document["mode"] = json!("sync");
-            hub.record_update(progress.describe(document));
+            hub.record_update(progress.report(document));
         }
     }
-    async fn update(&self, deadline: Instant, position: &Position) -> Result<Value, Fault> {
+    async fn update(
+        &self,
+        deadline: Instant,
+        position: &Position,
+    ) -> Result<Installation<Details>, Fault> {
         let writer = WriterLock::acquire(&self.output)?;
         position.enter(Step::Manifest);
         let target = self.owner.manifest(&self.scope).await?;
@@ -169,7 +195,10 @@ impl Syncer {
         .await
         .map_err(|_| Fault::Internal)?;
         if unchanged {
-            return Ok(json!({"action":"unchanged","content_sha256":target.content_sha256}));
+            return Ok(Installation::unchanged(Details {
+                content_sha256: target.content_sha256,
+                loaded: None,
+            }));
         }
         position.enter(Step::Download);
         let Staged {
@@ -197,9 +226,14 @@ impl Syncer {
         position.enter(Step::Publish);
         let receipt = prepared.publish(&self.output)?;
         drop(writer);
-        Ok(
-            json!({"action":"updated","receipt":receipt,"content_sha256":target.content_sha256,"downloaded_files":downloaded,"reused_files":reused}),
-        )
+        Ok(Installation::updated(Details {
+            content_sha256: target.content_sha256,
+            loaded: Some(Loaded {
+                receipt,
+                downloaded_files: downloaded,
+                reused_files: reused,
+            }),
+        }))
     }
     /// Copies the tables that `current` has as well and loads the others.
     async fn stage(

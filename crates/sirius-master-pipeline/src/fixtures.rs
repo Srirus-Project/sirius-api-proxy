@@ -1,8 +1,14 @@
 //! Settings for the tests of every crate that uses the workers. The caller sets the variables that
 //! hold their secrets.
 
-use crate::{hub::PublicationHub, notify, sync, update::MasterUpdateConfig};
-use serde_json::Value;
+use crate::{
+    hub::PublicationHub,
+    notify,
+    status::{Report, Tally},
+    sync,
+    update::MasterUpdateConfig,
+};
+use serde_json::{json, Value};
 use sirius_net::authorization::CdnAuthorization;
 use std::time::Duration;
 
@@ -49,6 +55,28 @@ pub fn notification_policy(origin: String, token_env: String) -> notify::Config 
         interval_seconds: 3600,
         request_timeout_ms: 1000,
     }
+}
+
+/// As if the updater or the synchronization had installed a snapshot.
+pub fn install(hub: &PublicationHub) {
+    hub.snapshot_installed();
+}
+/// As if the updater or the synchronization had come this far.
+pub fn report_update(hub: &PublicationHub, tally: Tally) {
+    let document = json!({"status":"any"});
+    hub.record_update(Report { document, tally });
+}
+/// Waits until the synchronization is woken, and takes that away from it.
+pub async fn sync_requested(hub: &PublicationHub) {
+    hub.sync_requested().await;
+}
+/// The same for the Git worker.
+pub async fn installed_for_git(hub: &PublicationHub) {
+    hub.installed_for_git().await;
+}
+/// The same for the notices.
+pub async fn installed_for_notices(hub: &PublicationHub) {
+    hub.installed_for_notices().await;
 }
 
 /// Waits until the Git worker reports `status`, and then with another commit than `different`.

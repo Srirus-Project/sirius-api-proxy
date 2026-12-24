@@ -16,16 +16,17 @@ use std::{
 };
 use tokio::time::Instant;
 
-/// The document that an internal route shows about a worker. The worker replaces it as a whole.
-pub struct StatusDocument(RwLock<Value>);
-impl StatusDocument {
-    pub fn new(document: Value) -> Self {
-        Self(RwLock::new(document))
+/// The last thing that a worker has told, for everyone who asks. The worker replaces it as a whole.
+#[derive(Default)]
+pub struct Latest<T>(RwLock<T>);
+impl<T: Clone> Latest<T> {
+    pub fn new(told: T) -> Self {
+        Self(RwLock::new(told))
     }
-    pub fn set(&self, document: Value) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = document;
+    pub fn set(&self, told: T) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = told;
     }
-    pub fn get(&self) -> Value {
+    pub fn get(&self) -> T {
         self.0
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -126,10 +127,6 @@ impl Outcome {
             false => Self::Unchanged,
         }
     }
-    /// Of a pass that installs snapshots, from its answer.
-    pub(crate) fn installation(answer: &Value) -> Self {
-        Self::success(answer["action"] == "updated")
-    }
     /// For the metrics.
     fn result(&self) -> &'static str {
         match self {
@@ -149,17 +146,11 @@ pub struct Tally {
     pub consecutive_failures: u32,
     pub last_success_at: Option<DateTime<Utc>>,
 }
-impl Tally {
-    /// From a document that [`Progress::describe`] has completed, or from the one that a worker has
-    /// before its first pass.
-    pub(crate) fn read(document: &Value) -> Self {
-        let failures = document["consecutive_failures"].as_u64().unwrap_or(0);
-        let succeeded = document["last_success_at"].as_str();
-        Self {
-            consecutive_failures: failures.try_into().unwrap_or(u32::MAX),
-            last_success_at: succeeded.and_then(|at| at.parse().ok()),
-        }
-    }
+/// What a worker tells: the document for operators, and beside it what the service itself uses.
+#[derive(Clone)]
+pub(crate) struct Report {
+    pub(crate) document: Value,
+    pub(crate) tally: Tally,
 }
 
 /// What a worker remembers of its passes. A later pass replaces only what it knows better, so neither
@@ -273,6 +264,13 @@ impl Progress {
         }
         document
     }
+    /// The same document with the tally.
+    pub(crate) fn report(&self, document: Value) -> Report {
+        Report {
+            document: self.describe(document),
+            tally: self.tally(),
+        }
+    }
 }
 
 /// What a sink answers about a publication that succeeded.
@@ -297,9 +295,9 @@ impl<R: Receipt> Publications<R> {
             last: None,
         }
     }
-    pub(crate) fn begin(&mut self) -> Value {
+    pub(crate) fn begin(&mut self) -> Report {
         self.progress.begin();
-        self.document(json!({"status":"running"}))
+        self.report(json!({"status":"running"}))
     }
     /// Counts the pass that ends now. Reading the snapshot is a part of the publication, so its
     /// failures have codes and no step of their own.
@@ -307,29 +305,28 @@ impl<R: Receipt> Publications<R> {
         &mut self,
         result: &Result<R, E>,
         code: impl FnOnce(&E) -> &'static str,
-    ) -> Value {
+    ) -> Report {
         let now = Utc::now();
         match result {
             Ok(receipt) => {
                 let new = self.sink.published(receipt.content(), receipt.changed());
                 self.last = Some(receipt.clone());
                 self.progress.settle(now, Outcome::success(new));
-                self.document(json!({"status":"ready","checked_at":now}))
+                self.report(json!({"status":"ready","checked_at":now}))
             }
             Err(error) => {
                 let (step, code) = (Step::Publish, code(error));
                 let cause = Cause { step, code };
                 self.progress.settle(now, Outcome::Failure(cause));
-                self.document(json!({"status":"failed","checked_at":now,"error_code":code}))
+                self.report(json!({"status":"failed","checked_at":now,"error_code":code}))
             }
         }
     }
-    pub(crate) fn stopped(&self) -> Value {
-        self.document(json!({"status":"stopped"}))
+    pub(crate) fn stopped(&self) -> Report {
+        self.report(json!({"status":"stopped"}))
     }
-    fn document(&self, document: Value) -> Value {
-        let mut document = self.progress.describe(document);
+    fn report(&self, mut document: Value) -> Report {
         document["last_success"] = json!(self.last);
-        document
+        self.progress.report(document)
     }
 }
