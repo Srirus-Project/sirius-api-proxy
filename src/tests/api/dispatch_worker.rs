@@ -7,6 +7,7 @@ use crate::{
 use http_body_util::BodyExt;
 use hyper::Request;
 use serde_json::{json, Value};
+use sirius_dispatch::failure::FailureCode;
 use sirius_testkit::updater::Updater;
 use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
@@ -295,10 +296,11 @@ async fn asset_dispatch_status_readable_after_storage_stop() {
 async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
     let h = dispatch_status_harness(axum::Router::new(), 2).await;
     {
-        let mut store =
-            crate::asset_outbox::Outbox::open(&h.directory.path().join("outbox"), 2).unwrap();
-        for (version, code) in [("v1", "job_failed"), ("v2", "future_unknown_code")] {
-            let key = store
+        let directory = h.directory.path().join("outbox");
+        let mut store = crate::asset_outbox::Outbox::open(&directory, 2).unwrap();
+        let mut key = String::new();
+        for version in ["v1", "v2"] {
+            key = store
                 .observe(crate::asset_outbox::Identity {
                     destination_sha256: "a".repeat(64),
                     request: crate::asset_jobs::Request {
@@ -316,8 +318,14 @@ async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
                     require_publication: false,
                 })
                 .unwrap();
-            store.fail(&key, code).unwrap();
+            store.fail(&key, FailureCode::JobFailed).unwrap();
         }
+        drop(store);
+        // A newer release may write codes that this one does not know.
+        let path = directory.join("outbox.json");
+        let mut ledger: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        ledger["entries"][&key]["state"]["code"] = "future_unknown_code".into();
+        std::fs::write(&path, ledger.to_string()).unwrap();
     }
     let game = fixture(vec![Reply::version()
         .header("x-asset-version", r#"{"version":"r1","iOS":"hash1"}"#)

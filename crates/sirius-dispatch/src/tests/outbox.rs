@@ -1,14 +1,14 @@
 //! The delivery ledger and its archive.
 
-use crate::tests::support::archive_dispatch_identity;
+use crate::{failure::FailureCode, fixtures};
 
 #[test]
 fn asset_outbox_preserves_ambiguous_delivery_and_terminal_identity_across_restart() {
     use crate::{
-        asset_jobs::{Operation, Request},
-        asset_outbox::{Error, Identity, Outbox, State},
-        region::Region,
+        jobs::{Operation, Request},
+        outbox::{Error, Identity, Outbox, State},
     };
+    use sirius_core::region::Region;
     let directory = tempfile::tempdir().unwrap();
     let identity = Identity {
         destination_sha256: "a".repeat(64),
@@ -67,7 +67,7 @@ fn asset_outbox_preserves_ambiguous_delivery_and_terminal_identity_across_restar
     revised.profile_revision = "2".into();
     let second = store.observe(revised).unwrap();
     assert_ne!(second, key);
-    store.fail(&second, "job_pruned").unwrap();
+    store.fail(&second, FailureCode::JobPruned).unwrap();
     assert!(store.begin_send(&second).is_err());
     let mut next = identity.clone();
     next.resource_version = "version-2".into();
@@ -89,10 +89,10 @@ fn asset_outbox_preserves_ambiguous_delivery_and_terminal_identity_across_restar
 #[test]
 fn asset_outbox_failed_writes_and_corrupt_state_never_acknowledge_dispatch() {
     use crate::{
-        asset_jobs::{Operation, Request},
-        asset_outbox::{Error, Identity, Outbox, State},
-        region::Region,
+        jobs::{Operation, Request},
+        outbox::{Error, Identity, Outbox, State},
     };
+    use sirius_core::region::Region;
     let directory = tempfile::tempdir().unwrap();
     let identity = Identity {
         destination_sha256: "a".repeat(64),
@@ -135,15 +135,15 @@ fn asset_outbox_failed_writes_and_corrupt_state_never_acknowledge_dispatch() {
 
 #[test]
 fn outbox_refusal_returns_only_sending_entries_to_pending() {
-    use crate::asset_outbox::{Outbox, State};
+    use crate::outbox::{Outbox, State};
     let directory = tempfile::tempdir().unwrap();
     let mut store = Outbox::open(directory.path(), 4).unwrap();
-    let identity = crate::asset_outbox::Identity {
+    let identity = crate::outbox::Identity {
         destination_sha256: "a".repeat(64),
-        request: crate::asset_jobs::Request {
-            region: crate::region::Region::Jp,
+        request: crate::jobs::Request {
+            region: sirius_core::region::Region::Jp,
             profile: "full".into(),
-            operation: crate::asset_jobs::Operation::Update,
+            operation: crate::jobs::Operation::Update,
         },
         profile_revision: "1".into(),
         environment: "production".into(),
@@ -159,17 +159,17 @@ fn outbox_refusal_returns_only_sending_entries_to_pending() {
     store.begin_send(&key).unwrap();
     store.refused(&key).unwrap();
     assert_eq!(store.entries()[&key].state, State::Pending);
-    store.fail(&key, "submission_refused").unwrap();
+    store.fail(&key, FailureCode::SubmissionRefused).unwrap();
     assert!(store.refused(&key).is_err());
 }
 
 #[test]
 fn asset_outbox_adoption_recovers_existing_work_without_resetting_history() {
     use crate::{
-        asset_jobs::{Operation, Request},
-        asset_outbox::{Identity, Outbox, State},
-        region::Region,
+        jobs::{Operation, Request},
+        outbox::{Identity, Outbox, State},
     };
+    use sirius_core::region::Region;
     let directory = tempfile::tempdir().unwrap();
     let identity = Identity {
         destination_sha256: "a".repeat(64),
@@ -192,7 +192,7 @@ fn asset_outbox_adoption_recovers_existing_work_without_resetting_history() {
     let id = uuid::Uuid::new_v4().to_string();
     assert!(store.adopt(&key, &id).is_err());
     store.begin_send(&key).unwrap();
-    store.fail(&key, "submission_ambiguous").unwrap();
+    store.fail(&key, FailureCode::SubmissionAmbiguous).unwrap();
     assert!(store.adopt(&key, "../not-a-job").is_err());
     let path = directory.path().join("outbox.json");
     std::fs::remove_file(&path).unwrap();
@@ -220,7 +220,7 @@ fn asset_outbox_adoption_recovers_existing_work_without_resetting_history() {
     store
         .acknowledge(&other, &uuid::Uuid::new_v4().to_string())
         .unwrap();
-    store.fail(&other, "job_failed").unwrap();
+    store.fail(&other, FailureCode::JobFailed).unwrap();
     assert!(store.adopt(&other, &id).is_err());
     assert_eq!(store.entries().len(), 2);
 }
@@ -228,10 +228,10 @@ fn asset_outbox_adoption_recovers_existing_work_without_resetting_history() {
 #[test]
 fn asset_outbox_rotates_blocked_jobs_across_batches_and_restarts() {
     use crate::{
-        asset_jobs::{Operation, Request},
-        asset_outbox::{Error, Identity, Outbox},
-        region::Region,
+        jobs::{Operation, Request},
+        outbox::{Error, Identity, Outbox},
     };
+    use sirius_core::region::Region;
     let directory = tempfile::tempdir().unwrap();
     let identity = Identity {
         destination_sha256: "a".repeat(64),
@@ -287,7 +287,7 @@ fn asset_outbox_rotates_blocked_jobs_across_batches_and_restarts() {
         .collect();
     assert_eq!(visited.len(), 35); // None of the jobs had to complete for later work to advance.
     for key in &expected {
-        store.fail(key, "job_failed").unwrap();
+        store.fail(key, FailureCode::JobFailed).unwrap();
     }
     assert!(store.next_batch(16).unwrap().is_empty());
     let mut added = identity;
@@ -306,10 +306,10 @@ fn asset_outbox_rotates_blocked_jobs_across_batches_and_restarts() {
 
 #[test]
 fn dispatch_archive_preserves_deduplication_capacity_and_recovers_interrupted_commit() {
-    use crate::asset_outbox::{Error, Outbox};
+    use crate::outbox::{Error, Outbox};
     let root = tempfile::tempdir().unwrap();
     let mut store = Outbox::open(root.path(), 1).unwrap();
-    let identity = archive_dispatch_identity("v1");
+    let identity = fixtures::identity("v1");
     let key = store.observe(identity.clone()).unwrap();
     let job = uuid::Uuid::new_v4().to_string();
     assert!(matches!(
@@ -326,7 +326,7 @@ fn dispatch_archive_preserves_deduplication_capacity_and_recovers_interrupted_co
         .archive_completed(&key, &uuid::Uuid::new_v4().to_string())
         .is_err());
     assert!(matches!(
-        store.observe(archive_dispatch_identity("v2")),
+        store.observe(fixtures::identity("v2")),
         Err(Error::Full)
     ));
     let path = root.path().join("outbox.json");
@@ -346,7 +346,7 @@ fn dispatch_archive_preserves_deduplication_capacity_and_recovers_interrupted_co
     let entry = store.archive_completed(&key, &job).unwrap();
     assert!(store.entries().is_empty());
     assert_eq!(store.archive_completed(&key, &job).unwrap(), entry);
-    let second = store.observe(archive_dispatch_identity("v2")).unwrap();
+    let second = store.observe(fixtures::identity("v2")).unwrap();
     assert_eq!(store.observe(identity.clone()).unwrap(), key);
     assert_eq!(store.entries().len(), 1);
     assert_eq!(store.next_batch(1).unwrap()[0].0, second);
@@ -359,6 +359,8 @@ fn dispatch_archive_preserves_deduplication_capacity_and_recovers_interrupted_co
     assert!(matches!(store.observe(identity), Err(Error::Storage)));
     assert!(store.archived("../../escape").is_err());
     assert!(store.archive_completed(&second, &job).is_err());
-    store.fail(&second, "submission_ambiguous").unwrap();
+    store
+        .fail(&second, FailureCode::SubmissionAmbiguous)
+        .unwrap();
     assert!(store.archive_completed(&second, &job).is_err());
 }

@@ -1,13 +1,15 @@
 //! The client of the asset updater.
 
+use sirius_core::region::Region;
+
 #[tokio::test]
 async fn asset_job_transport_validates_identity_auth_and_bounded_responses() {
-    use crate::asset_jobs::{Client, Error, Operation, Request, Status};
+    use crate::jobs::{Client, Error, Operation, Request, Status};
     use axum::{extract::State, http::HeaderMap, response::IntoResponse, routing::any, Router};
     use sha2::{Digest, Sha256};
     let id = uuid::Uuid::new_v4().to_string();
     let request = Request {
-        region: crate::region::Region::Jp,
+        region: Region::Jp,
         profile: "full".into(),
         operation: Operation::Update,
     };
@@ -148,7 +150,7 @@ async fn asset_job_transport_validates_identity_auth_and_bounded_responses() {
         Err(Error::Config)
     ));
     let mut reserved = request.clone();
-    reserved.region = crate::region::Region::Cn;
+    reserved.region = Region::Cn;
     assert!(matches!(
         client.submit(&reserved, "key-1").await,
         Err(Error::Config)

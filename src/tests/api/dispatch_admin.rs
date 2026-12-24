@@ -4,6 +4,7 @@ use crate::tests::support::archive_dispatch_identity;
 use http_body_util::BodyExt;
 use hyper::Request;
 use serde_json::{json, Value};
+use sirius_dispatch::failure::FailureCode;
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -33,7 +34,7 @@ async fn asset_dispatch_admin_pages_and_adopts_with_auth_and_durable_transitions
     };
     let key = store.observe(identity.clone()).unwrap();
     store.begin_send(&key).unwrap();
-    store.fail(&key, "submission_ambiguous").unwrap();
+    store.fail(&key, FailureCode::SubmissionAmbiguous).unwrap();
     let mut other = identity;
     other.resource_version = "2".into();
     let pending = store.observe(other).unwrap();
@@ -197,7 +198,7 @@ async fn asset_dispatch_admin_abandoned_commands_do_not_mutate_after_timeout() {
     };
     let key = store.observe(identity).unwrap();
     store.begin_send(&key).unwrap();
-    store.fail(&key, "submission_ambiguous").unwrap();
+    store.fail(&key, FailureCode::SubmissionAmbiguous).unwrap();
     let (control, mut commands, _) = crate::asset_dispatch_admin::channel(
         crate::asset_dispatch_admin::DispatchStatus::pending(&store, 1),
     );

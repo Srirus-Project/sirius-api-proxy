@@ -1,58 +1,19 @@
 //! Resubmission rules of the worker.
 
-use crate::tests::support::{config, peer_http_server, NoSnapshots};
+use super::{settings, snapshot};
+use crate::{fixtures::NoSnapshots, outbox::Outbox, worker::Worker};
 use serde_json::{json, Value};
-use sirius_testkit::updater::Updater;
+use sirius_testkit::{http::peer_http_server, updater::Updater};
 
 /// Runs `rounds` reconciliations against an updater whose POSTs answer `statuses` in order
 /// (202 accepts). Returns the entry's final state, the POST count and the distinct keys sent.
 async fn dispatch_submissions(statuses: Vec<u16>, rounds: usize) -> (Value, usize, usize) {
-    use crate::asset_dispatch::{Config as DispatchConfig, Target, Worker};
     let updater = Updater::answering(statuses);
     let (origin, server) = peer_http_server(updater.router()).await;
     let directory = tempfile::tempdir().unwrap();
-    let mut cfg = config();
-    let token = format!("SIRIUS_DISPATCH_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&token, "dispatch-only-token");
-    cfg.asset_dispatch = Some(DispatchConfig {
-        state_directory: directory.path().join("outbox"),
-        interval_seconds: 10,
-        request_timeout_ms: 1000,
-        history_capacity: 100,
-        targets: vec![Target {
-            user_agent: None,
-            origin,
-            token_env: token,
-            allow_http: true,
-            profile: "full".into(),
-            profile_revision: "1".into(),
-            require_full_catalog: true,
-            require_full_export: true,
-            require_publication: false,
-        }],
-    });
-    let mut worker = Worker::new(cfg.dispatch_settings().unwrap(), Box::new(NoSnapshots)).unwrap();
-    worker
-        .observe(&crate::resources::ResourceSnapshot {
-            schema_version: 2,
-            region: crate::region::Region::Jp,
-            environment: "release".into(),
-            platform: "iOS",
-            client_version: "1.0.3".into(),
-            protocol_version: "1.0.3".into(),
-            master_version: None,
-            resource_version: "r1".into(),
-            platform_hash: "hash1".into(),
-            effective_cdn_root: String::new(),
-            credential_ref: String::new(),
-            observed_at: chrono::Utc::now(),
-            source: "remote",
-            catalog_layout: None,
-            catalog_url: None,
-            bundle_base_url: None,
-            cdn_authorization: None,
-        })
-        .unwrap();
+    let settings = settings(&directory.path().join("outbox"), &[&origin]);
+    let mut worker = Worker::new(settings, Box::new(NoSnapshots)).unwrap();
+    worker.observe(&snapshot("r1")).unwrap();
     for _ in 0..rounds {
         worker.reconcile().await.unwrap();
     }
@@ -77,8 +38,7 @@ async fn dispatch_submissions(statuses: Vec<u16>, rounds: usize) -> (Value, usiz
             .next()
             .unwrap()
             .clone();
-        let mut outbox =
-            crate::asset_outbox::Outbox::open(&directory.path().join("outbox"), 100).unwrap();
+        let mut outbox = Outbox::open(&directory.path().join("outbox"), 100).unwrap();
         let adoptable = outbox
             .adopt(&key, &uuid::Uuid::new_v4().to_string())
             .is_ok();
