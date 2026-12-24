@@ -2,7 +2,9 @@
 //! compression, bearer checks, the health document and the mapping of errors to responses.
 
 pub mod access_log;
+pub mod bearer;
 pub mod compression;
 pub mod error;
+pub mod health;
 pub mod listener;
 pub mod shutdown;

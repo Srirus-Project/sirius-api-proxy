@@ -16,24 +16,11 @@ use sirius_core::{
     digest::hash_valid, family::Family, names::safe_component, region::Region,
     rpc::strip_account_fields, scope::Scope,
 };
-use std::{sync::Arc, time::Instant};
+use sirius_http::{compression, health};
+use std::sync::Arc;
 
-pub(crate) async fn authorize(
-    State(token): State<Arc<str>>,
-    request: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
-    if request.headers().get_all("authorization").iter().count() != 1
-        || request
-            .headers()
-            .get("authorization")
-            .and_then(|h| h.to_str().ok())
-            != Some(&format!("Bearer {token}"))
-    {
-        return Err(AppError::Unauthorized.into());
-    }
-    Ok(next.run(request).await)
-}
+pub(crate) use sirius_http::bearer::authorize;
+
 /// Public API routes accept the static bearer or, when `client_auth` is configured, exactly
 /// one per-client token. Presenting both, duplicates, or a user token on a profile without
 /// client authorization is rejected. Internal routes never accept user tokens.
@@ -69,36 +56,12 @@ pub fn router(client: Arc<GameClient>, api_token: String, internal_token: String
     ))
 }
 
-static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-fn started() -> Instant {
-    *STARTED.get_or_init(Instant::now)
-}
-/// Records the process start reported as `/health` `uptime_secs`; `main()` calls this first.
-/// Later calls keep the first instant. Without `main()` (library or test use) the clock starts
-/// at the first `health_router()` build or `health_body()` call.
-pub fn mark_started() {
-    started();
-}
-#[cfg(test)]
-pub(crate) fn started_at() -> Instant {
-    started()
-}
-/// Whole seconds from `start` to `now`, truncated; 0 if `now` is earlier.
-pub(crate) fn uptime_secs_between(start: Instant, now: Instant) -> u64 {
-    now.saturating_duration_since(start).as_secs()
-}
-/// The `/health` body shared by the API, multi-region and registry servers: liveness only.
-pub(crate) fn health_body(service: &'static str) -> Json<Value> {
-    Json(json!({
-        "status": "ok",
-        "service": service,
-        "version": env!("CARGO_PKG_VERSION"),
-        "uptime_secs": uptime_secs_between(started(), Instant::now()),
-    }))
+/// The health document under the version of the program.
+pub(crate) fn health_body(service: &str) -> Json<Value> {
+    health::body(service, env!("CARGO_PKG_VERSION"))
 }
 pub fn health_router() -> Router {
-    started();
-    Router::new().route("/health", get(|| async { health_body("sirius-api-proxy") }))
+    health::router("sirius-api-proxy", env!("CARGO_PKG_VERSION"))
 }
 
 pub fn router_at(
@@ -107,7 +70,7 @@ pub fn router_at(
     internal_token: String,
     api_prefix: &str,
     internal_prefix: &str,
-    compression: Option<&crate::http_compression::Config>,
+    compression: Option<&compression::Config>,
 ) -> Router {
     let api = Router::new()
         .route("/system", get(system))
@@ -162,7 +125,7 @@ pub fn router_at(
             authorize_api,
         ));
     // Public reads only; internal account, identity and player-data output stays identity.
-    let api = crate::http_compression::wrap(api, compression);
+    let api = compression::wrap(api, compression);
     let internal = Router::new()
         .route("/nodes", get(nodes))
         .route("/protocol", get(protocol_status))
