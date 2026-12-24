@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// kept stable for the identity's lifetime. The SDK fields are the Android SDK common parameters;
 /// the `unity_*` fields are Unity `SystemInfo.deviceModel`, `operatingSystem` and
 /// `deviceUniqueIdentifier` of the same device, sent in the game-layer PlayerLogin.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Device {
     pub udid: String,

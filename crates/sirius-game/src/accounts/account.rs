@@ -88,9 +88,10 @@ impl Account {
     pub(super) fn login_status(&self, now: Instant) -> Option<LoginStatus> {
         self.credentials.login_status(now)
     }
-    pub(super) fn inherit_login_history(&self, previous: &Self) {
-        let previous = &previous.credentials;
-        self.credentials.inherit_login_history(previous);
+    /// See [`super::Pool::inherit`].
+    pub(super) fn inherit(&self, previous: &Self) {
+        let disabled = previous.is_disabled();
+        self.credentials.inherit(&previous.credentials, disabled);
     }
     pub(super) fn health(&self) -> MutexGuard<'_, Health> {
         self.health.lock().unwrap_or_else(|e| e.into_inner())

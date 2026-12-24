@@ -108,6 +108,13 @@ impl LoginState {
         self.concurrent_device.push_back(now);
         self.concurrent_device.len()
     }
+    /// Moves the session here, with what the next signals about it are judged by. Without a session
+    /// the next login still counts as the one after an invalid session.
+    pub(super) fn take_session(&mut self, previous: &mut Self) {
+        self.session = previous.session.take();
+        self.sdk_generation = previous.sdk_generation;
+        self.invalidations = previous.invalidations;
+    }
     /// Takes over what the limits count, and nothing else.
     pub(super) fn inherit_history(&mut self, previous: &Self) {
         self.attempts = previous.attempts.clone();
@@ -220,5 +227,28 @@ mod tests {
         assert_eq!(reloaded.displaced(start + DAY - Duration::from_secs(1)), 2);
         assert_eq!(reloaded.displaced(start + DAY), 2);
         assert_eq!(reloaded.invalidated(), 3);
+    }
+
+    #[test]
+    fn a_session_moves_with_what_its_signals_are_judged_by() {
+        let mut state = LoginState::default();
+        state.sdk_ready(4);
+        state.invalidated();
+        state.logged_in(Session {
+            player_id: "player".into(),
+            credential: "credential".into(),
+            is_new_user: false,
+            cp_server_name: String::new(),
+        });
+        state.failed("AEGIS_QUEUE", None);
+        let mut reloaded = LoginState::default();
+        reloaded.take_session(&mut state);
+        assert!(state.session().is_none());
+        assert_eq!(reloaded.session().unwrap().credential, "credential");
+        assert_eq!(reloaded.sdk_generation(), 4);
+        assert_eq!(reloaded.last_error(), (None, None));
+        assert_eq!(reloaded.logins_24h(Instant::now()), 0);
+        // Nothing has confirmed the session yet, so this is the second failure in a row.
+        assert_eq!(reloaded.invalidated(), 2);
     }
 }

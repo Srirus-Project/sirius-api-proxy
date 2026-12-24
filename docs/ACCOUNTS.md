@@ -92,7 +92,7 @@ insert the region after `/internal/v1`, for example `/internal/v1/jp/accounts`.
 | Method and path | Behavior |
 | --- | --- |
 | `GET /internal/v1/accounts` | Names, generation, active/queued calls and health; Global accounts add session state; `path` (and on Global `sdk_path`) reports path health as `{state, failures, attributed, cooldown_remaining_ms}` with `state` `closed`, `open` or `probing`; no player IDs or secrets |
-| `POST /internal/v1/accounts/reload` | Read and validate all configured sources, drain logical calls, then atomically replace the pool |
+| `POST /internal/v1/accounts/reload` | Read and validate all configured sources, drain logical calls, then atomically replace the pool; an unchanged Global account [stays logged in](#reload) |
 | `GET /internal/v1/accounts/{name}/identity` | Query the explicitly selected account's identity (JP: Whoami; Global: the PlayerLogin result) |
 | `GET /internal/v1/accounts/{name}/player-data` | Verify identity (JP) and query private data using the same account and lock |
 
@@ -205,7 +205,8 @@ then send `x-player-id`, `x-player-credential`, `x-player-bid`, `x-master-versio
 `x-resource-version` (the VERSION `resourceVersion`), `x-platform: android`, `x-client-version`
 and `x-request-id`. `x-device-id` and `x-override-device-id` are never sent. **Whoami is never
 sent on Global** (production rejects it); the account identity is the PlayerLogin result.
-A restart or `POST .../accounts/reload` drops the session, and the next request logs in again.
+A restart drops the session, and the next request logs in again. A [reload](#reload) drops it only for
+accounts that have changed or were turned away.
 
 Every login attempt counts toward `login_min_interval_seconds` and `max_logins_per_day`.
 A login that is not allowed yet cools the account down until it is, and the request returns
@@ -233,10 +234,9 @@ request that received a signal is never replayed.
 | gRPC 8/13 | Transient failure, as for JP |
 | Transport, deadline, malformed responses, gRPC 14 without a code | Path-class fault, attributed as for JP |
 
-A disabled account stays disabled until `POST .../accounts/reload` or a restart. Reloading
-re-reads the identity file. An identity under an SDK refusal is disabled again on its next
-login until `sdk_refusal_retry_seconds` have passed, unless its identity file now holds another
-access key.
+A disabled account stays disabled until `POST .../accounts/reload` or a restart. An identity under an
+SDK refusal is disabled again on its next login until `sdk_refusal_retry_seconds` have passed, unless
+its identity file now holds another access key.
 
 `GET /internal/v1/accounts` adds these fields for Global accounts: `session_state` (`none`,
 `active`, `relogin_pending`, `cooling` or `disabled`), `last_login_at`, `logins_24h` and
@@ -248,6 +248,21 @@ text) and, after `SDK_REFUSED`, `last_sdk_code` (the SDK's numeric refusal code,
 30 days later unless another one follows). No SDK uid, token, player ID, credential or device value appears in status, errors, logs
 or response cache keys. Response cache keys use the account name and SDK uid (hashed), not the
 rotating credential, so a re-login keeps cached public responses.
+
+### Reload
+
+`POST .../accounts/reload` reads every identity file again and resets the health of the accounts. An
+account keeps its game session, so its next request sends no PlayerLogin, when all of this holds:
+
+- the account of this name still has the same SDK `uid` and `access_key`, the same `device` and the
+  same pinned player for this region. Another `id_token`, `mid` or pin for another region changes
+  nothing that the session depends on;
+- it was not disabled, and the SDK refusal of its identity, if there is one, is no longer in force.
+
+Every other account logs in again on its next request, within `login_min_interval_seconds` and
+`max_logins_per_day`, whose history a reload keeps for the same `uid`. Without a change of the file, a
+session that the game no longer accepted before the reload still counts as the first of two such
+signals. A reload is therefore no way to force new logins: restart the service for that.
 
 ### Shared SDK sessions
 

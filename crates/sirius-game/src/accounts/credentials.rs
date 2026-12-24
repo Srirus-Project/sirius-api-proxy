@@ -140,10 +140,10 @@ impl Credentials {
             Self::Global(g) => Some(g.status(now)),
         }
     }
-    /// See [`super::Pool::inherit_login_history`].
-    pub(super) fn inherit_login_history(&self, previous: &Self) {
+    /// See [`super::Pool::inherit`]. A static credential has nothing to pass on.
+    pub(super) fn inherit(&self, previous: &Self, disabled: bool) {
         if let (Self::Global(new), Self::Global(old)) = (self, previous) {
-            new.inherit_login_history(old);
+            new.inherit(old, disabled);
         }
     }
     pub(super) fn global(&self) -> Option<&GlobalAccount> {

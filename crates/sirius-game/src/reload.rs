@@ -66,7 +66,7 @@ impl GameClient {
                 .accounts
                 .lock()
                 .map_err(|_| AppError::AccountUnavailable)?;
-            candidate.inherit_login_history(&pool);
+            candidate.inherit(&pool);
             *pool = candidate;
         }
         self.account_status()

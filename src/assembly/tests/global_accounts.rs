@@ -36,9 +36,11 @@ async fn multi_region_jp_hk_en_kr_keep_accounts_and_sessions_isolated() {
     let sdk = sdk_mock().await;
     let mut clients = Vec::new();
     let mut fixtures = Vec::new();
+    let mut scripts = Vec::new();
     for region in [Region::Hk, Region::En, Region::Kr] {
         let script = Upstream::new(region.name());
-        let f = upstream(script).await;
+        let f = upstream(script.clone()).await;
+        scripts.push(script);
         let c = GameClient::for_test(global_config(region, &f, &sdk, &identity).game_settings());
         clients.push(c);
         fixtures.push(f);
@@ -78,7 +80,10 @@ async fn multi_region_jp_hk_en_kr_keep_accounts_and_sessions_isolated() {
         assert_eq!(received[1].1["x-player-bid"], UID);
     }
     // A failure in one region does not touch the others.
-    clients[1].reload_accounts().await.unwrap();
+    let expired = (16, "TOKEN_ILLEGAL");
+    let errors = &scripts[1].call_errors;
+    errors.lock().unwrap().push_back(expired);
+    assert!(clients[1].call(PLAYER_DATA, json!({})).await.is_err());
     assert_eq!(status(&clients[0])["session_state"], "active");
     assert_eq!(status(&clients[1])["session_state"], "relogin_pending");
     // The same shapes validate as one four-region deployment.

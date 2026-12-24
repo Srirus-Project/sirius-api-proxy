@@ -80,13 +80,13 @@ impl Pool {
             generation,
         })
     }
-    /// Keeps the login history (rate limits) across a reload for the same account name and SDK
-    /// identity, so reloading cannot bypass the login interval or daily cap. Sessions,
-    /// health and error state are not carried over.
-    pub(crate) fn inherit_login_history(&self, previous: &Pool) {
+    /// Takes over from the pool that this one replaces what a reload must not undo, for accounts
+    /// of the same name: see [`GlobalAccount::inherit`](crate::login::GlobalAccount::inherit).
+    /// Health and errors begin anew. No call may use the previous pool any more.
+    pub(crate) fn inherit(&self, previous: &Pool) {
         for account in &self.entries {
             if let Some(old) = previous.find(&account.name) {
-                account.inherit_login_history(&old);
+                account.inherit(&old);
             }
         }
     }

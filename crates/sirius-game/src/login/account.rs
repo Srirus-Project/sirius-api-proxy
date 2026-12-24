@@ -185,11 +185,29 @@ impl GlobalAccount {
             sdk_validated_at: self.sdk.validated_at(),
         }
     }
-    /// Only from an account with the same SDK user.
-    pub(crate) fn inherit_login_history(&self, previous: &Self) {
-        if previous.uid() == self.uid() {
-            self.state().inherit_history(&previous.state());
+    /// Takes over from the account of the same name what a reload must not undo. For the same SDK
+    /// user that is the history of its logins, so that a reload cannot get around their limits.
+    ///
+    /// The game session follows if a login would only repeat it: nothing that a login sends or
+    /// checks has changed, the account was not `disabled` and the SDK does not refuse the identity.
+    /// The operator who reloads an account that the game or the SDK turned away gets a new login.
+    pub(crate) fn inherit(&self, previous: &Self, disabled: bool) {
+        if previous.uid() != self.uid() {
+            return;
         }
+        let keeps_session = !disabled && previous.refusal().is_none() && self.logs_in_as(previous);
+        let (mut state, mut previous) = (self.state(), previous.state());
+        state.inherit_history(&previous);
+        if keeps_session {
+            state.take_session(&mut previous);
+        }
+    }
+    /// Whether both have the same SDK session, device and expected player. The SDK session stands
+    /// for the user with its access key.
+    fn logs_in_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.sdk, &other.sdk)
+            && self.identity.device == other.identity.device
+            && self.expected_player_id == other.expected_player_id
     }
 }
 /// The bounds of the configuration are far below what fits.
