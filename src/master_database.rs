@@ -132,23 +132,18 @@ impl Config {
     }
     /// Writer options: server statement/lock deadlines follow timeout_seconds.
     pub(crate) fn options(&self) -> Result<PgConnectOptions, Error> {
-        self.options_named("sirius-master-database")
-    }
-    pub(crate) fn options_named(&self, application: &str) -> Result<PgConnectOptions, Error> {
-        self.options_until(application, Duration::from_secs(self.timeout_seconds))
+        self.options_until(Duration::from_secs(self.timeout_seconds))
     }
     /// Reader options: a read the client abandons, or one queued behind a lock, is also cancelled
     /// by the server at the read deadline instead of running on for the writer budget.
     pub(crate) fn read_options(&self) -> Result<PgConnectOptions, Error> {
-        self.options_until("sirius-master-database", self.read_timeout())
+        self.options_until(self.read_timeout())
     }
-    fn options_until(
-        &self,
-        application: &str,
-        deadline: Duration,
-    ) -> Result<PgConnectOptions, Error> {
+    fn options_until(&self, deadline: Duration) -> Result<PgConnectOptions, Error> {
         self.validate()?;
-        Ok(self.connection().options(application, deadline)?)
+        Ok(self
+            .connection()
+            .options("sirius-master-database", deadline)?)
     }
 }
 struct Snapshot {

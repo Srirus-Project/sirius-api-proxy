@@ -1,6 +1,6 @@
 //! Listener, access log, compression and client token settings.
 
-use serde_json::Value;
+pub(crate) use sirius_client_auth::client_token;
 use sirius_testkit::{env::TempEnv, postgres};
 
 pub(crate) fn listener_tls_config(root: &std::path::Path) -> crate::server::TlsConfig {
@@ -27,18 +27,6 @@ pub(crate) fn access_log_config(path: std::path::PathBuf) -> crate::access_log::
         ],
         ..Default::default()
     }
-}
-
-pub(crate) fn client_token(key: &[u8], header: Value, claims: Value) -> String {
-    use base64::Engine;
-    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let signed = format!(
-        "{}.{}",
-        b64.encode(serde_json::to_vec(&header).unwrap()),
-        b64.encode(serde_json::to_vec(&claims).unwrap())
-    );
-    let signature = crate::client_auth::hmac_sha256(key, signed.as_bytes());
-    format!("{signed}.{}", b64.encode(signature))
 }
 
 pub(crate) const CLIENT_KEY: &str = "client-signing-key-0123456789abcdef";
