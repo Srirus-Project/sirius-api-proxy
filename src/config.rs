@@ -261,7 +261,7 @@ impl Config {
         self.platform.unwrap_or(self.region.default_platform())
     }
     /// What the Master data of this region belongs to.
-    pub(crate) fn scope(&self) -> Scope {
+    pub fn scope(&self) -> Scope {
         Scope {
             region: self.region,
             environment: self.environment.clone(),
