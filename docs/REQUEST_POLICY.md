@@ -162,8 +162,8 @@ State is in memory, per region and per process; it survives account and protocol
 `GET /internal/v1/accounts` reports it as `path` (and `sdk_path`). Transitions are logged
 once each: `upstream_path_opened` and `upstream_path_probe_failed` (warn, with `region`,
 `error_code` and `cooldown_ms`, the probe interval) and `upstream_path_recovered` (info);
-the SDK path uses `sdk_path_opened`, `sdk_path_probe_failed` and `sdk_path_recovered`. Account
-names are never logged.
+the SDK path uses `sdk_path_opened`, `sdk_path_probe_failed` and `sdk_path_recovered`. These events
+name no account.
 
 A slow route that times out on two accounts (for example a large ranking lookup) also opens
 the path for one probe interval; before 1.3.0 it cooled both accounts for `cooldown_seconds`.
@@ -190,4 +190,5 @@ does not penalize account health. This policy does not add registration or mutat
 No real credentials are needed for policy tests: local HTTP/2 fixtures verify exact
 attempt counts, deadline headers, admission behavior and valid oversized wire data.
 Optional [HTTP/HTTPS CONNECT transport](UPSTREAM_PROXY.md) is configured in the same
-regional block. Inbound TLS, access logs and forwarding trust remain separate restoration items.
+regional block. [Inbound TLS](LISTENER_TLS.md), [access logs and forwarding trust](ACCESS_LOG.md) belong
+to the whole service and stand at the root of the file.

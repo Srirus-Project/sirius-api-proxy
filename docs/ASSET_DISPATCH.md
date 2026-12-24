@@ -1,11 +1,11 @@
-# Asset dispatch restoration
+# Asset dispatch
 
 The original Haruki API owns recurring version checks and submits work to the asset service.
-Sirius will keep this responsibility split: a background owner reconciles catalog identity,
+Sirius keeps this responsibility split: a background owner reconciles catalog identity,
 while normal snapshot reads/refreshes do not themselves dispatch jobs. This prevents an
 updater's snapshot refresh from recursively scheduling another export.
 
-## Implemented transport
+## Transport
 
 The job client (`crates/sirius-dispatch/src/jobs.rs`) submits configured region/profile/operation
 requests with an idempotency key to `/api/v1/jobs` and polls `/api/v1/jobs/{id}`. It validates the

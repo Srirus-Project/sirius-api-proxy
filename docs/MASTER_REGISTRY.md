@@ -287,7 +287,7 @@ Downgrading after a pass has pruned: 1.2.x does not know `retention.json`, so it
 lookup by content identity and `master-db-migrate` fail on the missing predecessors. Current
 reads, manifests, tables, updates and synchronization are unaffected.
 
-## Remaining restoration
+## Where the data goes
 
 Producer reads and consumer synchronization operate over atomic local snapshots.
 PostgreSQL persistence, consumer notifications and Git publication are documented below. Git
@@ -367,7 +367,7 @@ content, and intermediate versions can coalesce to the newest committed state. T
 no promise to deliver every installation event, or to deliver exactly once. A notification
 only wakes the consumer; its configured owner and full verification determine installed
 data. Periodic consumer polling remains necessary even after an accepted notification.
-General publication webhooks and central registry persistence remain separate restoration work.
+There are no general webhooks for a publication.
 Optional Git publication is described below.
 
 ## Lookup by content identity
@@ -383,8 +383,8 @@ snapshot without a publication record or at the [retention](#snapshot-retention)
 pruned content identity returns 404). It does not scan unrelated directories, so a staged
 or orphaned snapshot is never exposed as a published hash. Corruption and the 10,000-link
 traversal limit return 503 rather than an incomplete successful result. This is a bounded
-local-history lookup; a persistent deep-history index and optional database backend remain
-separate work.
+lookup in the local history without an index; the [database mirror](MASTER_DATABASE.md) finds content in
+its tables.
 
 Content identity includes region/environment/platform. Identical data in another scope
 does not match. Reimporting the same content may change the selected snapshot UUID and
@@ -393,7 +393,7 @@ and support If-None-Match, rather than promising immutable response bytes for th
 Pin the returned snapshot and table hashes when fetching files. As with other manifest
 reads, indexed metadata is validated here; exact table payloads are verified when read.
 
-## Git publication restoration status
+## Git publication
 
 The bounded Git execution primitive supports Unix and Windows. It invokes
 commands directly, disables terminal prompting, drains stdout/stderr concurrently, limits
@@ -486,9 +486,8 @@ Read it with `git log --format='%h %(trailers:key=Sirius-Content-SHA256,valueonl
 By default, commits use `Sirius Master Publisher <sirius-master@localhost>` and are unsigned.
 The commit policy below can override author/committer identity and enable signatures. Ambient `GIT_*` variables are removed before process execution to prevent
 repository redirects, injected config and trace destinations; terminal prompting is disabled.
-Successful command output is bounded to 1 MiB per stream and generated stdin to 4 MiB. Explicit remote push and environment-referenced HTTP authorization are described below;
-Windows support still remains
-before the full optional Git publication feature is complete.
+Successful command output is bounded to 1 MiB per stream and generated stdin to 4 MiB. Explicit remote
+push and environment-referenced HTTP authorization are described below.
 
 ### Explicit remote Git push
 
@@ -540,8 +539,7 @@ are rejected. CLI network publication accepts HTTPS only.
 
 An explicitly supplied `file:///absolute/path/to/repository.git` URL is supported for local
 mirrors and tests, with authorization unset. The library's HTTP test opt-in is not enabled by
-the CLI. Final production Git acceptance, including a packaged Windows binary, remains a
-separate release requirement.
+the CLI. On Windows Git publication is covered by the tests only.
 
 ### Adopting remote history
 

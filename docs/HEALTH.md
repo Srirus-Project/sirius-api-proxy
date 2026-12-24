@@ -129,6 +129,9 @@ modules:
 With `access: internal` add the header `Authorization: Bearer <internal token>`. An internal token opens
 all internal routes, so give it only to a monitor inside your own network, or choose `public`.
 
+1.3.7 refuses a file with the section `region_health`; remove it before you
+[go back](DEPLOYMENT_CHECKS.md#upgrade-and-rollback).
+
 Do not use this route as the health check of a container, of a service manager or of a load balancer.
 A restart helps against none of the reasons, and one degraded region would take the others away.
 `/health` is for that: it is unchanged, and it does not know any region.

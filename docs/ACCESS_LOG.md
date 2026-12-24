@@ -63,6 +63,5 @@ queue drop count, also available through `AccessLog::dropped_records()`. The wor
 flushes queued records on normal shutdown. These are best-effort operational logs, not
 a durable audit ledger: abrupt termination or storage failure can lose records.
 
-This restores access logging and trusted-hop handling. Application log level/format/file
-configuration is a separate restoration item; this block does not redirect existing
-pipeline progress output or change tracing filters.
+This block has no influence on the application log, which has its own section `logging`; see
+[APPLICATION_LOG.md](APPLICATION_LOG.md).

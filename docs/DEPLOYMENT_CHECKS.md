@@ -47,6 +47,36 @@ business responses still need valid live data; do not invent IDs to claim those 
 All snapshot files and the CURRENT pointer are flushed before publication. Unix additionally
 flushes parent directory handles; Windows retains atomic publication without a POSIX directory-fsync step.
 
+## Upgrade and rollback
+
+A new release starts with the configuration, the directories, the databases and the Redis of the one
+before. `CHANGELOG.md` says what to look at first, what behaves differently and which settings are new.
+
+1. Read "Before the upgrade" and "Upgrade order" in the section of the new version. Keep the archive or
+   the image of the old one.
+2. Stop the old process before the new one starts, because a state directory belongs to one process.
+   Services that work together can change one after the other in any order, unless the changelog names
+   one.
+3. Look at the warnings after the start, at `/internal/v1/protocol`, at the status of the
+   [Master workers](MASTER_NETWORK.md#status-of-the-master-workers) and of the
+   [asset dispatcher](ASSET_DISPATCH.md#worker-status), and run one query with an account.
+4. Use new settings only when the release stays.
+
+**Before you go back, remove every setting that the old release does not know.** Releases refuse a file
+with an unknown key and do not start. After 1.3.7 these are new:
+
+| Remove | From | And change back |
+| --- | --- | --- |
+| `metrics` | The root of the file, also of a registry | |
+| `region_health` | The root of the file, also of a registry | |
+| `internal_token_envs` | Every region; `owner` of a registry | First, the services with such a token get the internal one again. It works all the time |
+| `internal_listen` | The root of the file, also of a registry | After the restart, everybody in [this table](LISTENER_TLS.md#changing-a-running-deployment) uses the address of `listen` again. Until the restart it answers 404 for them |
+
+1.3.7 names the key in its error, but `registry-serve` only says `invalid standalone registry
+configuration`. When none of them is in the file there is nothing to do: neither the configuration nor
+the stored state has to be changed for 1.3.7. This was rehearsed with a build of 1.3.7 before the release
+([RELEASING.md](RELEASING.md#upgrade-rehearsal)).
+
 ## Internal tokens for one route
 
 The token of `internal_token_env` opens every internal route of its region, also those with the identity

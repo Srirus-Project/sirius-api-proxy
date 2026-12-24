@@ -30,7 +30,8 @@ with `registry-serve`, using the same manifest contract as Master consumers.
 ## Regions
 
 Configure `region: jp`, `hk`, `en` or `kr`; `cn` is reserved and currently rejected before
-network activity. Use one instance per region. JP retains its existing functionality; Global
+network activity. A process serves one region or [several](docs/MULTI_REGION.md). JP retains its
+existing functionality; Global
 supports verified server discovery/version queries, player operations with SDK guest accounts, the Master data pipeline (download,
 registry, sync, Git and database publication) and schema-3 resource snapshots for the asset
 updater (`resource_snapshot`), with a production end-to-end Global asset acceptance (1.2.1).
@@ -99,6 +100,7 @@ a per-client `X-Sirius-Token` when [client authorization](docs/CLIENT_AUTH.md) i
 | Route | Token | Result |
 | --- | --- | --- |
 | `GET /health` | None | Process liveness, service version and `uptime_secs` (whole seconds since process start, monotonic; resets on restart), not upstream availability |
+| `GET /metrics` | Its own | Only with [`metrics`](docs/METRICS.md): metrics of the service in the text format of Prometheus |
 | `GET /health/regions` | None or internal | Only with [`region_health`](docs/HEALTH.md): whether every region can do its work, for a monitoring system |
 | `GET /api/v1/system` | API | Region, supported RPCs, version and availability observation |
 | `GET /api/v1/regions` | API | Region capabilities, including reserved CN |
@@ -183,7 +185,8 @@ See [Master CDN proxy, retry and deadline configuration](docs/MASTER_NETWORK.md)
 
 Protocol reload rejects incompatible changes with HTTP 422 and keeps the previous schema.
 In-flight logical requests use one schema throughout. Files are not watched automatically.
-See [protocol updates](docs/PROTO_RELOAD.md) and [deployment checks](docs/DEPLOYMENT_CHECKS.md).
+See [protocol updates](docs/PROTO_RELOAD.md) and [deployment checks](docs/DEPLOYMENT_CHECKS.md), which also
+have the steps of an [upgrade and of the way back](docs/DEPLOYMENT_CHECKS.md#upgrade-and-rollback).
 
 ## Deployment and scope
 
@@ -198,8 +201,8 @@ The current JP baseline has been exercised for identity, account data, public pr
 announcements, song rankings, 235 Master tables and native/dynamic protocol switching.
 Event/challenge business responses and an established friendship were not covered by live testing.
 Account pooling, per-region clients and [configurable request controls](docs/REQUEST_POLICY.md)
-and [scoped response caching](docs/RESPONSE_CACHE.md) are available. Multi-node
-coordination and remaining cache refresh policies are tracked in the 1.2.0 restoration ledger.
+and [scoped response caching](docs/RESPONSE_CACHE.md) are available. Queries can go to
+[other nodes](docs/NODE_ROUTING.md) of a region.
 Upstream availability is outside this service's control.
 
 ## Development and release
@@ -235,7 +238,9 @@ Configure optional [access logs and trusted proxies](docs/ACCESS_LOG.md) at the 
 Negotiated gzip/zstd for public JSON responses is opt-in at the service root; see
 [response compression](docs/HTTP_COMPRESSION.md).
 
-See [application logging](docs/APPLICATION_LOG.md) for process logs, separate from HTTP access logs.
+See [application logging](docs/APPLICATION_LOG.md) for process logs, separate from HTTP access logs,
+[metrics](docs/METRICS.md) and the [health of the regions](docs/HEALTH.md) for monitoring, and the
+[measurements](docs/MEASUREMENTS.md) behind the choice of the allocator in the image.
 
 Every configuration field of the original Haruki-Sekai-API is mapped, adapted or excluded with
 evidence in the [configuration audit](docs/CONFIG_AUDIT.md).

@@ -243,4 +243,4 @@ workers.
 ## Going back to an older version
 
 Up to 1.3.7 a configuration with the section `metrics` is refused. Remove it before you start such a
-version again.
+version again; see [upgrade and rollback](DEPLOYMENT_CHECKS.md#upgrade-and-rollback).

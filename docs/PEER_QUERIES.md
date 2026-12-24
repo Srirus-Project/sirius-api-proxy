@@ -113,14 +113,13 @@ status (3xx, 403, 408, 409, 429, 5xx) proves nothing, since an intermediary may 
 forwarding. Intermediaries between nodes must emit the seven statuses only while receiving a
 request.
 
-## Restoration status
+## Who uses it
 
-Public query routing now uses this contract; see [NODE_ROUTING.md](NODE_ROUTING.md) for
-priorities, bounded failover and health. `unavailable_before_dispatch` is emitted only when
-account selection fails before a game request; later account errors remain ambiguous. Full
-acceptance in production and release gates remain pending.
+Public query routing uses this contract; see [NODE_ROUTING.md](NODE_ROUTING.md) for priorities, bounded
+failover and health. `unavailable_before_dispatch` is emitted only when account selection fails before a
+game request; later account errors remain ambiguous.
 
-## Outbound transport foundation
+## Outbound transport
 
 The peer client (`crates/sirius-internal/src/peer/client.rs`) executes one request against one
 configured origin. It builds only the single-region or selected-region peer path, never a

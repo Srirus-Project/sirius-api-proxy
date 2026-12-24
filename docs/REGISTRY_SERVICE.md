@@ -72,7 +72,7 @@ cursor. Do not reuse a
 cursor after changing backends. History uses private `no-store` caching. The endpoint does
 not pretend that file installation chronology and database publication chronology are identical.
 
-## Remaining registry work
+## What it does not do
 
 The service can serve files or database state written externally or by the optional publication worker
 below, and can notify consumers after the served state changes (see

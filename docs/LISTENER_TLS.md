@@ -117,8 +117,8 @@ The order:
 5. Check that `/internal/v1/protocol` at the old address answers 404 with the internal token, and 200 at
    the new one. Then remove the rule for `/internal` from the public reverse proxy, if there was one.
 
-To go back, remove the key, restart and point the callers to `listen` again. 1.3.7 does not know the key
-and refuses a file that has it.
+To go back, remove the key, restart and point the callers to `listen` again, in this order: until the
+restart `listen` answers 404 for them. 1.3.7 does not know the key and refuses a file that has it.
 
 ## When a connection ends
 
