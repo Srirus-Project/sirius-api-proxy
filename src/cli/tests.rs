@@ -64,3 +64,13 @@ async fn a_service_without_its_port_starts_no_worker() {
         .await;
     assert!(result.is_err());
 }
+
+#[tokio::test]
+async fn a_service_that_was_asked_to_stop_before_it_listens_starts_nothing() {
+    // Taking the port would fail.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    service(taken.local_addr().unwrap())
+        .run(|_| panic!("a worker was started"), std::future::ready(()))
+        .await
+        .unwrap();
+}

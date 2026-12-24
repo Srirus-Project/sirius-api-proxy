@@ -68,9 +68,25 @@ left, the service tries again every second. The application log has one error wh
 
 ## Stopping
 
-SIGINT and SIGTERM stop the service. The port is closed at once; connections without a request end,
-and so do unfinished TLS handshakes. Requests that have begun are answered, without a limit. The API
-also stops its Master workers.
+SIGTERM, which `docker stop` and service managers send, and SIGINT stop the service:
+
+1. The port is closed at once. Connections without a request end, unfinished TLS handshakes as well.
+2. The Master workers and the asset dispatcher are told to stop at the same time.
+3. Requests that have begun are answered, without a limit. A client that has sent half of its headers
+   or does not answer PING delays the end until the limit in the table above. One that does not read
+   its answer delays it until it reads or leaves, or until somebody kills the process: `docker stop`
+   does so after 10 seconds, `docker stop --time` changes that.
+4. The program ends with status 0.
+
+The signals are handled from the beginning of the start. One that arrives before the service listens
+ends it with status 0 as soon as the start would be complete: no port is taken and no worker runs. If a
+handler cannot be installed, the log has `error_code=signal_handler_unavailable` and the service runs
+on; that is no request to stop.
+
+The commands of the program, such as `master-sync`, do not handle the signals. Outside a container a
+signal ends them at once. In a container a command is process 1, for which the kernel ignores a signal
+that nobody handles: `docker stop` kills it after its waiting time, unless the container runs with
+`--init`, where SIGTERM ends the command at once.
 
 The updater retains its job cancellation/drain and durable queue behavior.
 
@@ -80,4 +96,5 @@ Local tests exercise verified HTTPS with a test-only trust store, HTTP/2 with an
 checks, peer-address extraction, plain-HTTP rejection on a TLS port, handshake timeout and active
 request draining. Negative tests reject malformed/mismatched/oversized keys, missing
 files and unsafe Unix permissions. The limits above are tested with their real values on a simulated
-clock. Synthetic fixture keys are public test data only.
+clock, and `scripts/smoke-container.py` stops the image with `docker stop`. Synthetic fixture keys are
+public test data only.

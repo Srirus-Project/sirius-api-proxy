@@ -101,7 +101,8 @@ equal is in `sirius-master-http`; `tests/fixtures/contracts` records the rest.
 
 1. `src/main.rs` starts the clock of `/health` and chooses a command from `src/cli`.
 2. The log starts with the `logging` section of the configuration, or with defaults for commands that
-   use no service configuration.
+   use no service configuration. The commands that serve install the handlers of SIGINT and SIGTERM
+   before they build anything.
 3. `src/config` reads the YAML file and judges its text alone, before any secret. The file holds none, it
    only names them: tokens, keys and passwords are in environment variables, the key of the listener and
    the credentials of game accounts (`credentials_file`, `global_identity_file`) can be in private files.
@@ -110,10 +111,12 @@ equal is in `sirius-master-http`; `tests/fixtures/contracts` records the rest.
    secrets that its settings name when it is built. The game client reads those of its accounts again with
    every reload of the accounts, and the SDK sessions keep theirs in `global_login.state_directory`.
    Nothing listens or runs yet, and neither the game nor a CDN is contacted.
-5. `src/cli/service.rs` takes the port. Only then do the workers start, because another process may be at
-   work with the same state as long as the port is taken.
+5. `src/cli/service.rs` ends the program if it was asked to stop in the meantime. Otherwise it takes the
+   port. Only then do the workers start, because another process may be at work with the same state as
+   long as the port is taken.
 6. On SIGINT or SIGTERM the listener stops accepting and the workers get the stop signal at the same
-   time. The program ends when open requests are answered and every worker has finished.
+   time. The program ends when open requests are answered and every worker has finished. What else ends a
+   connection is in [LISTENER_TLS.md](LISTENER_TLS.md#when-a-connection-ends).
 
 `registry-serve` follows the same steps with its own file and builds a `sirius-registry` instead of the
 regions.

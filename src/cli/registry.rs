@@ -1,9 +1,7 @@
 //! `registry-serve`: the standalone Master registry, with a configuration file and a log of its own.
-use super::{
-    service::{stop_signal, Service},
-    Outcome,
-};
+use super::{service::Service, Outcome};
 use crate::{assembly, config::warn_deprecated_alias};
+use sirius_http::shutdown::shutdown_signal;
 use sirius_registry::Config;
 use std::path::Path;
 
@@ -11,6 +9,7 @@ pub async fn serve(args: &[&str]) -> Outcome {
     let [file] = args else {
         return Err("usage: sirius-api-proxy registry-serve REGISTRY_CONFIG".into());
     };
+    let stop = shutdown_signal();
     let config = Config::load(Path::new(file))?;
     let _logging = config.logging.clone().unwrap_or_default().init()?;
     warn_deprecated_alias();
@@ -28,7 +27,7 @@ pub async fn serve(args: &[&str]) -> Outcome {
             let owner = owner.map(|o| tokio::spawn(o.run(stopping)));
             owner.into_iter().chain(notifier).collect()
         },
-        stop_signal(),
+        stop,
     )
     .await
 }

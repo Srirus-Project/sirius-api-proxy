@@ -3,7 +3,11 @@
 use super::Outcome;
 use axum::Router;
 use sirius_http::listener::{serve, LoadedTls};
-use std::{future::Future, net::SocketAddr};
+use std::{
+    future::{ready, Future},
+    net::SocketAddr,
+    pin::pin,
+};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
 pub(crate) struct Service {
@@ -15,12 +19,23 @@ pub(crate) struct Service {
 }
 impl Service {
     /// `start` runs the workers and returns them in the order in which they are waited for. Each has
-    /// to end when the value that it receives becomes true.
+    /// to end when the value that it receives becomes true. `stop` is the request to do so; when it has
+    /// ended already, nothing starts.
     pub(crate) async fn run(
         self,
         start: impl FnOnce(watch::Receiver<bool>) -> Vec<JoinHandle<()>>,
         stop: impl Future<Output = ()> + Send,
     ) -> Outcome {
+        let mut stop = pin!(stop);
+        // The request may have come while the parts were built. Then nothing has begun yet.
+        let stopped = tokio::select! {
+            biased;
+            () = &mut stop => true,
+            () = ready(()) => false,
+        };
+        if stopped {
+            return Ok(());
+        }
         // Without the port no worker may run: another process may be at work with the same state.
         let listener = TcpListener::bind(self.listen).await?;
         let (shutdown, stopping) = watch::channel(false);
@@ -36,11 +51,4 @@ impl Service {
         }
         Ok(())
     }
-}
-
-/// Ends when the environment asks the program to stop. Panics when it has no way to be asked.
-pub(super) async fn stop_signal() {
-    sirius_http::shutdown::signal()
-        .await
-        .expect("signal handler");
 }

@@ -66,6 +66,11 @@ with tempfile.TemporaryDirectory() as tmp:
             protocol = json.loads(docker("exec", container, "wget", "-qO-", "--header",
                 "Authorization: Bearer smoke-internal-token", "http://127.0.0.1:9999/internal/v1/protocol"))
             assert protocol["codec"] == "native"
+            # The service is process 1, which ignores SIGTERM unless it handles it. Docker kills it after
+            # ten seconds, and then the status is 137.
+            docker("stop", container)
+            status = docker("inspect", "--format", "{{.State.ExitCode}}", container)
+            assert status == "0", f"docker stop ended the service with status {status}"
         finally:
             docker("rm", "-f", container)
-print(f"Offline container startup, version, non-root user and runtime dependencies passed: {name} {version}")
+print(f"Offline container startup, stop, version, non-root user and runtime dependencies passed: {name} {version}")

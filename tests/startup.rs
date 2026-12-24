@@ -13,6 +13,8 @@ use std::{
     process::{ExitStatus, Stdio},
     time::Duration,
 };
+#[cfg(unix)]
+use tokio::io::AsyncWriteExt;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader, Lines},
     process::{Child, ChildStderr, Command},
@@ -102,6 +104,13 @@ impl Program {
             false
         })
         .await
+    }
+    #[cfg(unix)]
+    async fn terminate(&self) {
+        let signal = format!("kill -s TERM {}", self.child.id().unwrap());
+        let mut kill = Command::new("sh");
+        let sent = kill.args(["-c", &signal]).kill_on_drop(true).status();
+        assert!(limited("signal", sent).await.unwrap().success());
     }
     async fn finish(mut self) -> Finished {
         limited("exit", async {
@@ -426,17 +435,58 @@ async fn sigterm_ends_a_service_with_a_busy_worker_and_status_zero() {
         let (program, address) = service.start(directory.path(), config, &[]).await;
         // The worker now waits for an answer that never comes.
         let _request = limited("worker request", remote.accept()).await.unwrap();
-        // The signal handler is installed together with the accept loop.
         assert_eq!(get(address, "/health").await.0, 200);
-        let signal = format!("kill -s TERM {}", program.child.id().unwrap());
-        let sent = limited(
-            "signal",
-            Command::new("sh")
-                .args(["-c", &signal])
-                .kill_on_drop(true)
-                .status(),
-        );
-        assert!(sent.await.unwrap().success());
+        program.terminate().await;
+        let end = program.finish().await;
+        assert_eq!(end.status.code(), Some(0), "{service:?}: {}", end.status);
+        assert_eq!(end.stdout, "", "events belong on stderr");
+    }
+}
+
+/// A named pipe takes the place of a file, so that the program waits when it opens it.
+#[cfg(unix)]
+async fn named_pipe(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status().await;
+    assert!(made.unwrap().success());
+}
+/// Ends when the program has opened the pipe. It reads on until the result is dropped.
+#[cfg(unix)]
+async fn opened(path: &Path) -> tokio::net::unix::pipe::Sender {
+    limited("open", async {
+        loop {
+            // Refused as long as nobody reads.
+            match tokio::net::unix::pipe::OpenOptions::new().open_sender(path) {
+                Ok(pipe) => return pipe,
+                Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    })
+    .await
+}
+
+/// `docker stop` can come while the service still reads its configuration.
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_during_the_start_ends_with_status_zero() {
+    for service in Service::ALL {
+        let directory = tempfile::tempdir().unwrap();
+        let config = service.config(ANY_PORT.into()).to_string();
+        let file = directory.path().join(service.file());
+        named_pipe(&file).await;
+        let program = Program::spawn(directory.path(), service.arguments(), &[]);
+        let mut pipe = opened(&file).await;
+        if matches!(service, Service::Api) {
+            // The log takes its section from the same file first. The service opens another pipe.
+            let next = directory.path().join("next");
+            named_pipe(&next).await;
+            std::fs::rename(&next, &file).unwrap();
+            pipe.write_all(config.as_bytes()).await.unwrap();
+            drop(pipe);
+            pipe = opened(&file).await;
+        }
+        program.terminate().await;
+        pipe.write_all(config.as_bytes()).await.unwrap();
+        drop(pipe);
         let end = program.finish().await;
         assert_eq!(end.status.code(), Some(0), "{service:?}: {}", end.status);
         assert_eq!(end.stdout, "", "events belong on stderr");

@@ -1,11 +1,10 @@
 //! The program without arguments: the API of every configured region.
-use super::{
-    service::{stop_signal, Service},
-    Outcome,
-};
+use super::{service::Service, Outcome};
 use crate::config;
+use sirius_http::shutdown::shutdown_signal;
 
 pub async fn run() -> Outcome {
+    let stop = shutdown_signal();
     let prepared = config::read()?.prepare()?;
     let workers = prepared.workers;
     Service {
@@ -14,6 +13,6 @@ pub async fn run() -> Outcome {
         router: prepared.router,
         tls: prepared.tls,
     }
-    .run(|stopping| workers.spawn(&stopping), stop_signal())
+    .run(|stopping| workers.spawn(&stopping), stop)
     .await
 }
