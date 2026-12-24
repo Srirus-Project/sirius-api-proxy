@@ -168,7 +168,10 @@ async fn client_tokens_check_credentials_region_grants_and_cache_against_postgre
     };
     let (client, app) = build(60);
     assert_eq!(status(app.clone(), token("granted", "secret-a")).await, 200);
-    assert_eq!(status(app.clone(), token("granted", "secret-x")).await, 401);
+    // Wrong at one place, too short, too long.
+    for wrong in ["secret-x", "secret-", "secret-aa"] {
+        assert_eq!(status(app.clone(), token("granted", wrong)).await, 401);
+    }
     assert_eq!(status(app.clone(), token("missing", "secret-a")).await, 401);
     assert_eq!(
         status(app.clone(), token("elsewhere", "secret-b")).await,

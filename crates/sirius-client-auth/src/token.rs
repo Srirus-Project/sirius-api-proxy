@@ -74,7 +74,8 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
         .finalize()
         .into()
 }
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+/// For signatures: their length is no secret.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 

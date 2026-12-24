@@ -2,10 +2,14 @@
 use crate::{
     config::{invalid, Config},
     store::Store,
-    token::{constant_time_eq, verify},
+    token::verify,
 };
 use sha2::{Digest, Sha256};
-use sirius_core::{error::AppError, region::Region, secret::secret};
+use sirius_core::{
+    error::AppError,
+    region::Region,
+    secret::{secret, token_matches},
+};
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -54,7 +58,7 @@ impl Authenticator {
         }
         let user = self.store.user(&claims.uid, self.region.name()).await?;
         let user = user.ok_or(AppError::Unauthorized)?;
-        if !constant_time_eq(user.credential.as_bytes(), claims.credential.as_bytes()) {
+        if !token_matches(&claims.credential, &user.credential) {
             return Err(AppError::Unauthorized);
         }
         if !user.granted {
