@@ -11,3 +11,5 @@ mod remote;
 #[cfg(unix)]
 mod repositories;
 mod signing;
+#[cfg(unix)]
+mod unchanged;

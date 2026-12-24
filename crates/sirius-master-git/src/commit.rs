@@ -34,7 +34,8 @@ pub async fn commit_with_options(
 ) -> Result<Receipt, Error> {
     publish(source, destination, scope, None, policy, options).await
 }
-/// Publish a commit and push it; the receipt says that the remote branch was read back.
+/// Publish a commit and push it unless the remote branch is already there; the receipt says that the
+/// commit was read from the remote.
 pub async fn publish_with_options(
     source: &Path,
     destination: &Path,
@@ -70,9 +71,10 @@ async fn publish(
         .map_err(|_| Error::Snapshot)??;
     let repository = Repository::open(state, options, policy.clone()).await?;
     let parent = repository.head().await?;
-    if let Some(remote) = remote {
-        transfer::check(&repository, remote, parent.as_deref()).await?;
-    }
+    let remote_head = match remote {
+        Some(remote) => transfer::check(&repository, remote, parent.as_deref()).await?,
+        None => None,
+    };
     let tree = write_tree(&repository, &staging).await?;
     let unchanged = match &parent {
         Some(parent) => repository.resolve(&format!("{parent}^{{tree}}")).await? == tree,
@@ -89,7 +91,11 @@ async fn publish(
         }
     };
     if let Some(remote) = remote {
-        transfer::push(&repository, remote, &commit).await?;
+        // Only what this publication read itself is an acknowledgement. A remote without the branch
+        // or behind this commit still gets the push.
+        if remote_head.as_ref() != Some(&commit) {
+            transfer::push(&repository, remote, &commit).await?;
+        }
     }
     Ok(Receipt {
         commit,

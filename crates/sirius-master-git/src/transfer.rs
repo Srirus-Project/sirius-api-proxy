@@ -44,24 +44,24 @@ pub(crate) async fn remote_head(
     }
     Ok(Some(oid(hash.as_bytes().to_vec())?))
 }
-/// Requires that a push of a successor of `parent` only adds commits to the remote branch.
+/// Requires that a push of a successor of `parent` only adds commits to the remote branch, and
+/// answers the commit of that branch as it was just read.
 pub(crate) async fn check(
     repository: &Repository,
     remote: &Remote,
     parent: Option<&str>,
-) -> Result<(), Error> {
+) -> Result<Option<String>, Error> {
     let Some(head) = remote_head(repository, remote).await? else {
-        return Ok(());
+        return Ok(None);
     };
     let parent = parent.ok_or(Error::RemoteChanged)?;
-    if head == parent {
-        return Ok(());
+    if head != parent {
+        fetch(repository, remote, &head).await?;
+        if !repository.is_ancestor(&head, parent).await {
+            return Err(Error::RemoteChanged);
+        }
     }
-    fetch(repository, remote, &head).await?;
-    if !repository.is_ancestor(&head, parent).await {
-        return Err(Error::RemoteChanged);
-    }
-    Ok(())
+    Ok(Some(head))
 }
 /// Fetch the remote branch into `refs/sirius/remote-check` and require it to be `head`.
 pub(crate) async fn fetch(

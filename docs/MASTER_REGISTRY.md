@@ -505,7 +505,11 @@ local inspection ref; it is never part of a push refspec.
 A rejected/lost push leaves the local commit available. Repeating the command with unchanged
 source data reuses that commit and retries the push. After Git reports success, a separate
 remote-ref query must confirm exactly the submitted commit before `remote_verified: true`
-is returned. `changed` refers to creation of a local commit, not whether network work occurred.
+is returned. When there is nothing to commit and the check at the start of the same attempt read
+exactly the local commit from the remote branch, that reading is the confirmation: nothing is
+pushed and the remote is not asked again. A credential that has lost its write permission is
+therefore noticed only at the next push. `changed` refers to creation of a local commit, not whether
+network work occurred.
 Remote races, errors and timeouts produce an error, never a false publication receipt. The
 source Master CURRENT pointer is independent and is never rolled back by Git failures. All
 Git work, including checks, commit creation, push and acknowledgement, shares the single
@@ -603,7 +607,8 @@ cycles never overlap. `timeout_seconds` (default 120; range 10–600) bounds the
 each attempt; a larger budget holds the state lock and the `running` status longer when the
 remote stalls, while shutdown still cancels at once. A small budget can make a large first push
 or a slow signer fail every cycle; the failure is safe and the next cycle reconciles. Polling
-also discovers CLI imports and retries failed publication. Git and consumer notifications use independent wake signals.
+also discovers CLI imports and retries failed publication. While nothing is new, a cycle reads the
+remote branch once and does not push. Git and consumer notifications use independent wake signals.
 Intermediate installations may coalesce into the latest snapshot. Keep the managed state
 across restarts: Git refs are durable, while displayed last-success status is rebuilt at startup.
 
