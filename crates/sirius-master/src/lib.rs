@@ -1,5 +1,7 @@
 //! The Master snapshot store on disk: manifests, decoding, import, publication through CURRENT,
 //! tables, history, retention, bundles and the process-wide read gates. No network, SQL or HTTP.
+//!
+//! The modules depend on each other in one direction only; `src/tests/modules.rs` holds their order.
 
 pub mod admission;
 pub mod bundle;
