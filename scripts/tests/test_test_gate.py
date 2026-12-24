@@ -38,7 +38,7 @@ class TestGate(unittest.TestCase):
                          "SIRIUS_TEST_POSTGRES_PASSWORD": "synthetic", "SIRIUS_TEST_REDIS_SERVER": "/bin/true",
                          "SIRIUS_TEST_GPG_PROGRAM": "/bin/true"}
 
-    def gate(self, *steps, last=12, status=0, **env):
+    def gate(self, *steps, last=16, status=0, **env):
         base = {k: v for k, v in os.environ.items() if not k.startswith("SIRIUS_TEST_")}
         base.update(PATH=f"{self.dir}:/usr/bin:/bin", CARGO_LOG=str(self.dir / "log"), LAST=str(last),
                     STATUS=str(status))
@@ -81,14 +81,14 @@ class TestGate(unittest.TestCase):
     def test_services_run_the_ignored_tests_one_after_another(self):
         result = self.gate("services", **self.services)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("21 service tests passed", result.stdout)
+        self.assertIn("25 service tests passed", result.stdout)
         self.assertEqual(self.calls(),
                          ["test --locked --workspace -- --ignored --test-threads=1 --skip perf_stages"])
 
     def test_services_fail_when_too_few_tests_ran_or_one_failed(self):
-        result = self.gate("services", last=11, **self.services)
+        result = self.gate("services", last=15, **self.services)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("20 service tests ran, expected at least 21", result.stderr)
+        self.assertIn("24 service tests ran, expected at least 25", result.stderr)
         self.assertNotEqual(self.gate("services", status=101, **self.services).returncode, 0)
 
     def test_services_fail_without_a_server_or_its_settings(self):
