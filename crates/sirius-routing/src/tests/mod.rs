@@ -2,7 +2,10 @@
 //! the testkit.
 
 mod breaker;
+mod config;
 mod execution;
+mod failover;
+mod local;
 mod peers;
 mod service;
 

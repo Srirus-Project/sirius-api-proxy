@@ -2,7 +2,8 @@
 
 use super::routed;
 use crate::{fixtures::FakeExecutor, Config, QueryService};
-use serde_json::json;
+use serde_json::{json, Value};
+use sirius_core::error::AppError;
 use sirius_internal::peer::Operation;
 use std::sync::Arc;
 
@@ -22,4 +23,28 @@ async fn queries_run_on_any_local_executor_with_and_without_a_router() {
         assert!(execution.observation.maintenance);
     }
     assert_eq!(node.ran(), [None, Some("a".repeat(64))]);
+}
+
+#[tokio::test]
+async fn a_router_refuses_an_impossible_query_before_any_node() {
+    let node = Arc::new(FakeExecutor::new(Ok(json!({}))));
+    let queries = routed(&node, Config::default());
+    assert!(matches!(
+        queries.call(Operation::Profile { profile_id: 0 }).await,
+        Err(AppError::InvalidRequest)
+    ));
+    // JP has no server list.
+    assert!(matches!(
+        queries.call(Operation::Servers {}).await,
+        Err(AppError::UnsupportedRegionOperation)
+    ));
+    assert!(node.ran().is_empty());
+    assert_eq!(queries.status()["targets"][0]["failures"], 0);
+}
+
+#[test]
+fn a_region_without_routing_says_so() {
+    let node = Arc::new(FakeExecutor::new(Ok(Value::Null)));
+    let queries = QueryService::new(node, None).unwrap();
+    assert_eq!(queries.status(), json!({"enabled": false}));
 }
