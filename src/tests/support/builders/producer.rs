@@ -1,7 +1,7 @@
 //! Settings and status of the workers that produce or publish data.
 
 use crate::{
-    adapters::GameMasterTargets,
+    assembly,
     config::Config,
     error::AppError,
     master_database_worker, master_git_worker, master_notify,
@@ -25,8 +25,7 @@ pub(crate) fn master_updater(
     cfg: &Config,
     region: &RegionRuntime,
 ) -> Result<Arc<MasterUpdater>, UpdateError> {
-    let targets = Box::new(GameMasterTargets(region.client().clone()));
-    MasterUpdater::new(cfg.update_settings()?, targets, region.hub().clone())
+    assembly::master_updater(cfg, region.client().clone(), region.hub().clone())
 }
 
 /// The other workers of a region around its hub, as in the service.
