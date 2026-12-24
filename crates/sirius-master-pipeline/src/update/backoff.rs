@@ -4,7 +4,7 @@
 //! row its next attempt waits for twice the interval, then for four times and so on. The game is still
 //! asked in every interval, and anything new that it announces is tried at once.
 
-use crate::target::MasterTarget;
+use crate::{reconciler::doubled, target::MasterTarget};
 use std::time::{Duration, Instant};
 
 /// The longest wait, unless the interval itself is longer.
@@ -37,22 +37,17 @@ impl Backoff {
     /// Counts a failure of `target` in the pass that began `now`.
     pub(super) fn failed(&mut self, target: MasterTarget, now: Instant) {
         let before = self.failing.take().filter(|f| f.target == target);
-        let doublings = before.map_or(0, |failing| failing.failures);
-        let until = match doublings {
+        let failures = before.map_or(0, |f| f.failures).saturating_add(1);
+        let until = match failures {
             // The next pass comes after the interval anyway.
-            0 => now,
-            _ => now + self.interval_doubled(doublings),
+            1 => now,
+            _ => now + doubled(self.interval, failures, CEILING.max(self.interval)),
         };
         self.failing = Some(Failing {
             target,
-            failures: doublings.saturating_add(1),
+            failures,
             until,
         });
-    }
-    fn interval_doubled(&self, times: u32) -> Duration {
-        let factor = 1u32.checked_shl(times).unwrap_or(u32::MAX);
-        let ceiling = CEILING.max(self.interval);
-        self.interval.saturating_mul(factor).min(ceiling)
     }
     /// The failing version was installed or is no longer needed.
     pub(super) fn forget(&mut self) {

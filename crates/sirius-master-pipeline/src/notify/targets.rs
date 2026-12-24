@@ -1,5 +1,6 @@
 //! All consumers of one scope.
 use super::{config::bad_config, Config, Error, Target};
+use crate::metrics::Notices;
 use futures_util::{stream, StreamExt};
 use serde_json::{json, Value};
 use sirius_core::{error::AppError, scope::Scope};
@@ -10,7 +11,10 @@ const CONCURRENT: usize = 4;
 
 /// Configured consumers for one scope. Holds no publication state of its own:
 /// callers supply the committed content hash they actually serve.
-pub struct Targets(Vec<Named>);
+pub struct Targets {
+    named: Vec<Named>,
+    notices: Notices,
+}
 impl Targets {
     /// `tokens` has one for every target of `policy`.
     pub fn new(policy: &Config, tokens: &[String], scope: Scope) -> Result<Self, AppError> {
@@ -35,12 +39,18 @@ impl Targets {
                 })?,
             });
         }
-        Ok(Self(targets))
+        let names = targets.iter().map(|target| target.name.as_str());
+        Ok(Self {
+            notices: Notices::new(scope.region, names),
+            named: targets,
+        })
     }
     /// Try every target even if another target fails. Successful targets deduplicate, each by the
     /// content that it accepted itself, also when the caller gives up on the others.
     pub async fn deliver(&mut self, hash: &str) -> Result<usize, Error> {
-        let deliveries: Vec<_> = self.0.iter_mut().map(|t| t.deliver(hash)).collect();
+        let notices = &self.notices;
+        let deliveries = self.named.iter_mut().map(|t| t.deliver(hash, notices));
+        let deliveries: Vec<_> = deliveries.collect();
         let results: Vec<_> = stream::iter(deliveries)
             .buffer_unordered(CONCURRENT)
             .collect()
@@ -50,7 +60,7 @@ impl Targets {
     }
     /// Names and acknowledged content only; origins and credentials stay private.
     pub fn status(&self) -> Vec<Value> {
-        self.0
+        self.named
             .iter()
             .map(|Named { name, target }| {
                 json!({"name":name,"accepted_content_sha256":target.accepted()})
@@ -66,10 +76,15 @@ struct Named {
 }
 impl Named {
     /// How many notices were accepted: none when the target already has this content.
-    async fn deliver(&mut self, hash: &str) -> Result<usize, Error> {
+    async fn deliver(&mut self, hash: &str, notices: &Notices) -> Result<usize, Error> {
         let sent = self.target.deliver(hash).await;
-        if sent.is_err() {
-            tracing::warn!(target = %self.name, "Master notification was not accepted");
+        match &sent {
+            Ok(true) => notices.sent(&self.name, true),
+            Ok(false) => {}
+            Err(_) => {
+                notices.sent(&self.name, false);
+                tracing::warn!(target = %self.name, "Master notification was not accepted");
+            }
         }
         sent.map(usize::from)
     }

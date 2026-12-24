@@ -1,11 +1,16 @@
 //! Repeats the update in its interval.
 use super::{backoff::Backoff, MasterUpdater, UpdateError};
 use crate::{
+    metrics::Installed,
     reconciler::{reconcile, PublicationStage},
     status::Failure,
 };
 use chrono::{DateTime, Utc};
-use std::{mem, sync::Arc, time::Instant};
+use std::{
+    mem,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
 
 /// The game announces nothing by itself, so nobody wakes this stage.
@@ -13,6 +18,7 @@ struct Stage {
     updater: Arc<MasterUpdater>,
     /// The beginning of the maintenance that the log has told.
     maintenance: Option<DateTime<Utc>>,
+    installed: Installed,
     backoff: Backoff,
 }
 impl PublicationStage for Stage {
@@ -43,6 +49,10 @@ impl PublicationStage for Stage {
                 "Master update failed; keeping installed snapshot"
             ),
         }
+        self.installed.refresh().await;
+    }
+    fn pause(&self) -> Duration {
+        self.updater.interval
     }
 }
 impl Stage {
@@ -70,12 +80,12 @@ impl Stage {
 }
 impl MasterUpdater {
     pub async fn run(self: Arc<Self>, shutdown: watch::Receiver<bool>) {
-        let interval = self.interval;
         let stage = Stage {
-            updater: self,
             maintenance: None,
-            backoff: Backoff::new(interval),
+            installed: self.resume().await,
+            backoff: Backoff::new(self.interval),
+            updater: self,
         };
-        reconcile(stage, interval, shutdown).await;
+        reconcile(stage, shutdown).await;
     }
 }

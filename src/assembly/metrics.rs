@@ -7,11 +7,12 @@ use sirius_telemetry::metrics::{Buckets, Error, Reader, Recorder};
 use std::sync::Arc;
 
 /// Every histogram that the crates write, with the upper bounds of its buckets.
-const HISTOGRAMS: [Buckets<'static>; 4] = [
+const HISTOGRAMS: [Buckets<'static>; 5] = [
     sirius_game::metrics::REQUEST_DURATION,
     sirius_game::metrics::LOGIN_DURATION,
     sirius_game::metrics::LOCK_WAIT,
     sirius_routing::metrics::REQUEST_DURATION,
+    sirius_master_pipeline::metrics::RUN_DURATION,
 ];
 
 /// Makes a recorder that of the process, as [`Recorder::install`] does. That works once, so a test that

@@ -4,6 +4,7 @@
 mod git_config;
 mod git_worker;
 mod maintenance;
+mod metrics;
 mod notify_delivery;
 mod notify_targets;
 mod notify_worker;

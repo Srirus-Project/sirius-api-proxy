@@ -1,6 +1,6 @@
 //! When a stage works. The clock is the one of the test, so every time is exact.
 
-use crate::reconciler::{reconcile, PublicationStage};
+use crate::reconciler::{doubled, reconcile, PublicationStage};
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -59,7 +59,10 @@ impl PublicationStage for Probe {
         sleep(self.takes).await;
         self.record.note(&self.record.completed);
     }
-    async fn woken(&self) {
+    fn pause(&self) -> Duration {
+        INTERVAL
+    }
+    async fn woken(&mut self) {
         self.wake.notified().await;
     }
     fn stopped(&mut self) {
@@ -78,7 +81,7 @@ fn start(
         wake: wake.clone(),
         record: record.clone(),
     };
-    let task = tokio::spawn(reconcile(probe, INTERVAL, stop.clone()));
+    let task = tokio::spawn(reconcile(probe, stop.clone()));
     (task, record)
 }
 
@@ -159,4 +162,38 @@ async fn a_stage_that_hangs_holds_up_no_other_one() {
     stop.send(true).unwrap();
     hanging.await.unwrap();
     working.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stage_chooses_its_pause_after_every_pass() {
+    struct Failing(Record);
+    impl PublicationStage for Failing {
+        async fn pass(&mut self) {
+            self.0.note(&self.0.started);
+        }
+        fn pause(&self) -> Duration {
+            let failures = self.0.started().len() as u32;
+            doubled(Duration::from_secs(10), failures, Duration::from_secs(45))
+        }
+    }
+    let (stop, stopping) = watch::channel(false);
+    let record = Record::new();
+    let task = tokio::spawn(reconcile(Failing(record.clone()), stopping));
+    sleep(Duration::from_secs(170)).await;
+    assert_eq!(record.started(), [0, 10, 30, 70, 115, 160]);
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}
+
+#[test]
+fn a_wait_doubles_with_every_failure_up_to_its_limit() {
+    let minute = Duration::from_secs(60);
+    let waits = |failures| doubled(minute, failures, minute * 30).as_secs() / 60;
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5, 6, 7].map(waits),
+        [1, 1, 2, 4, 8, 16, 30, 30]
+    );
+    // However often it fails.
+    assert_eq!([33, 34, 1000, u32::MAX].map(waits), [30; 4]);
+    assert_eq!(doubled(minute, 3, minute / 2), minute / 2);
 }

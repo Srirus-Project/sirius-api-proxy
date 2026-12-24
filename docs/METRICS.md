@@ -58,8 +58,9 @@ never [compressed](HTTP_COMPRESSION.md).
 - Values that change without an event, such as an age, are read when they are scraped.
 - Counters begin at 0 when the process starts. Those of rare events are in the answer from then on.
   Any other series appears with its first event, so `increase()` does not see that one.
-- `result` is `ok` or tells what went wrong. An error of this service has the `code` of its JSON answer
-  there, such as `upstream_timeout` or `account_unavailable`.
+- The `result` of a request, a login or a check is `ok` or tells what went wrong. An error of this service
+  has the `code` of its JSON answer there, such as `upstream_timeout` or `account_unavailable`. The
+  other results are listed with their metrics.
 
 Nothing is collected without the section, and one-shot commands collect nothing.
 
@@ -147,6 +148,38 @@ A region with [node routing](NODE_ROUTING.md) has these. `node` is a name from t
 | `sirius_node_state` | Gauge | `region`, `node` | 0: queries go to the node. 1: it cools down. 2: the next query is a probe, or one is running |
 | `sirius_node_transitions_total` | Counter | `region`, `node`, `transition` | Each cooldown (`cooldown_started`), failed probe (`probe_failed`) and recovery (`recovered`) |
 
+### Master data
+
+The workers are `master_update`, `master_sync`, `master_git`, `master_database` and `master_notify` of a
+region, and `registry_owner` and `registry_notify` of a [registry](REGISTRY_SERVICE.md): the same names
+as `worker` in the [application log](APPLICATION_LOG.md). A worker that is not configured has no series.
+
+| Name | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `sirius_master_runs_total` | Counter | `region`, `worker`, `result` | Passes of a worker |
+| `sirius_master_run_duration_seconds` | Histogram | `region`, `worker` | How long the passes took |
+| `sirius_master_failures_total` | Counter | `region`, `worker`, `step`, `code` | Failures by the step and the code that `last_error` has in the [status documents](MASTER_NETWORK.md#status-of-the-master-workers) |
+| `sirius_master_consecutive_failures` | Gauge | `region`, `worker` | Failed passes since the last success |
+| `sirius_master_last_success_timestamp_seconds` | Gauge | `region`, `worker` | When the last successful pass ended, in Unix time |
+| `sirius_master_publications_total` | Counter | `region`, `sink` | New contents that a sink has received: `files` (the directory of the snapshots), `git` or `database` |
+| `sirius_master_notices_total` | Counter | `region`, `target`, `result` | Hints that were sent to a consumer, by its name in `targets`: `accepted` or `failed` |
+| `sirius_master_snapshot_info` | Gauge | `region`, `version`, `resource_version` | Always 1. The snapshot that `CURRENT` names |
+
+- `result` of a pass is `changed` (something new was carried over), `unchanged`, `failed`, `maintenance`
+  (of the game) or `held` (a [version that keeps failing](MASTER_NETWORK.md#versions-that-keep-failing)
+  was not tried again). The first three are in the answer from the start.
+- Maintenance and `held` neither add to `sirius_master_consecutive_failures` nor set it back.
+- `unchanged` is a success. An age of the last success above a few intervals therefore means that a worker
+  does not get through, not that the game has nothing new.
+- After a restart, the last success of `master_update`, `master_sync` and `registry_owner` is the time at
+  which the snapshot in the directory was installed, until their first pass succeeds. The other workers
+  have none before that. A service that has never installed anything has none either.
+- A pass of `registry_owner` can fail twice, in the synchronization (steps before `publish`) and in the
+  publication. It is one pass and two failures.
+- `sirius_master_snapshot_info` is read at the start and after every pass of `master_update`, `master_sync`
+  and `registry_owner`. `resource_version` is empty when the snapshot does not name one. A registry with
+  PostgreSQL shows its staged snapshot, which can be newer than the served one.
+
 ### Callers of this service
 
 | Name | Type | Labels | Meaning |
@@ -160,12 +193,15 @@ The access log has it.
 
 ### Buckets
 
-The histograms above have the upper bounds 0.001, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 and
-30 seconds.
+| Histograms | Upper bounds in seconds |
+| --- | --- |
+| `sirius_master_run_duration_seconds` | 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800 |
+| All others | 0.001, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30 |
 
 ## Alerts
 
-These are a start. The thresholds depend on how much a region is used.
+These are a start. The thresholds depend on how much a region is used and on the intervals of its
+workers.
 
 | Condition | Meaning |
 | --- | --- |
@@ -175,6 +211,8 @@ These are a start. The thresholds depend on how much a region is used.
 | `sum by (region) (rate(sirius_cache_lookups_total{result="error"}[5m])) > 0` | Redis does not work, so every call goes to the game |
 | `sirius_node_state > 0` | A node cools down |
 | `sirius_game_lock_waiters > 10` | Calls queue up |
+| `time() - sirius_master_last_success_timestamp_seconds > 3600` | A Master worker has not got through for an hour, or the game has been under maintenance for that long |
+| `sirius_master_consecutive_failures > 3` | A Master worker keeps failing; `sirius_master_failures_total` and the log tell why |
 
 ## Going back to an older version
 

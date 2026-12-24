@@ -2,6 +2,7 @@
 use super::{error::Fault, owner::Owner, Error, Settings};
 use crate::{
     hub::PublicationHub,
+    metrics::{Installed, Meter, Sink},
     status::{Cause, Failure, Outcome, Position, Progress, Step},
 };
 use chrono::Utc;
@@ -29,6 +30,7 @@ pub struct Syncer {
     pub(super) hub: Option<Arc<PublicationHub>>,
     /// Held during a pass, so there is never more than one.
     progress: Mutex<Progress>,
+    files: Sink,
     timeout: Duration,
     pub(super) interval: Duration,
     retention: Option<Retention>,
@@ -40,7 +42,8 @@ struct Staged {
     reused: usize,
 }
 impl Syncer {
-    /// `hub` is absent for a registry owner, which reports its synchronization itself.
+    /// `hub` is absent for a registry owner. For that one the synchronization is a part of its own passes,
+    /// which it reports itself.
     pub fn new(
         settings: Settings,
         hub: Option<Arc<PublicationHub>>,
@@ -67,12 +70,17 @@ impl Syncer {
         {
             return Err(AppError::Config("invalid Master sync scope or output"));
         }
+        let progress = match &hub {
+            Some(_) => Progress::of(Meter::new(scope.region, "master_sync")),
+            None => Progress::default(),
+        };
         Ok(Arc::new(Self {
             owner: Owner::new(&policy, &token, scope.region)?,
+            files: Sink::files(scope.region),
             scope,
             output,
             hub,
-            progress: Default::default(),
+            progress: Mutex::new(progress),
             timeout: Duration::from_secs(policy.timeout_seconds),
             interval: Duration::from_secs(policy.interval_seconds),
             retention,
@@ -81,8 +89,14 @@ impl Syncer {
     pub async fn update_once(&self) -> Result<Value, Error> {
         self.check().await.map_err(|failure| failure.error)
     }
+    pub(super) async fn resume(&self) -> Installed {
+        let progress = self.progress.lock().await;
+        progress
+            .resume(self.output.clone(), self.scope.clone())
+            .await
+    }
     /// [`Self::update_once`] with the cause of a failure.
-    pub(super) async fn check(&self) -> Result<Value, Failure<Error>> {
+    pub async fn check(&self) -> Result<Value, Failure<Error>> {
         let deadline = Instant::now() + self.timeout;
         let position = Position::default();
         let failure = |fault: Fault| Failure {
@@ -96,6 +110,7 @@ impl Syncer {
         let mut progress = tokio::time::timeout_at(deadline, self.progress.lock())
             .await
             .map_err(|_| failure(Error::Timeout.into()))?;
+        progress.begin();
         self.report(&progress, json!({"status":"running"}));
         let mut result = tokio::time::timeout_at(deadline, self.update(deadline, &position))
             .await
@@ -112,13 +127,16 @@ impl Syncer {
         let (document, outcome) = match &result {
             Ok(value) => (
                 json!({"status":"ready","completed_at":completed,"result":value}),
-                Outcome::Success,
+                Outcome::installation(value),
             ),
             Err(Failure { error, cause }) => (
                 json!({"status":"failed","error":error.to_string()}),
                 Outcome::Failure(*cause),
             ),
         };
+        if matches!(outcome, Outcome::Changed) {
+            self.files.received();
+        }
         progress.settle(completed, outcome);
         self.report(&progress, document);
         result

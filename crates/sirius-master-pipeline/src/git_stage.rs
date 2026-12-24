@@ -2,9 +2,10 @@
 //! changes the installed snapshot.
 use crate::{
     hub::PublicationHub,
+    metrics::{Meter, Sink},
     reconciler::{reconcile, PublicationStage},
     section::{needs_directory, NO_MASTER},
-    status::Publications,
+    status::{Publications, Receipt},
 };
 use serde::Deserialize;
 use sirius_core::{
@@ -106,16 +107,18 @@ impl Worker {
             directory,
         } = settings;
         policy.validate(scope.region, Some(&directory))?;
+        let meter = Meter::new(scope.region, "master_git");
+        let sink = Sink::git(scope.region);
         Ok(Self {
             config: policy,
             source: directory,
             scope,
             hub,
-            status: Publications::default(),
+            status: Publications::new(meter, sink),
         })
     }
     pub async fn update_once(&mut self) -> Result<git::Receipt, git::Error> {
-        self.hub.record_git(self.status.running());
+        self.hub.record_git(self.status.begin());
         let result = match &self.config.remote {
             Some(remote) => {
                 git::publish_with_options(
@@ -149,8 +152,7 @@ impl Worker {
         result
     }
     pub async fn run(self, stop: watch::Receiver<bool>) {
-        let interval = Duration::from_secs(self.config.interval_seconds);
-        reconcile(self, interval, stop).await;
+        reconcile(self, stop).await;
     }
 }
 impl PublicationStage for Worker {
@@ -158,11 +160,22 @@ impl PublicationStage for Worker {
         // The status and the log have the result already.
         let _ = self.update_once().await;
     }
-    async fn woken(&self) {
+    fn pause(&self) -> Duration {
+        Duration::from_secs(self.config.interval_seconds)
+    }
+    async fn woken(&mut self) {
         self.hub.installed_for_git().await;
     }
     fn stopped(&mut self) {
         self.hub.record_git(self.status.stopped());
+    }
+}
+impl Receipt for git::Receipt {
+    fn content(&self) -> &str {
+        &self.content_sha256
+    }
+    fn changed(&self) -> bool {
+        self.changed
     }
 }
 /// Stable: alerts select these.

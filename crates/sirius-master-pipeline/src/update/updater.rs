@@ -2,6 +2,7 @@
 use super::{backoff::Backoff, download::Cdn, Settings, UpdateError};
 use crate::{
     hub::PublicationHub,
+    metrics::{Installed, Meter, Sink},
     status::{Cause, Failure, Outcome, Position, Progress, Step},
     target::{MasterTarget, MasterTargetSource},
 };
@@ -32,6 +33,7 @@ pub struct MasterUpdater {
     pub(super) interval: Duration,
     /// Held during a pass, so there is never more than one.
     progress: Mutex<Progress>,
+    files: Sink,
     deadline: Duration,
     retention: Option<Retention>,
 }
@@ -62,7 +64,8 @@ impl MasterUpdater {
             output: directory,
             region,
             interval: Duration::from_secs(policy.interval_seconds),
-            progress: Default::default(),
+            progress: Mutex::new(Progress::of(Meter::new(region, "master_update"))),
+            files: Sink::files(region),
             deadline: Duration::from_secs(policy.network.update_timeout_seconds),
             retention,
         }))
@@ -80,6 +83,11 @@ impl MasterUpdater {
         let mut backoff = Backoff::new(self.interval);
         let result = self.check(&mut backoff, Instant::now()).await;
         result.map_err(|failure| failure.error)
+    }
+    pub(super) async fn resume(&self) -> Installed {
+        let progress = self.progress.lock().await;
+        let scope = self.hub.scope().clone();
+        progress.resume(self.output.clone(), scope).await
     }
     /// When the maintenance began that the passes have found and that has not ended since.
     pub(super) async fn maintenance_since(&self) -> Option<DateTime<Utc>> {
@@ -105,6 +113,7 @@ impl MasterUpdater {
         let mut progress = tokio::time::timeout_at(deadline, self.progress.lock())
             .await
             .map_err(|_| failure(UpdateError::Timeout))?;
+        progress.begin();
         let started = Utc::now();
         let running = json!({"status":"running","started_at":started});
         self.hub.record_update(progress.describe(running));
@@ -125,7 +134,7 @@ impl MasterUpdater {
         let (status, outcome) = match &result {
             Ok(value) => {
                 document["result"] = value.clone();
-                ("ready", Outcome::Success)
+                ("ready", Outcome::installation(value))
             }
             Err(Failure { error, cause }) => {
                 document["error"] = json!(error.to_string());
@@ -139,6 +148,9 @@ impl MasterUpdater {
         document["status"] = json!(status);
         if let Some(wait) = backoff.wait(now) {
             document["retry_at"] = json!(started + wait);
+        }
+        if matches!(outcome, Outcome::Changed) {
+            self.files.received();
         }
         progress.settle(completed, outcome);
         self.hub.record_update(progress.describe(document));

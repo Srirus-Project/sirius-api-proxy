@@ -1,8 +1,8 @@
 //! Where the Master workers of one region meet: what each of them reports, and who wakes whom.
+use crate::status::StatusDocument;
 use serde_json::{json, Value};
 use sirius_core::{error::AppError, scope::Scope};
 use sirius_internal::hint::UpdateHint;
-use std::sync::{PoisonError, RwLock};
 use tokio::sync::Notify;
 
 /// The workers that a region has. Every other one is reported as `disabled`.
@@ -16,22 +16,10 @@ pub struct Workers {
     pub database: bool,
 }
 
-/// The document that an internal route shows about a worker.
-struct Status(RwLock<Value>);
-impl Status {
-    fn new(present: bool) -> Self {
-        let status = if present { "pending" } else { "disabled" };
-        Self(RwLock::new(json!({"status": status})))
-    }
-    fn set(&self, document: Value) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = document;
-    }
-    fn get(&self) -> Value {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
+/// What is known about a worker before it reports.
+fn unreported(present: bool) -> StatusDocument {
+    let status = if present { "pending" } else { "disabled" };
+    StatusDocument::new(json!({"status": status}))
 }
 
 /// Created once for a region and shared by its workers and its routes.
@@ -42,9 +30,9 @@ impl Status {
 pub struct PublicationHub {
     scope: Scope,
     has_sync: bool,
-    update: Status,
-    git: Status,
-    database: Status,
+    update: StatusDocument,
+    git: StatusDocument,
+    database: StatusDocument,
     sync_requested: Notify,
     installed_for_git: Notify,
     installed_for_database: Notify,
@@ -56,14 +44,19 @@ impl PublicationHub {
             scope,
             has_sync: workers.sync,
             // A region has at most one of the two that install snapshots.
-            update: Status::new(workers.update || workers.sync),
-            git: Status::new(workers.git),
-            database: Status::new(workers.database),
+            update: unreported(workers.update || workers.sync),
+            git: unreported(workers.git),
+            database: unreported(workers.database),
             sync_requested: Notify::new(),
             installed_for_git: Notify::new(),
             installed_for_database: Notify::new(),
             installed_for_notices: Notify::new(),
         }
+    }
+
+    /// What the snapshots of this region are for.
+    pub(crate) fn scope(&self) -> &Scope {
+        &self.scope
     }
 
     /// Reports the updater or the synchronization. A newly installed snapshot wakes everyone who

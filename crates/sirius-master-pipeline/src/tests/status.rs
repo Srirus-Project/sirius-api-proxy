@@ -28,7 +28,7 @@ fn progress_tells_the_last_check_the_last_success_and_the_last_error() {
             "last_error": null,
         })
     );
-    progress.settle(at(1), Outcome::Success);
+    progress.settle(at(1), Outcome::Changed);
     progress.settle(at(2), Outcome::Failure(CAUSE));
     progress.settle(at(3), Outcome::Failure(CAUSE));
     assert_eq!(
@@ -61,7 +61,7 @@ fn progress_tells_the_last_check_the_last_success_and_the_last_error() {
     let document = progress.describe(own.clone());
     assert_eq!(document["maintenance_since"], json!(at(4)));
     assert_eq!(document["consecutive_failures"], 3);
-    progress.settle(at(8), Outcome::Success);
+    progress.settle(at(8), Outcome::Unchanged);
     let document = progress.describe(own);
     assert_eq!(document["last_success_at"], json!(at(8)));
     assert_eq!(document["consecutive_failures"], 0);
