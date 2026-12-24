@@ -11,6 +11,7 @@ pub async fn run() -> Outcome {
         name: "Sirius API Proxy",
         listen: prepared.listen,
         router: prepared.router,
+        internal: prepared.internal,
         tls: prepared.tls,
     }
     .run(|stopping| workers.spawn(&stopping), stop)

@@ -151,6 +151,7 @@ async fn multi_region_compression_is_root_only_and_peer_stays_identity() {
         metrics: None,
         region_health: None,
         listen: "127.0.0.1:0".parse().unwrap(),
+        internal_listen: None,
         regions: BTreeMap::from([
             ("jp".into(), jp),
             ("hk".into(), regional_config(Region::Hk)),

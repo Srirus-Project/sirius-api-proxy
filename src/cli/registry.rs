@@ -31,6 +31,7 @@ async fn run(config: &Config, stop: impl Future<Output = ()> + Send) -> Outcome 
         name: "Sirius Master registry",
         listen: prepared.listen,
         router: prepared.router,
+        internal: prepared.internal,
         tls: prepared.tls,
     }
     .run(

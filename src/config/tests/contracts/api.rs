@@ -20,6 +20,7 @@ fn deployment(c: &MultiConfig) -> Value {
     fields!(c, MultiConfig {
         logging = logging.as_ref().map(sections::logging),
         listen,
+        internal_listen,
         tls = tls.as_ref().map(sections::tls),
         access_log = access_log.as_ref().map(sections::access_log),
         http_compression = http_compression
@@ -56,6 +57,7 @@ fn profile(c: &Config) -> Value {
             .as_deref()
             .unwrap_or(Path::new(sirius_game::DEFAULT_PROTOCOL_DIRECTORY)),
         listen,
+        internal_listen,
         tls = tls.as_ref().map(sections::tls),
         access_log = access_log.as_ref().map(sections::access_log),
         http_compression = http_compression

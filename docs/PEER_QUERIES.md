@@ -9,12 +9,16 @@ service. Restart after changing the credential reference/value.
 peer_token_env: SIRIUS_JP_PEER_TOKEN
 ```
 
-Use a dedicated Bearer token per region. Deployment startup rejects reuse across regions
-or with public API, administrative, configured game credential environment values, CDN or
-asset-updater tokens. Administrative tokens are the internal token and those
-[for one route](DEPLOYMENT_CHECKS.md#internal-tokens-for-one-route), none of which opens this one. Peer authorization does not grant account inspection, protocol reload,
-resource snapshot or updater control. Protect the listener with the existing TLS configuration
-or a trusted encrypted private transport; this setting does not configure transport encryption.
+Use a dedicated Bearer token per region. Deployment startup rejects reuse across regions or with
+public API, administrative, configured game credential environment values, CDN or asset-updater
+tokens. Administrative tokens are the internal token and those [for one
+route](DEPLOYMENT_CHECKS.md#internal-tokens-for-one-route), none of which opens this one. Peer
+authorization does not grant account inspection, protocol reload, resource snapshot or updater
+control. The route is one of the internal ones: with
+[`internal_listen`](LISTENER_TLS.md#a-second-listener-for-the-internal-routes) it is only at that
+address, and the other nodes need it as the `origin` of their target. Protect the listener with the
+existing TLS configuration or a trusted encrypted private transport; this setting does not configure
+transport encryption.
 
 ## Contract version 1
 

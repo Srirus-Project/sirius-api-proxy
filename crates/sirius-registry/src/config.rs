@@ -6,7 +6,7 @@ use sirius_core::{
     scope::Scope,
 };
 use sirius_http::{
-    access_log, compression,
+    access_log, compression, endpoints,
     health::regions::{self, Access},
     listener::TlsConfig,
     metrics,
@@ -21,6 +21,8 @@ use std::{net::SocketAddr, path::PathBuf};
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
+    /// An address of their own for the internal routes; absent they are at `listen`, too.
+    pub internal_listen: Option<SocketAddr>,
     pub token_env: String,
     #[serde(deserialize_with = "sirius_core::scope::config_scope")]
     pub scope: Scope,
@@ -59,6 +61,7 @@ impl Config {
         Ok(collect(|problems| self.check(problems))?)
     }
     pub fn check(&self, problems: &mut Problems) {
+        endpoints::check(problems, self.listen, self.internal_listen);
         problems.within("scope", |problems| {
             problems.unless(
                 self.scope.region.master_supported(),

@@ -4,7 +4,6 @@ use crate::config::{
     credentials::{self, Inbound},
     Config, Process, Profile,
 };
-use axum::Router;
 use sirius_api::{dispatch, peer, router, RegionState};
 use sirius_core::{
     error::{with_causes, AppError},
@@ -13,14 +12,14 @@ use sirius_core::{
 };
 use sirius_game::{GameClient, GameSettings};
 use sirius_global_sdk::SdkSessions;
-use sirius_http::{health::regions::Probe, request_id};
+use sirius_http::{endpoints::Routes, health::regions::Probe};
 use sirius_internal::paths;
 use sirius_master::admission::Gate;
 use sirius_master_pipeline::hub::PublicationHub;
 use std::{error::Error, fmt, sync::Arc};
 
 pub(super) struct Region {
-    pub router: Router,
+    pub routes: Routes,
     pub workers: WorkerSet,
     /// The part that the metrics and the health have to look at.
     pub state: Arc<RegionState>,
@@ -67,9 +66,9 @@ fn parts(
             "Internal route has a token of its own"
         );
     }
-    let mut routes = Router::new();
+    let mut internal = router::internal(&state, &internal_prefix, &tokens.internal);
     for (_, worker) in &workers.asset_dispatchers {
-        routes = routes.merge(dispatch::router(
+        internal = internal.merge(dispatch::router(
             worker.control(),
             &format!("{internal_prefix}/asset-dispatch"),
             tokens.internal.full().to_owned(),
@@ -78,19 +77,15 @@ fn parts(
     // Whatever wraps the routes of a region later must keep to the rule of `peer::router`.
     if let Some(token) = tokens.peer {
         let prefix = format!("{internal_prefix}/peer");
-        routes = routes.merge(peer::router(client, &prefix, token));
+        internal = internal.merge(peer::router(client, &prefix, token));
     }
-    let router = routes
-        .merge(router::public(
-            &state,
-            &api_prefix,
-            tokens.public,
-            process.http_compression,
-        ))
-        .merge(router::internal(&state, &internal_prefix, &tokens.internal));
-    let router = request_id::in_region(router, config.region.name());
+    let routes = Routes {
+        public: router::public(&state, &api_prefix, tokens.public, process.http_compression),
+        internal,
+        ..Routes::default()
+    };
     Ok(Region {
-        router,
+        routes: routes.in_region(config.region.name()),
         workers,
         state: Arc::new(state),
     })

@@ -1,8 +1,11 @@
-//! What both services do once their parts are built: take the port, start the workers, answer until
+//! What both services do once their parts are built: take the ports, start the workers, answer until
 //! somebody asks them to stop, and wait for the workers.
 use super::Outcome;
 use axum::Router;
-use sirius_http::listener::{serve, LoadedTls};
+use sirius_http::{
+    endpoints::Endpoint,
+    listener::{serve, LoadedTls},
+};
 use std::{
     future::{ready, Future},
     net::SocketAddr,
@@ -15,6 +18,9 @@ pub(crate) struct Service {
     pub name: &'static str,
     pub listen: SocketAddr,
     pub router: Router,
+    /// A second port with its routes.
+    pub internal: Option<Endpoint>,
+    /// For both ports.
     pub tls: Option<LoadedTls>,
 }
 impl Service {
@@ -36,20 +42,43 @@ impl Service {
         if stopped {
             return Ok(());
         }
-        // Without the port no worker may run: another process may be at work with the same state.
-        let listener = TcpListener::bind(self.listen).await;
-        let listener = listener.map_err(|error| format!("cannot use {}: {error}", self.listen))?;
+        // Without its ports no worker may run: another process may be at work with the same state.
+        let listener = bind(self.listen).await?;
+        let internal = match self.internal {
+            Some(endpoint) => Some((bind(endpoint.listen).await?, endpoint)),
+            None => None,
+        };
         let (shutdown, stopping) = watch::channel(false);
-        let workers = start(stopping);
+        let workers = start(stopping.clone());
         tracing::info!(listen = %self.listen, "{} listening", self.name);
-        serve(listener, self.router, self.tls, async {
+        let public = serve(listener, self.router, self.tls.clone(), asked(&stopping));
+        let internal = async {
+            if let Some((listener, Endpoint { listen, router })) = internal {
+                tracing::info!(%listen, "{} listening for its internal routes", self.name);
+                serve(listener, router, self.tls, asked(&stopping)).await;
+            }
+        };
+        // Both ports and the workers learn of the request at the same time.
+        let stop = async {
             stop.await;
-            let _ = shutdown.send(true);
-        })
-        .await;
+            shutdown.send_replace(true);
+        };
+        tokio::join!(public, internal, stop);
         for worker in workers {
             worker.await?;
         }
         Ok(())
+    }
+}
+async fn bind(listen: SocketAddr) -> Result<TcpListener, String> {
+    let listener = TcpListener::bind(listen).await;
+    listener.map_err(|error| format!("cannot use {listen}: {error}"))
+}
+/// Ends when the service is asked to stop.
+fn asked(stopping: &watch::Receiver<bool>) -> impl Future<Output = ()> + Send {
+    let mut stopping = stopping.clone();
+    async move {
+        // Without a sender nobody can ask any more, which is the end as well.
+        let _ = stopping.wait_for(|stop| *stop).await;
     }
 }

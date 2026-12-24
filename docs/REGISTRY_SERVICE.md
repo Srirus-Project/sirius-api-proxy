@@ -32,7 +32,10 @@ routes are absent. The optional root section `metrics` adds [`GET /metrics`](MET
 its own, which must differ from every other credential here. The owner and the notifier are in it with
 their passes, failures, last success and the installed version. The optional root section `region_health`
 adds [`GET /health/regions`](HEALTH.md), which says whether the synchronization and the publication of the
-owner keep failing. Its `access: internal` needs an owner, whose internal token opens it.
+owner keep failing. Its `access: internal` needs an owner, whose internal token opens it. The optional
+[`internal_listen`](LISTENER_TLS.md#a-second-listener-for-the-internal-routes) moves the routes of the owner,
+`/metrics` and an internal `/health/regions` to a second address. Producers that notify this registry then
+need that address as their `origin`; consumers of the Master data change nothing.
 
 | Route under `/api/v1/master-data` | Meaning |
 | --- | --- |

@@ -148,18 +148,26 @@ fn multi_with(
     metrics: Option<metrics::Config>,
     region_health: Option<regions::Config>,
 ) -> Router {
-    let regions = configs.into_iter().map(|c| (c.region.name().into(), c));
     let deployment = DeploymentConfig::Multi(Box::new(MultiConfig {
+        metrics,
+        region_health,
+        ..multi_config(configs)
+    }));
+    deployment.prepare_with(|_| Ok(())).unwrap().router
+}
+pub(super) fn multi_config(configs: Vec<Config>) -> MultiConfig {
+    let regions = configs.into_iter().map(|c| (c.region.name().into(), c));
+    MultiConfig {
         logging: None,
         tls: None,
         access_log: None,
         http_compression: Some(compression::Config { enabled: true }),
-        metrics,
-        region_health,
+        metrics: None,
+        region_health: None,
         listen: "127.0.0.1:0".parse().unwrap(),
+        internal_listen: None,
         regions: BTreeMap::from_iter(regions),
-    }));
-    deployment.prepare_with(|_| Ok(())).unwrap().router
+    }
 }
 
 /// The paths of a router. Its debug output is the only place where axum tells them.

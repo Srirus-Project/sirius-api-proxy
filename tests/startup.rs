@@ -199,20 +199,36 @@ impl Service {
         std::fs::write(directory.join(self.file()), config.to_string()).unwrap();
         Program::spawn(directory, self.arguments(), environment)
     }
-    /// Starts on a free port. Another process can take the port before the program binds it, so
-    /// that one failure is tried again.
     async fn start(
         self,
         directory: &Path,
-        mut config: Value,
+        config: Value,
         environment: &[(&str, &str)],
     ) -> (Program, SocketAddr) {
+        let (program, [address]) = self
+            .start_at(["listen"], directory, config, environment)
+            .await;
+        (program, address)
+    }
+    /// Starts with a free port for each of these settings. Another process can take a port before the
+    /// program binds it, so that one failure is tried again.
+    async fn start_at<const N: usize>(
+        self,
+        settings: [&str; N],
+        directory: &Path,
+        mut config: Value,
+        environment: &[(&str, &str)],
+    ) -> (Program, [SocketAddr; N]) {
         for _ in 0..5 {
-            let address = TcpListener::bind(ANY_PORT).unwrap().local_addr().unwrap();
-            config["listen"] = json!(address);
+            // All of them are taken together, so that they differ.
+            let free = settings.map(|_| TcpListener::bind(ANY_PORT).unwrap());
+            let addresses = free.map(|listener| listener.local_addr().unwrap());
+            for (setting, address) in settings.iter().zip(addresses) {
+                config[*setting] = json!(address);
+            }
             let mut program = self.spawn(directory, &config, environment);
             if program.listens().await {
-                return (program, address);
+                return (program, addresses);
             }
             let end = program.finish().await;
             assert!(
@@ -253,13 +269,16 @@ fn address_in_use() -> String {
     text.split(" (os error").next().unwrap().to_owned()
 }
 async fn get(address: SocketAddr, path: &str) -> (u16, String) {
+    get_with(address, path, None).await
+}
+async fn get_with(address: SocketAddr, path: &str, token: Option<&str>) -> (u16, String) {
     limited(path, async {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let response = client
-            .get(format!("http://{address}{path}"))
-            .send()
-            .await
-            .unwrap();
+        let mut request = client.get(format!("http://{address}{path}"));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.unwrap();
         (response.status().as_u16(), response.text().await.unwrap())
     })
     .await
@@ -370,6 +389,51 @@ async fn taken_port_stops_the_start_before_any_worker_runs() {
             matches!(&request, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
             "{service:?} started its worker without a listener: {request:?}"
         );
+    }
+}
+
+/// The first port is free, so this one alone has to keep the worker from running.
+#[tokio::test]
+async fn a_taken_internal_port_stops_the_start_before_any_worker_runs() {
+    let reason = address_in_use();
+    for service in Service::ALL {
+        let directory = tempfile::tempdir().unwrap();
+        let taken = TcpListener::bind(ANY_PORT).unwrap();
+        let taken = (taken.local_addr().unwrap(), taken);
+        let remote = TcpListener::bind(ANY_PORT).unwrap();
+        remote.set_nonblocking(true).unwrap();
+        let mut config = service.config(remote.local_addr().unwrap());
+        config["internal_listen"] = json!(taken.0);
+        service
+            .spawn(directory.path(), &config, &[])
+            .refuses(&[&format!("cannot use {}: ", taken.0), &reason])
+            .await;
+        let request = remote.accept();
+        assert!(
+            matches!(&request, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "{service:?} started its worker without a listener: {request:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_listeners_for_one_address_stop_the_start() {
+    let taken = TcpListener::bind(ANY_PORT).unwrap().local_addr().unwrap();
+    let everywhere = SocketAddr::from((Ipv4Addr::UNSPECIFIED, taken.port()));
+    for service in Service::ALL {
+        for (listen, internal) in [(taken, taken), (everywhere, taken), (taken, everywhere)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut config = service.config(ANY_PORT.into());
+            config["listen"] = json!(listen);
+            config["internal_listen"] = json!(internal);
+            service
+                .spawn(directory.path(), &config, &[])
+                .refuses(&[
+                    "Error: invalid configuration",
+                    "internal_listen: must be another address",
+                ])
+                .await;
+        }
     }
 }
 
@@ -579,6 +643,58 @@ async fn sigterm_ends_a_service_with_a_busy_worker_and_status_zero() {
         let end = program.finish().await;
         assert_eq!(end.status.code(), Some(0), "{service:?}: {}", end.status);
         assert_eq!(end.stdout, "", "events belong on stderr");
+    }
+}
+
+/// Whoever has the token gets the same answer at the first port as for a path that does not exist.
+#[cfg(unix)]
+#[tokio::test]
+async fn internal_routes_move_to_their_own_port_and_both_ports_end_with_the_service() {
+    for (service, public, internal, tokens) in [
+        (
+            Service::Api,
+            "/api/v1/regions",
+            "/internal/v1/master-data/updater",
+            ["hk-public", "hk-internal"],
+        ),
+        (
+            Service::Registry,
+            "/api/v1/master-data/manifest",
+            "/internal/v1/master-data/updater",
+            ["registry-public", "registry-internal"],
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let remote = tokio::net::TcpListener::bind(ANY_PORT).await.unwrap();
+        let config = service.config(remote.local_addr().unwrap());
+        let settings = ["listen", "internal_listen"];
+        let (mut program, [first, second]) = service
+            .start_at(settings, directory.path(), config, &[])
+            .await;
+        // The worker runs, and the program tells the second address as well.
+        let _request = limited("worker request", remote.accept()).await.unwrap();
+        while !program.stderr.contains(&second.to_string()) {
+            limited("second address", program.next_line())
+                .await
+                .unwrap();
+        }
+        let [read, administer] = tokens.map(Some);
+        let unknown = get_with(first, "/no/such/path", administer).await;
+        assert_eq!(unknown.0, 404);
+        assert_eq!(get_with(first, internal, administer).await, unknown);
+        assert_eq!(get_with(second, internal, administer).await.0, 200);
+        assert_eq!(get_with(second, internal, read).await.0, 401);
+        assert_eq!(get_with(second, public, read).await, unknown);
+        assert!(![401, 404].contains(&get_with(first, public, read).await.0));
+        for address in [first, second] {
+            assert_eq!(get(address, "/health").await.0, 200);
+        }
+        program.terminate().await;
+        let end = program.finish().await;
+        assert_eq!(end.status.code(), Some(0), "{service:?}: {}", end.status);
+        for address in [first, second] {
+            assert!(std::net::TcpStream::connect(address).is_err(), "{address}");
+        }
     }
 }
 

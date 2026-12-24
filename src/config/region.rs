@@ -56,6 +56,9 @@ pub struct Config {
     #[serde(default, deserialize_with = "named")]
     pub protocol_directory: Option<PathBuf>,
     pub listen: Option<SocketAddr>,
+    /// An address of their own for the internal routes; absent they are at `listen`, too.
+    #[serde(default)]
+    pub internal_listen: Option<SocketAddr>,
     #[serde(default)]
     pub tls: Option<TlsConfig>,
     #[serde(default)]

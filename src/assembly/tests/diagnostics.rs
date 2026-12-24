@@ -24,6 +24,7 @@ fn several(regions: Vec<Config>) -> DeploymentConfig {
         metrics: None,
         region_health: None,
         listen: "127.0.0.1:0".parse().unwrap(),
+        internal_listen: None,
         regions: regions.map(|c| (c.region.name().into(), c)).collect(),
     }))
 }

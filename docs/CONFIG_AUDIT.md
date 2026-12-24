@@ -79,6 +79,7 @@ Original: `BackendConfig`, `Haruki-Sekai-API@07da6b80:src/config.rs:63-80`.
 | Original field | Status | Sirius mapping | Evidence/notes |
 | --- | --- | --- | --- |
 | `host`, `port` | ADAPTED | `listen: SocketAddr` (`src/config/region.rs`; required at the multi-region root, `src/config/deployment.rs`) | The single-region default changed from `0.0.0.0:9999` to `127.0.0.1:9999` (`src/config/deployment.rs`, README). |
+| `internal_listen` (`Haruki-Sekai-API@9953c4d:src/config.rs:47-52`) | ADAPTED | `internal_listen` at the root (`src/config/region.rs`, `src/config/deployment.rs`, `crates/sirius-registry/src/config.rs`) | See [Decision 31](#decisions). |
 | `log_level` | ADAPTED | `logging.level` (off/error/warn/info/debug/trace, `crates/sirius-telemetry/src/config.rs`) | The original let `RUST_LOG` override it (`Haruki-Sekai-API@07da6b80:src/logging.rs:24-31`). Sirius ignores `RUST_LOG` (`docs/APPLICATION_LOG.md`). |
 | `sekai_user_jwt_signing_key` | ADAPTED | `client_auth.signing_key_env` (`crates/sirius-client-auth/src/config.rs`) | HS256 per-client JWT restored ([CLIENT_AUTH.md](CLIENT_AUTH.md)). The original ran open when the key or the user database was absent (`Haruki-Sekai-API@07da6b80:src/api/middleware.rs:44-55`). Sirius fails closed: the static bearer `api_token_env` is always required unless a verified user token is presented. The header is `X-Sirius-Token` instead of `x-haruki-sekai-token` (`crates/sirius-client-auth/src/lib.rs`). |
 | `internal_token` | ADAPTED | `internal_token_env` (required, `src/config/region.rs`) | Original: an empty token disabled `/internal/*`. Sirius always requires it from an env reference. Peer reads use a separate `peer_token_env` (`src/config/region.rs`), which must differ from the API and internal references (`src/config/credentials/mod.rs`). |
@@ -661,6 +662,16 @@ These generic capabilities are intentionally not restored in their original form
    tokens are compared to the end, before the body is read (`crates/sirius-http/src/bearer.rs`). A narrow
    token must differ from every other credential; the same purpose in another region is the exception,
    as with the internal token (`src/config/credentials/rules.rs`).
+31. **`internal_listen` moves the internal routes and refuses only an overlap.** As in the original,
+   `/internal/*` and `/metrics` move to a second address, the public one answers 404 for them, and
+   both are taken before anything starts (`Haruki-Sekai-API@9953c4d:src/config.rs:66-119`,
+   `Haruki-Sekai-API@9953c4d:src/main.rs:119-159`). Peer queries and the asset dispatch routes are below
+   `/internal/v1` and move too (`crates/sirius-http/src/endpoints.rs`, `src/cli/service.rs`).
+   Differences: `/health` is at both addresses, the registry has the key as well instead of ignoring it
+   with a warning, and `tls` is for both listeners. Whether an address is private is not judged,
+   because a container listens at `0.0.0.0`. The asset updater has one root address for an internal and
+   a public route, so with `refresh_token_env` it needs a second one before it can use the new address
+   ([LISTENER_TLS.md](LISTENER_TLS.md#changing-a-running-deployment)).
 
 ## Original fields that were ignored by the original itself
 
@@ -686,7 +697,7 @@ re-checked against the current code; the 1.2.1 additions are listed field by fie
 
 | Section | Fields | Read at |
 | --- | --- | --- |
-| Root profile (`src/config/region.rs`) | `region`, `platform`, `protocol_directory`, `environment`, `endpoint`, `client_version`, `session_lock`, `api_token_env`, `internal_token_env`, `internal_token_envs.{resource_read, master_notify}` (after 1.3.7), `peer_token_env`, `player_id_env`, `player_credential_env`, `master_directory`, `default_cdn_root`, `cdn_credential_env` and the section fields below | `crates/sirius-game/src/client.rs`, `crates/sirius-game/src/rpc/request.rs` and `crates/sirius-game/src/cache_keys.rs` (scope, headers, CDN state), `src/config/credentials/mod.rs`, `crates/sirius-game/src/accounts/credentials.rs` |
+| Root profile (`src/config/region.rs`) | `region`, `platform`, `protocol_directory`, `environment`, `endpoint`, `client_version`, `session_lock`, `api_token_env`, `internal_token_env`, `internal_token_envs.{resource_read, master_notify}` (after 1.3.7), `peer_token_env`, `player_id_env`, `player_credential_env`, `master_directory`, `default_cdn_root`, `cdn_credential_env`, `internal_listen` (after 1.3.7) and the section fields below | `crates/sirius-game/src/client.rs`, `crates/sirius-game/src/rpc/request.rs` and `crates/sirius-game/src/cache_keys.rs` (scope, headers, CDN state), `src/config/credentials/mod.rs`, `crates/sirius-game/src/accounts/credentials.rs` |
 | | `master_retention.keep_snapshots` (1.3.0, `src/config/region.rs`) | `MasterUpdater::new` (`crates/sirius-master-pipeline/src/update/updater.rs`) and `Syncer::new` (`crates/sirius-master-pipeline/src/sync/syncer.rs`), applied by `retain` (`crates/sirius-master/src/retention.rs`) after each settled pass; rejected without `master_directory` or a writer (`src/config/validate.rs`) ([Decision 19](#decisions)) |
 | `upstream` (`crates/sirius-game/src/settings.rs`) | all, including `anonymous_max_inflight`, `coalesce_public_reads`, `http2_keepalive_interval_ms`, `http2_keepalive_timeout_ms` and `version_max_age_seconds` (1.3.0) | `crates/sirius-game/src/transport.rs` (with the keepalive derived in `crates/sirius-game/src/settings.rs`), `crates/sirius-game/src/client.rs`, `crates/sirius-game/src/calls.rs`, `crates/sirius-game/src/rpc/exchange.rs`, version age in `crates/sirius-game/src/version/mod.rs`, SDK proxy in `crates/sirius-game/src/login/revalidate.rs`; `coalesces` also gates `Router::call` (`crates/sirius-routing/src/router.rs`) |
 | `master_update` (`crates/sirius-master-pipeline/src/update/config.rs`) and `network` (`crates/sirius-net/src/download.rs`) | all, including `cdn_authorization` (1.2.1) | `crates/sirius-master-pipeline/src/update/download.rs`, `crates/sirius-net/src/download.rs` |
@@ -728,11 +739,13 @@ re-checked against the current code; the 1.2.1 additions are listed field by fie
 Every shipped example is parsed by tests, with its documented optional blocks uncommented:
 
 - `sirius-api-config.example.yaml` as shipped, and each commented optional block (`master_update`,
-  `master_sync`, `master_retention`, `accounts`, `tls`, `access_log`, `http_compression`, `logging`,
+  `master_sync`, `master_retention`, `accounts`, `tls`, `access_log`, `http_compression`, `metrics`,
+  `region_health`, `internal_token_envs`, `internal_listen`, `logging`,
   `asset_dispatch`, `node_routing`, `master_notify`, `master_git` with its nested `signing`,
   `master_database`, `client_auth`) uncommented one at a time.
 - `sirius-multi-region-config.example.yaml` as shipped and with its commented `tls:`,
-  `access_log:` and `http_compression:` blocks uncommented, and with the deprecated `tw` region key
+  `access_log:`, `http_compression:`, `metrics:`, `region_health:`, `internal_listen:` and
+  `internal_token_envs:` uncommented, and with the deprecated `tw` region key
   (`multi_region_alias_key_maps_to_hk_and_both_keys_are_rejected`).
 - `docs/examples/{en,hk,kr}.yaml` as shipped and with every commented Master, resource snapshot
   and Global account line uncommented; `hk.yaml` also with the deprecated `tw` region.

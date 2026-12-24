@@ -9,6 +9,7 @@ use std::path::PathBuf;
 pub fn files_config(scope: Scope, directory: PathBuf, token_env: String) -> Config {
     Config {
         listen: "127.0.0.1:0".parse().unwrap(),
+        internal_listen: None,
         token_env,
         scope,
         regional_paths: false,

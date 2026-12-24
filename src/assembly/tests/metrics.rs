@@ -137,6 +137,7 @@ fn metrics_belong_to_the_deployment_and_not_to_a_region() {
             metrics: root,
             region_health: None,
             listen: "127.0.0.1:0".parse().unwrap(),
+            internal_listen: None,
             regions: BTreeMap::from([("jp".into(), region)]),
         };
         DeploymentConfig::Multi(Box::new(deployment)).validate()

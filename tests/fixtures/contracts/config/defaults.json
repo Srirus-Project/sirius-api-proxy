@@ -14,6 +14,7 @@
     "access_log.trusted_proxies": [],
     "http_compression": null,
     "http_compression.enabled": "<required>",
+    "internal_listen": null,
     "listen": "<required>",
     "logging": null,
     "logging.format": "text",
@@ -106,6 +107,7 @@
     "global_login.state_directory": null,
     "http_compression": null,
     "http_compression.enabled": "<required>",
+    "internal_listen": null,
     "internal_token_env": "<required>",
     "internal_token_envs": {
       "master_notify": null,
@@ -348,6 +350,7 @@
     "backend.kind": "<required>",
     "http_compression": null,
     "http_compression.enabled": "<required>",
+    "internal_listen": null,
     "listen": "<required>",
     "logging": null,
     "logging.format": "text",

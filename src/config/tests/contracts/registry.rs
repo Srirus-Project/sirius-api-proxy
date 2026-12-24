@@ -18,6 +18,7 @@ use sirius_testkit::contracts::assert_recorded;
 fn registry(c: &Config) -> Value {
     fields!(c, Config {
         listen,
+        internal_listen,
         token_env,
         scope,
         regional_paths,

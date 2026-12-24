@@ -14,6 +14,7 @@ mod diagnostics;
 mod dispatch_worker;
 mod global_accounts;
 mod health;
+mod internal_listener;
 mod log_context;
 mod master_publication;
 mod master_routes;

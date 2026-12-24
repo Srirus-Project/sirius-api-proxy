@@ -20,6 +20,9 @@ is started from a single-region file and has it as well.
 | `public` | Everybody, as with `/health` |
 | `internal` | Whoever has the internal token of one of the regions, or that of the `owner` of a registry. Everybody else gets status 401 with `{"error":"authentication required","code":"unauthorized"}`. A registry without an `owner` has no such token and is refused at the start |
 
+With [`internal_listen`](LISTENER_TLS.md#a-second-listener-for-the-internal-routes) a `public` route is at both
+addresses and an `internal` one only at the second.
+
 There is no default, because the answer tells when a region was last in use and what it struggles with.
 It consists of numbers, times and the words below. It never contains the name of an account, a player, an
 address, a version or a token.

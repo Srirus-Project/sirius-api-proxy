@@ -23,13 +23,10 @@ use sirius_global_sdk::SdkSessions;
 use sirius_http::{
     access_log::AccessLog,
     bearer::Tokens,
-    health::{
-        self,
-        regions::{self, Access},
-    },
+    endpoints::{Endpoint, Routes},
+    health,
     listener::{LoadedTls, TlsConfig},
     metrics::router as metrics_router,
-    request_id,
 };
 use sirius_master::admission::Gate;
 use sirius_registry::Program;
@@ -45,6 +42,8 @@ pub(crate) struct Prepared {
     pub tls: Option<LoadedTls>,
     pub listen: SocketAddr,
     pub router: Router,
+    /// The internal routes, when they have an address of their own.
+    pub internal: Option<Endpoint>,
     pub workers: WorkerSet,
 }
 
@@ -75,7 +74,10 @@ impl DeploymentConfig {
                 .find_map(|r| r.config.global_login.as_ref())
                 .and_then(|l| l.state_directory.as_deref()),
         )?;
-        let mut router = health::router(API_NAME, VERSION);
+        let mut routes = Routes {
+            everywhere: health::router(API_NAME, VERSION),
+            ..Routes::default()
+        };
         let mut workers = WorkerSet::default();
         let mut refreshes = Vec::new();
         let mut probes = Vec::new();
@@ -91,25 +93,26 @@ impl DeploymentConfig {
             let build = || region::build(profile, tokens, &sdk_sessions, &process);
             let region = span.in_scope(build)?;
             probes.push((name, region.probe()));
-            router = router.merge(region.router);
+            routes = routes.merge(region.routes);
             workers.append(region.workers);
             refreshes.push(metrics::refresh_region(region.state));
         }
         if let Some(health) = process.region_health {
             // The answer is about all regions, and each of their operators may have it.
-            let tokens = (health.access == Access::Internal).then_some(internal);
-            router = router.merge(regions::router(probes, tokens));
+            health.open(&mut routes, probes, internal);
         }
         if let Some((token, reader)) = metrics {
-            router = router.merge(metrics_router(token, metrics::scrape(reader, refreshes)));
+            let scrape = metrics::scrape(reader, refreshes);
+            routes.internal = routes.internal.merge(metrics_router(token, scrape));
         }
-        if let Some(config) = process.access_log {
-            router = AccessLog::new(config.clone())?.wrap(router);
-        }
+        let log = process.access_log.cloned().map(AccessLog::new);
+        let log = log.transpose()?;
+        let (public, internal) = routes.at(process.listen, process.internal_listen, log.as_ref());
         Ok(Prepared {
             tls,
-            listen: process.listen,
-            router: request_id::wrap(router),
+            listen: public.listen,
+            router: public.router,
+            internal,
             workers,
         })
     }

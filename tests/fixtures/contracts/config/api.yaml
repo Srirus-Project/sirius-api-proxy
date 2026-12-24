@@ -2,6 +2,7 @@
 # second one a single region, because some keys exclude each other. Every value that has a default
 # differs from it where the validation allows that; `defaults.json` holds the defaults.
 listen: 127.0.0.1:19999
+internal_listen: 127.0.0.1:19989
 tls:
   certificate_file: tests/fixtures/listener-cert.pem
   private_key_file: tests/fixtures/listener-key.pem
@@ -281,6 +282,7 @@ regions:
     cdn_credential_env: {}
 ---
 listen: 127.0.0.1:19998
+internal_listen: 127.0.0.1:19988
 tls:
   certificate_file: tests/fixtures/listener-cert.pem
   private_key_file: tests/fixtures/listener-key.pem

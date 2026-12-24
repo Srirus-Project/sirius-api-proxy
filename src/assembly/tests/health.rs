@@ -39,6 +39,7 @@ fn deployment(root: Option<Access>, region: Option<Access>) -> DeploymentConfig 
         metrics: None,
         region_health: root.map(section),
         listen: "127.0.0.1:0".parse().unwrap(),
+        internal_listen: None,
         regions: BTreeMap::from(configs),
     }))
 }

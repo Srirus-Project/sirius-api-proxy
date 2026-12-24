@@ -5,13 +5,17 @@ Use `SIRIUS_CONFIG_PATH=sirius-multi-region-config.yaml` with a copy of
 remove regions you do not operate. Global CDN roots are the first line of each region's
 verified server list; supply the corresponding environment secrets.
 
-The top-level `listen` binds one HTTP listener, or HTTPS when [top-level TLS](LISTENER_TLS.md) is configured. `regions` maps region names to the
-same client settings used by a single-region file, excluding `listen`, `tls`, `access_log`,
-[`http_compression`](HTTP_COMPRESSION.md), [`metrics`](METRICS.md) and [`region_health`](HEALTH.md), which are
-set once at the root. Each map key must match its client's region. A deprecated `tw` key is read as `hk`
-([the `hk` identifier](REGIONS.md#the-hk-identifier)); a map with both is rejected. Empty maps, unknown settings, nested listeners,
-CN and mismatched known service roots fail at startup before binding the listener.
-Paths remain relative to the process working directory, as in single-region mode.
+The top-level `listen` binds one HTTP listener, or HTTPS when [top-level TLS](LISTENER_TLS.md) is
+configured. An optional
+[`internal_listen`](LISTENER_TLS.md#a-second-listener-for-the-internal-routes) moves the internal
+routes of all regions to a second address. `regions` maps region names to the same client settings
+used by a single-region file, excluding `listen`, `internal_listen`, `tls`, `access_log`,
+[`http_compression`](HTTP_COMPRESSION.md), [`metrics`](METRICS.md) and [`region_health`](HEALTH.md),
+which are set once at the root. Each map key must match its client's region. A deprecated `tw` key
+is read as `hk` ([the `hk` identifier](REGIONS.md#the-hk-identifier)); a map with both is rejected.
+Empty maps, unknown settings, nested listeners, CN and mismatched known service roots fail at
+startup before binding the listener. Paths remain relative to the process working directory, as in
+single-region mode.
 
 | Scope | Example |
 | --- | --- |
@@ -53,4 +57,7 @@ For the asset updater, set `regional_routes: true`, the intended `region`, the p
 origin in `game_api_root`, and that region's token references. Both version refresh
 and snapshot requests then use the region prefix. Leave `regional_routes: false`
 (the default) when talking to a legacy single-region deployment. Snapshot region,
-platform, protocol and credential checks remain mandatory in either mode.
+platform, protocol and credential checks remain mandatory in either mode. The updater has
+one `game_api_root` for both requests, so read
+[what it needs before the internal routes move](LISTENER_TLS.md#changing-a-running-deployment)
+if you want to set `internal_listen`.

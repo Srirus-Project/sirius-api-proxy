@@ -2,24 +2,15 @@
 //! source goes, and how the publication. A registry without an owner only serves what is there, so
 //! nothing is observed.
 use crate::owner::Owner;
-use axum::Router;
-use sirius_core::region::Region as Name;
-use sirius_http::{
-    bearer::Tokens,
-    health::regions::{self, Passes, Reason, Region},
-};
+use sirius_http::health::regions::{Passes, Probe, Reason, Region};
 use sirius_master_pipeline::status::Tally;
 use std::sync::Arc;
 
-/// Without `tokens` everybody may ask.
-pub(crate) fn router(name: Name, owner: Option<Arc<Owner>>, tokens: Option<Tokens>) -> Router {
-    let probe = move || {
+pub(crate) fn probe(owner: Option<Arc<Owner>>) -> Probe {
+    Arc::new(move || {
         let owner = owner.clone();
-        let region: sirius_core::future::BoxFuture<'static, Region> =
-            Box::pin(async move { owner.as_deref().map(region).unwrap_or_default() });
-        region
-    };
-    regions::router(vec![(name.name(), Arc::new(probe))], tokens)
+        Box::pin(async move { owner.as_deref().map(region).unwrap_or_default() })
+    })
 }
 fn region(owner: &Owner) -> Region {
     let tallies = owner.tallies();

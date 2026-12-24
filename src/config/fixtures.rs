@@ -49,6 +49,7 @@ pub(crate) fn config() -> Config {
         platform: None,
         protocol_directory: None,
         listen: Some("127.0.0.1:0".parse().unwrap()),
+        internal_listen: None,
         tls: None,
         access_log: None,
         http_compression: None,

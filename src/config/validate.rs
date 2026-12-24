@@ -3,14 +3,18 @@
 use super::{credentials, Config, DeploymentConfig, MultiConfig};
 use sirius_core::problems::{collect, ConfigProblems, Problems};
 use sirius_global_sdk::OriginPolicy;
-use sirius_http::{access_log, listener::TlsConfig, metrics};
+use sirius_http::{access_log, endpoints, listener::TlsConfig, metrics};
 use std::path::Path;
 
 impl DeploymentConfig {
     pub fn validate(&self) -> Result<(), ConfigProblems> {
-        collect(|problems| match self {
-            Self::Single(c) => c.check(problems),
-            Self::Multi(m) => m.check(problems),
+        collect(|problems| {
+            let process = self.process();
+            endpoints::check(problems, process.listen, process.internal_listen);
+            match self {
+                Self::Single(c) => c.check(problems),
+                Self::Multi(m) => m.check(problems),
+            }
         })
     }
 }
@@ -117,6 +121,7 @@ impl Config {
     fn check_deployment_keys(&self, problems: &mut Problems) {
         for (key, present) in [
             ("listen", self.listen.is_some()),
+            ("internal_listen", self.internal_listen.is_some()),
             ("tls", self.tls.is_some()),
             ("logging", self.logging.is_some()),
             ("access_log", self.access_log.is_some()),

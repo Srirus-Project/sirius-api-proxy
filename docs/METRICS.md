@@ -30,7 +30,9 @@ The token is for the metrics alone:
   signing key for clients. Otherwise the service does not start.
 
 Give the monitoring system this token and nothing else, and keep the route inside your own network. A
-reverse proxy that publishes the API should not pass `/metrics` on. The answer contains the names of
+reverse proxy that publishes the API should not pass `/metrics` on. With
+[`internal_listen`](LISTENER_TLS.md#a-second-listener-for-the-internal-routes) the route is only at that
+second address, and the target below needs its port. The answer contains the names of
 regions and similar names from the configuration, and it tells how much a service is used.
 
 ```yaml

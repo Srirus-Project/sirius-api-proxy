@@ -2,6 +2,7 @@
 # from a Master owner, the second one serves files that another process writes. Every value that
 # has a default differs from it where that is possible; `defaults.json` holds the defaults.
 listen: 127.0.0.1:19997
+internal_listen: 127.0.0.1:19987
 token_env: CONTRACT_REGISTRY_TOKEN
 scope:
   region: hk

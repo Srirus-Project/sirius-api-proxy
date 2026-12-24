@@ -10,7 +10,10 @@ use axum::{
     Router,
 };
 use sirius_core::region::Region;
-use sirius_http::metrics;
+use sirius_http::{
+    health::regions::{self, Access},
+    metrics,
+};
 use sirius_master::{
     fixtures::{registry_fixture, registry_scope},
     published::{self, PublishedManifest},
@@ -133,6 +136,52 @@ async fn a_notifier_with_a_token_of_its_own_can_only_announce() {
             String::new(),
         );
         assert_eq!(status.await, 401);
+    }
+}
+
+#[tokio::test]
+async fn the_routes_of_the_owner_can_have_an_address_of_their_own() {
+    let _guard = BUNDLE_TEST_LOCK.lock().await;
+    let (_root, _input, source, _) = registry_fixture();
+    let mut cfg = registry_owner_config("http://127.0.0.1:1".into(), source.clone());
+    cfg.notify = Some(notification_policy("http://127.0.0.1:1".into()));
+    let token_env = TempEnv::new("SIRIUS_REGISTRY_METRICS", "registry-metrics").keep();
+    cfg.metrics = Some(metrics::Config { token_env });
+    cfg.region_health = Some(regions::Config {
+        access: Access::Internal,
+    });
+    let one = prepare_registry(&cfg).unwrap();
+    assert!(one.internal.is_none());
+    let second = "127.0.0.1:9998".parse().unwrap();
+    cfg.internal_listen = Some(second);
+    let two = prepare_registry(&cfg).unwrap();
+    let internal = two.internal.unwrap();
+    assert_eq!((two.listen, internal.listen), (cfg.listen, second));
+
+    let get = |app: &Router, path: &str, token: &str| {
+        let (app, path, token) = (app.clone(), path.to_owned(), token.to_owned());
+        async move { status(&app, "GET", &path, &token, String::new()).await }
+    };
+    for path in public(&source) {
+        let path = format!("/api/v1/master-data{path}");
+        assert_eq!(get(&two.router, &path, "registry-read").await, 200);
+        assert_eq!(get(&internal.router, &path, "registry-read").await, 404);
+    }
+    let owner =
+        INTERNAL.map(|(_, path)| (format!("/internal/v1/master-data{path}"), "registry-admin"));
+    let monitoring = [
+        ("/metrics".to_owned(), "registry-metrics"),
+        ("/health/regions".to_owned(), "registry-admin"),
+    ];
+    for (path, token) in owner.into_iter().chain(monitoring) {
+        let known = get(&one.router, &path, token).await;
+        assert_ne!(known, 404, "{path}");
+        assert_eq!(get(&internal.router, &path, token).await, known, "{path}");
+        assert_eq!(get(&internal.router, &path, "registry-read").await, 401);
+        assert_eq!(get(&two.router, &path, token).await, 404, "{path}");
+    }
+    for app in [&two.router, &internal.router] {
+        assert_eq!(get(app, "/health", "").await, 200);
     }
 }
 

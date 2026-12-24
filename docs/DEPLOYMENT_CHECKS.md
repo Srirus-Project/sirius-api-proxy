@@ -23,6 +23,11 @@ account-dependent queries are needed; registration is not part of this service.
 7. Configure [`region_health`](HEALTH.md) and let a monitoring system look for `"status":"ok"` in
    `/health/regions`. `/health` stays good while a game update stops the whole service, and nobody
    is told about it. Check that the alert reaches somebody.
+8. The internal routes must not be reachable from outside. Block `/internal/`, `/metrics` and an internal
+   `/health/regions` in the reverse proxy, or move them to an
+   [address of their own](LISTENER_TLS.md#a-second-listener-for-the-internal-routes) that is not
+   published. An asset updater with `refresh_token_env` needs a second root address before it can use
+   that one, as described there.
 
 Master updates verify the manifest, every table and the final version before publication.
 Failures preserve the previous CURRENT; unchanged validated versions are not redownloaded

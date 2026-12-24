@@ -72,7 +72,11 @@ fn every_part_of_the_text_has_its_bounds() {
         change(&mut c);
         assert_eq!(refused(c.validate()), "", "accepted {i}");
     }
-    let refusals: [(&str, Change); 23] = [
+    let refusals: [(&str, Change); 24] = [
+        ("internal_listen", |c| {
+            c.listen = "0.0.0.0:9".parse().unwrap();
+            c.internal_listen = Some("127.0.0.1:9".parse().unwrap());
+        }),
         ("scope.region", |c| c.scope.region = Region::Cn),
         ("scope.environment", |c| c.scope.environment = String::new()),
         ("scope.environment", |c| {
@@ -158,7 +162,7 @@ fn every_part_of_the_text_has_its_bounds() {
     }
     // All mistakes are told at once, in the order of the checks and each once. The region without a
     // Master concerns the notifications, too.
-    let expected = "scope.region scope.environment token_env logging.queue_capacity \
+    let expected = "internal_listen scope.region scope.environment token_env logging.queue_capacity \
                     tls.private_key_file access_log.trusted_proxies[0] metrics.token_env \
                     backend.connection.password_env owner.internal_token_env \
                     owner.internal_token_envs.master_notify owner.staging_directory owner.local_interval_seconds notify notify.interval_seconds";

@@ -15,6 +15,8 @@ pub struct MultiConfig {
     pub logging: Option<sirius_telemetry::Config>,
     pub listen: SocketAddr,
     #[serde(default)]
+    pub internal_listen: Option<SocketAddr>,
+    #[serde(default)]
     pub tls: Option<TlsConfig>,
     #[serde(default)]
     pub access_log: Option<access_log::Config>,
@@ -56,6 +58,7 @@ pub enum DeploymentConfig {
 /// What a process has once, whatever the number of its regions.
 pub(crate) struct Process<'a> {
     pub listen: SocketAddr,
+    pub internal_listen: Option<SocketAddr>,
     pub tls: Option<&'a TlsConfig>,
     pub access_log: Option<&'a access_log::Config>,
     /// For the public API routes of every region.
@@ -86,6 +89,7 @@ impl DeploymentConfig {
                 listen: c
                     .listen
                     .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 9999))),
+                internal_listen: c.internal_listen,
                 tls: c.tls.as_ref(),
                 access_log: c.access_log.as_ref(),
                 http_compression: c.http_compression.as_ref(),
@@ -95,6 +99,7 @@ impl DeploymentConfig {
             },
             Self::Multi(m) => Process {
                 listen: m.listen,
+                internal_listen: m.internal_listen,
                 tls: m.tls.as_ref(),
                 access_log: m.access_log.as_ref(),
                 http_compression: m.http_compression.as_ref(),

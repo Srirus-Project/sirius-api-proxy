@@ -64,6 +64,22 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
     };
     let tokens = &parsed.regions["jp"].internal_token_envs;
     assert!(tokens.resource_read.is_some() && tokens.master_notify.is_some());
+    // A second address, as the three files that listen offer it.
+    let second = |text: &str| {
+        let text = text.replace("\n# internal_listen: ", "\ninternal_listen: ");
+        assert!(text.contains("\ninternal_listen: "));
+        text
+    };
+    let single = lf(include_str!("../../../sirius-api-config.example.yaml"));
+    for text in [multi, &single] {
+        let parsed = DeploymentConfig::parse(&second(text)).unwrap();
+        parsed.validate().unwrap();
+        assert!(parsed.process().internal_listen.is_some());
+    }
+    let registry = lf(include_str!("../../../docs/examples/master-registry.yaml"));
+    let parsed: sirius_registry::Config = yaml_serde::from_str(&second(&registry)).unwrap();
+    parsed.validate().unwrap();
+    assert!(parsed.internal_listen.is_some());
     for (region, source) in [
         ("en", include_str!("../../../docs/examples/en.yaml")),
         ("hk", include_str!("../../../docs/examples/hk.yaml")),

@@ -2,6 +2,9 @@
 region: jp
 platform: iOS
 listen: 127.0.0.1:9999
+# Optional second address for the internal routes, which `listen` then no longer has. See
+# docs/LISTENER_TLS.md before you change a running deployment.
+# internal_listen: 127.0.0.1:9998
 environment: release
 endpoint: https://api.bang-dream-on.jp
 client_version: 1.0.5

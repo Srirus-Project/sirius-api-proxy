@@ -12,10 +12,10 @@ use sirius_core::{error::AppError, problems::ConfigProblem};
 use sirius_http::{
     access_log::AccessLog,
     compression,
-    health::{self, regions::Access},
+    endpoints::{Endpoint, Routes},
+    health,
     listener::LoadedTls,
     metrics::{self, Scrape},
-    request_id,
 };
 use sirius_internal::paths;
 use sirius_master::admission::Gate;
@@ -36,6 +36,8 @@ pub struct Prepared {
     pub listen: SocketAddr,
     pub tls: Option<LoadedTls>,
     pub router: Router,
+    /// The internal routes, when they have an address of their own.
+    pub internal: Option<Endpoint>,
     pub owner: Option<Arc<Owner>>,
     pub notifier: Option<Notifier>,
 }
@@ -65,22 +67,25 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
         None => None,
     };
     // The documents about the health, `/metrics` and the internal owner routes below stay identity.
-    let routes = compression::wrap(
+    let consumers = compression::wrap(
         routes::router(source, program.tables, secrets.token),
         config.http_compression.as_ref(),
     );
     let prefix = paths::public(config.scope.region, config.regional_paths) + "/master-data";
-    let mut router = health::router(program.service, program.version).nest(&prefix, routes);
-    if let Some(health) = &config.region_health {
-        let tokens = match health.access {
-            Access::Public => None,
-            Access::Internal => {
-                let tokens = secrets.internal.iter();
-                Some(tokens.map(|tokens| tokens.full().to_owned()).collect())
-            }
-        };
-        let region = config.scope.region;
-        router = router.merge(region_health::router(region, owner.clone(), tokens));
+    let mut routes = Routes {
+        everywhere: health::router(program.service, program.version),
+        public: Router::new().nest(&prefix, consumers),
+        internal: Router::new(),
+    };
+    if let Some(health) = config.region_health {
+        let probe = region_health::probe(owner.clone());
+        let tokens = secrets.internal.iter();
+        let tokens = tokens.map(|tokens| tokens.full().to_owned()).collect();
+        health.open(
+            &mut routes,
+            vec![(config.scope.region.name(), probe)],
+            tokens,
+        );
     }
     if let Some(owner) = &owner {
         let tokens = secrets.internal.ok_or_else(invalid)?;
@@ -93,25 +98,27 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
             );
         }
         let notices = notifier.as_ref().map(Notifier::status);
-        router = router.nest(
+        routes.internal = routes.internal.nest(
             &paths::internal(config.scope.region, config.regional_paths),
             internal::router(owner.clone(), notices, &tokens),
         );
     }
     if let Some(token) = secrets.metrics {
         let scrape = program.scrape.ok_or_else(invalid)?;
-        router = router.merge(metrics::router(token, scrape));
+        routes.internal = routes.internal.merge(metrics::router(token, scrape));
     }
-    router = request_id::in_region(router, config.scope.region.name());
-    if let Some(log) = &config.access_log {
-        router = AccessLog::new(log.clone())
-            .map_err(|error| ConfigProblem::new("access_log", error.to_string()))?
-            .wrap(router);
-    }
+    let log = config.access_log.clone().map(AccessLog::new).transpose();
+    let log = log.map_err(|error| ConfigProblem::new("access_log", error.to_string()))?;
+    let (public, internal) = routes.in_region(config.scope.region.name()).at(
+        config.listen,
+        config.internal_listen,
+        log.as_ref(),
+    );
     Ok(Prepared {
-        listen: config.listen,
+        listen: public.listen,
         tls,
-        router: request_id::wrap(router),
+        router: public.router,
+        internal,
         owner,
         notifier,
     })

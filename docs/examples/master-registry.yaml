@@ -1,5 +1,7 @@
 # Private deployment configuration: no game account, CDN key or runtime proto bundle required.
 listen: 127.0.0.1:9998
+# Optional second address for the routes of the owner and for /metrics. See docs/LISTENER_TLS.md.
+# internal_listen: 127.0.0.1:9997
 token_env: SIRIUS_REGISTRY_TOKEN
 scope:
   region: jp

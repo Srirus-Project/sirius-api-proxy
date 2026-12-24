@@ -36,6 +36,7 @@ fn deployment_rejects_ambiguous_region_and_token_scope() {
         metrics: None,
         region_health: None,
         listen: "127.0.0.1:0".parse().unwrap(),
+        internal_listen: None,
         regions: BTreeMap::new(),
     };
     assert!(DeploymentConfig::Multi(Box::new(m.clone()))
@@ -85,6 +86,7 @@ fn deployment_tls_is_top_level_and_invalid_material_fails_preparation() {
     let mut deployment = MultiConfig {
         logging: None,
         listen: "127.0.0.1:0".parse().unwrap(),
+        internal_listen: None,
         tls: None,
         access_log: None,
         http_compression: None,
@@ -145,6 +147,7 @@ async fn peer_deployment_is_opt_in_and_has_independent_region_credentials() {
     let multi = MultiConfig {
         logging: None,
         listen: "127.0.0.1:0".parse().unwrap(),
+        internal_listen: None,
         tls: None,
         access_log: None,
         http_compression: None,
@@ -199,6 +202,7 @@ async fn node_routing_configuration_and_admin_scope_are_enforced_at_deployment()
     let deployment = MultiConfig {
         logging: None,
         listen: "127.0.0.1:0".parse().unwrap(),
+        internal_listen: None,
         tls: None,
         access_log: None,
         http_compression: None,

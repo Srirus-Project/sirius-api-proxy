@@ -28,7 +28,7 @@ repository.
 | L1 | `sirius-cache` | Response cache in memory or Redis | `core` |
 | L1 | `sirius-global-sdk` | OneSDK client of the Global regions: device, signatures, shared session with its state file, identity files and their creation | `core` |
 | L1 | `sirius-master` | Master snapshots on disk: manifests, decoding, import, publication through `CURRENT`, tables, history, retention, bundles, read admission. No network, SQL or HTTP | `core` |
-| L1 | `sirius-http` | Inbound runtime of both services: listener with TLS, shutdown, request IDs for the logs, access log, compression, bearer checks, `/health`, `/health/regions`, `/metrics`, errors as responses | `core`, `telemetry` |
+| L1 | `sirius-http` | Inbound runtime of both services: listener with TLS, shutdown, request IDs for the logs, access log, compression, bearer checks, `/health`, `/health/regions`, `/metrics`, errors as responses, and which routes are at which address | `core`, `telemetry` |
 | L2 | `sirius-internal` | Contracts between Sirius services, and the client for other nodes: peer operations and failures, observations, update hints, resource snapshots, internal paths and what opens them | `core`, `net` |
 | L2 | `sirius-client-auth` | Tokens of single API clients and their users in PostgreSQL | `core`, `postgres` |
 | L2 | `sirius-master-git` | Commits of Master snapshots, signatures, pushes and the adoption of a remote branch. The only crate that runs other programs | `core`, `master` |
@@ -80,7 +80,7 @@ above it.
 Only the RPCs in `crates/sirius-core/src/rpc.rs` can be called. There is no arbitrary passthrough.
 
 Each region has its own configuration, protocol bundle, accounts, state, routes and workers. The regions
-of one process share the listener, the logs, the SDK sessions and the limits for Master reads. A
+of one process share the addresses, the logs, the SDK sessions and the limits for Master reads. A
 single-region deployment keeps the plain paths; several regions add a prefix
 ([multi-region configuration](MULTI_REGION.md)).
 
@@ -119,9 +119,9 @@ equal is in `sirius-master-http`; `tests/fixtures/contracts` records the rest.
    `global_login.state_directory`. Nothing listens or runs yet, and neither the game nor a CDN is
    contacted.
 5. `src/cli/service.rs` ends the program if it was asked to stop in the meantime. Otherwise it takes the
-   port. Only then do the workers start, because another process may be at work with the same state as
-   long as the port is taken.
-6. On SIGINT or SIGTERM the listener stops accepting and the workers get the stop signal at the same
+   port and, with `internal_listen`, the second one for the internal routes. Only then do the workers
+   start, because another process may be at work with the same state as long as a port is taken.
+6. On SIGINT or SIGTERM every listener stops accepting and the workers get the stop signal at the same
    time. The program ends when open requests are answered and every worker has finished. What else ends a
    connection is in [LISTENER_TLS.md](LISTENER_TLS.md#when-a-connection-ends).
 

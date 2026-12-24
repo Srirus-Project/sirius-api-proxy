@@ -3,6 +3,9 @@
 # master_update/master_git in every region. Add `resource_snapshot: {cdn_authorization: none}`
 # to a Global region to serve schema-3 resource snapshots (docs/REGIONS.md#resource-snapshots).
 listen: 127.0.0.1:9999
+# Optional second address for the internal routes, which `listen` then no longer has. See
+# docs/LISTENER_TLS.md before you change a running deployment.
+# internal_listen: 127.0.0.1:9998
 regions:
   jp:
     region: "jp"

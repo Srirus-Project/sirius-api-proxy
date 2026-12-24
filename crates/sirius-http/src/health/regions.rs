@@ -4,7 +4,10 @@
 //! region that waits for a new client version is no reason to restart the process. Everything in it is
 //! a number, a time or a word from a closed set, so it can be shown to the public: no name of an
 //! account, no player, no address and no version gets here.
-use crate::bearer::{self, Tokens};
+use crate::{
+    bearer::{self, Tokens},
+    endpoints::Routes,
+};
 use axum::{
     http::{header::CACHE_CONTROL, HeaderValue},
     response::IntoResponse,
@@ -16,6 +19,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use sirius_core::future::BoxFuture;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     sync::Arc,
 };
 
@@ -164,6 +168,17 @@ impl Document {
 /// Asks one region. It is asynchronous, because the parts that know the answer are behind locks.
 pub type Probe = Arc<dyn Fn() -> BoxFuture<'static, Region> + Send + Sync>;
 
+impl Config {
+    /// Adds the route for the regions in `probes` to those of a service. `internal` are the tokens that
+    /// open it where not everybody may ask.
+    pub fn open(self, routes: &mut Routes, probes: Vec<(&'static str, Probe)>, internal: Tokens) {
+        let (group, tokens) = match self.access {
+            Access::Public => (&mut routes.everywhere, None),
+            Access::Internal => (&mut routes.internal, Some(internal)),
+        };
+        *group = mem::take(group).merge(router(probes, tokens));
+    }
+}
 /// The route for the regions in `probes`. Without `tokens` everybody may ask.
 pub fn router(probes: Vec<(&'static str, Probe)>, tokens: Option<Tokens>) -> Router {
     let probes: Arc<[_]> = probes.into();
