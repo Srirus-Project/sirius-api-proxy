@@ -85,11 +85,11 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
         let update = c.master_update.as_ref().unwrap();
         assert_eq!(
             update.cdn_authorization,
-            crate::config::CdnAuthorization::None
+            sirius_net::authorization::CdnAuthorization::None
         );
         assert_eq!(
             c.resource_snapshot.as_ref().unwrap().cdn_authorization,
-            crate::config::CdnAuthorization::None
+            sirius_net::authorization::CdnAuthorization::None
         );
         assert_eq!(
             c.master_git.as_ref().unwrap().layout,

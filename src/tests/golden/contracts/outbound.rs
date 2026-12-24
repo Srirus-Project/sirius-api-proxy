@@ -8,6 +8,7 @@ use crate::{
     peer_transport::{self, Policy},
     region::{Platform, Region},
     resources,
+    tests::support::standalone_syncer,
 };
 use sirius_testkit::env::TempEnv;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -146,7 +147,7 @@ async fn master_owner_reads_keep_their_bytes() {
     ] {
         let (origin, request) = record().await;
         let output = tempfile::tempdir().unwrap();
-        let syncer = master_sync::Syncer::standalone(
+        let syncer = standalone_syncer(
             sync_policy(&origin, token.name(), regional),
             scope(Region::Hk),
             output.path().to_owned(),
@@ -306,7 +307,7 @@ async fn errors(lengths: fn(usize) -> (Option<usize>, usize)) -> [String; 4] {
     let (origin, _) = answer(reply(200, 4 * 1024 * 1024)).await;
     let policy = sync_policy(&origin, token.name(), false);
     let output = output.path().to_owned();
-    let syncer = master_sync::Syncer::standalone(policy, scope(Region::Hk), output, None);
+    let syncer = standalone_syncer(policy, scope(Region::Hk), output, None);
     let sync = syncer.unwrap().update_once().await;
 
     let (origin, _) = answer(reply(202, 1024)).await;
@@ -439,12 +440,7 @@ fn every_caller_accepts_the_same_tokens() {
         let origin = "https://node.example";
         environment.set(token);
         let policy = sync_policy(origin, environment.name(), false);
-        let syncer = master_sync::Syncer::standalone(
-            policy,
-            scope(Region::Jp),
-            output.path().to_owned(),
-            None,
-        );
+        let syncer = standalone_syncer(policy, scope(Region::Jp), output.path().to_owned(), None);
         let accepted = [
             peer_transport::Client::new(origin, token, Region::Jp, false, false, Policy::default())
                 .is_ok(),

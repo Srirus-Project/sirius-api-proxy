@@ -2,10 +2,11 @@
 
 use crate::{
     api,
-    region_runtime::{publication_hub, RegionRuntime},
+    region_runtime::RegionRuntime,
     tests::support::{
-        config, idle_region, master_fixture, regional_config, registry_fixture, registry_scope,
-        table_admission_get, test_database, POSTGRES_TEST_LOCK,
+        config, idle_region, master_fixture, publication_hub, region_database_worker,
+        regional_config, registry_fixture, registry_scope, table_admission_get, test_database,
+        POSTGRES_TEST_LOCK,
     },
 };
 use http_body_util::BodyExt;
@@ -50,7 +51,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
     let region = idle_region(&cfg);
     let hub = region.hub().clone();
     let (stop, rx) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(worker::Worker::new(&cfg, hub.clone()).unwrap().run(rx));
+    let task = tokio::spawn(region_database_worker(&cfg, hub.clone()).run(rx));
     let first = wait_database_status(&hub, "ready", None).await;
     let (mut manifest, decoder, _) = master_fixture();
     let mut conn = sqlx::PgConnection::connect_with(&connection.options().unwrap())
@@ -142,14 +143,12 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
             .await
             .unwrap();
     assert_eq!(current, next["last_success"]["content_sha256"]);
-    let restored = worker::Worker::new(&cfg, publication_hub(&cfg))
-        .unwrap()
+    let restored = region_database_worker(&cfg, publication_hub(&cfg))
         .update_once()
         .await
         .unwrap();
     assert!(restored.changed); // catches the local snapshot that was cancelled before commit
-    let again = worker::Worker::new(&cfg, publication_hub(&cfg))
-        .unwrap()
+    let again = region_database_worker(&cfg, publication_hub(&cfg))
         .update_once()
         .await
         .unwrap();

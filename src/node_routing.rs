@@ -2,7 +2,7 @@
 use crate::{error::AppError, peer_transport};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sirius_core::{rpc, secret::secret, single_flight::SingleFlight};
+use sirius_core::{region::Region, rpc, secret::secret, single_flight::SingleFlight};
 use sirius_internal::{
     executor::LocalExecutor,
     observation::Observation,
@@ -58,7 +58,7 @@ fn priority() -> i32 {
     10
 }
 impl Config {
-    pub fn validate(&self, region: crate::region::Region) -> Result<(), AppError> {
+    pub fn validate(&self, region: Region) -> Result<(), AppError> {
         if self.targets.len() > 16
             || (self.targets.is_empty() && self.local_priority.is_none())
             || !(100..=300_000).contains(&self.timeout_ms)
@@ -110,6 +110,17 @@ impl Config {
         }
         Ok(())
     }
+    /// Reads the token of every target, in their order.
+    pub(crate) fn tokens(&self) -> Result<Vec<String>, AppError> {
+        self.targets.iter().map(|t| secret(&t.token_env)).collect()
+    }
+}
+/// What a [`Router`] is built from.
+pub struct Settings {
+    pub region: Region,
+    pub policy: Config,
+    /// One for every target of `policy`.
+    pub tokens: Vec<String>,
 }
 #[derive(Clone)]
 pub struct Execution {
@@ -264,8 +275,18 @@ pub struct Router {
     flights: SingleFlight<Execution>,
 }
 impl Router {
-    pub fn new(config: Config, region: crate::region::Region) -> Result<Self, AppError> {
+    pub fn new(settings: Settings) -> Result<Self, AppError> {
+        let Settings {
+            region,
+            policy: config,
+            tokens,
+        } = settings;
         config.validate(region)?;
+        if tokens.len() != config.targets.len() {
+            return Err(AppError::Config(
+                "node routing needs one token for every target",
+            ));
+        }
         let mut targets = Vec::new();
         if let Some(priority) = config.local_priority {
             targets.push(Target {
@@ -275,10 +296,10 @@ impl Router {
                 health: Default::default(),
             });
         }
-        for target in &config.targets {
+        for (target, token) in config.targets.iter().zip(&tokens) {
             let remote = peer_transport::Client::new(
                 &target.origin,
-                &secret(&target.token_env)?,
+                token,
                 region,
                 target.regional_paths,
                 target.allow_http,

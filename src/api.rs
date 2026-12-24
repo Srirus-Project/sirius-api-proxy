@@ -19,7 +19,7 @@ use sirius_core::{
     region::Region,
     rpc::{strip_account_fields, PLAYER_DATA, WHOAMI},
 };
-use sirius_http::{compression, health};
+use sirius_http::compression;
 use std::sync::Arc;
 
 pub(crate) use sirius_http::bearer::authorize;
@@ -48,8 +48,15 @@ async fn authorize_api(
     auth.authorize(value).await?;
     Ok(next.run(request).await)
 }
-pub fn router(region: Arc<RegionRuntime>, api_token: String, internal_token: String) -> Router {
-    health_router().merge(router_at(
+/// The routes of a deployment with one region.
+#[cfg(test)]
+pub(crate) fn router(
+    region: Arc<RegionRuntime>,
+    api_token: String,
+    internal_token: String,
+) -> Router {
+    let health = sirius_http::health::router("sirius-api-proxy", crate::config::VERSION);
+    health.merge(router_at(
         region,
         api_token,
         internal_token,
@@ -57,14 +64,6 @@ pub fn router(region: Arc<RegionRuntime>, api_token: String, internal_token: Str
         "/internal/v1",
         None,
     ))
-}
-
-/// The health document under the version of the program.
-pub(crate) fn health_body(service: &str) -> Json<Value> {
-    health::body(service, env!("CARGO_PKG_VERSION"))
-}
-pub fn health_router() -> Router {
-    health::router("sirius-api-proxy", env!("CARGO_PKG_VERSION"))
 }
 
 pub fn router_at(

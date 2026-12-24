@@ -11,7 +11,7 @@ use crate::{
     region_runtime::RegionRuntime,
     tests::support::{
         api_region, conditional_get, config, fixture, master_database_config,
-        standalone_registry_config, Fixture,
+        prepare_registry_with, standalone_registry_config, Fixture,
     },
 };
 use serde_json::{json, Map, Value};
@@ -116,7 +116,7 @@ pub(super) async fn services(connection: crate::master_database::Config) -> Serv
         cfg.scope = contract_scope();
         cfg.backend = backend;
         let gate = gate();
-        let prepared = cfg.prepare_with_table_gate(gate.clone()).unwrap();
+        let prepared = prepare_registry_with(&cfg, gate.clone());
         Routes {
             name,
             app: crate::error::json_client_errors(prepared.router),

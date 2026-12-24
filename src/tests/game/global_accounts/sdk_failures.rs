@@ -23,7 +23,7 @@ async fn sdk_failures_stop_logins_and_captcha_needs_an_operator() {
         .lock()
         .unwrap()
         .push_back(global_sdk::CAPTCHA_CODE);
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     assert!(matches!(
         c.call(PLAYER_DATA, json!({})).await,
         Err(AppError::AccountUnavailable)
@@ -42,7 +42,7 @@ async fn sdk_failures_stop_logins_and_captcha_needs_an_operator() {
     assert_eq!(status(&c)["last_error_code"], "SDK_CAPTCHA");
     assert!(status(&c).get("last_sdk_code").is_none());
     assert_eq!(e.sdk.requests.lock().unwrap().len(), 1);
-    let restarted = GameClient::for_test(e.cfg.clone());
+    let restarted = GameClient::for_test(e.cfg.game_settings());
     restarted.call(PLAYER_DATA, json!({})).await.unwrap();
     assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 2);
     assert!(status(&restarted).get("last_sdk_code").is_none());
@@ -52,7 +52,7 @@ async fn sdk_failures_stop_logins_and_captcha_needs_an_operator() {
 async fn sdk_refusal_reports_the_numeric_sdk_code_for_the_operator() {
     let e = env(Region::En).await;
     e.sdk.codes.lock().unwrap().push_back(500_001);
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
     let s = status(&c);
     assert_eq!(s["disabled"], true);
@@ -83,7 +83,7 @@ async fn sdk_transient_failures_open_the_sdk_path_and_never_cool_the_account() {
         .lock()
         .unwrap()
         .extend([SDK_HTTP_ERROR, SDK_HTTP_ERROR]);
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     let sdk_path = |c: &GameClient| c.account_status().unwrap()["sdk_path"].clone();
     assert_eq!(sdk_path(&c)["state"], "closed");
     assert!(matches!(
@@ -120,7 +120,7 @@ async fn sdk_transient_failures_open_the_sdk_path_and_never_cool_the_account() {
 #[tokio::test]
 async fn open_game_path_refuses_global_calls_before_any_login() {
     let e = env(Region::Hk).await;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     c.call(V, json!({})).await.unwrap();
     e.script
         .call_errors
@@ -151,7 +151,7 @@ async fn concurrent_device_and_login_rate_limits_defer_logins() {
     // CONCURRENT_DEVICE invalidates and cools down; reaching the limit disables.
     let mut e = env(Region::Hk).await;
     e.cfg.global_login.as_mut().unwrap().concurrent_device_limit = 2;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     c.call(PLAYER_DATA, json!({})).await.unwrap();
     e.script
         .call_errors
@@ -169,7 +169,7 @@ async fn concurrent_device_and_login_rate_limits_defer_logins() {
         .as_mut()
         .unwrap()
         .concurrent_device_limit = 1;
-    let c = GameClient::for_test(limited);
+    let c = GameClient::for_test(limited.game_settings());
     c.call(PLAYER_DATA, json!({})).await.unwrap();
     e.script
         .call_errors
@@ -185,7 +185,7 @@ async fn concurrent_device_and_login_rate_limits_defer_logins() {
         .as_mut()
         .unwrap()
         .login_min_interval_seconds = 3600;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     c.call(PLAYER_DATA, json!({})).await.unwrap();
     e.script
         .call_errors
@@ -219,7 +219,7 @@ async fn concurrent_device_and_login_rate_limits_defer_logins() {
         .unwrap()
         .login_min_interval_seconds = 0;
     e.cfg.global_login.as_mut().unwrap().max_logins_per_day = 1;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     c.call(PLAYER_DATA, json!({})).await.unwrap();
     e.script
         .call_errors

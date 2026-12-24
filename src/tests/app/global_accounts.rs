@@ -27,7 +27,7 @@ async fn multi_region_jp_hk_en_kr_keep_accounts_and_sessions_isolated() {
     for region in [Region::Hk, Region::En, Region::Kr] {
         let script = Upstream::new(region.name());
         let f = upstream(script).await;
-        let c = GameClient::for_test(global_config(region, &f, &sdk, &identity));
+        let c = GameClient::for_test(global_config(region, &f, &sdk, &identity).game_settings());
         clients.push(c);
         fixtures.push(f);
     }

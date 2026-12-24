@@ -100,7 +100,7 @@ async fn global_sends_android_headers_and_needs_an_account_for_player_routes() {
     cfg.region = crate::region::Region::En;
     cfg.client_version = "1.0.1".into();
     cfg.endpoint = f.url.clone();
-    let c = GameClient::for_test(cfg);
+    let c = GameClient::for_test(cfg.game_settings());
     assert!(matches!(
         c.call(sirius_core::rpc::PROFILE, json!({"playerProfileId":"1"}))
             .await,
@@ -406,7 +406,7 @@ async fn flight_key_covers_protocol_generation_and_asserted_protocol() {
     let directory = copy_protocol_bundle();
     let mut cfg = config();
     cfg.protocol_directory = directory.path().into();
-    let c = GameClient::for_test(cfg);
+    let c = GameClient::for_test(cfg.game_settings());
     let sha = c.protocol_status().unwrap().sha256;
     let before = c.test_flight_key(VERSION, None);
     assert_eq!(before, c.test_flight_key(VERSION, None));

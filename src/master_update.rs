@@ -1,18 +1,24 @@
 //! Formal-client manifest download flow. No ZIP candidates or automatic registration.
 use crate::{
-    config::{Config, USER_AGENT},
+    error::AppError,
     master::{self, Manifest, MasterDecoder, MasterError},
+    master_registry::{self, Retention},
 };
 use chrono::Utc;
+use serde::Deserialize;
 use serde_json::{json, Value};
-use sirius_core::secret::secret;
+use sirius_core::{region::Region, secret::secret};
 use sirius_master_pipeline::{
     hub::PublicationHub,
     target::{MasterTarget, MasterTargetSource, TargetError},
 };
 pub use sirius_net::download::Network;
 use sirius_net::{authorization::CdnAuthorization, download::DownloadError};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::Mutex;
 
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +65,109 @@ impl From<DownloadError> for UpdateError {
     }
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MasterUpdateConfig {
+    #[serde(
+        default = "Network::master",
+        deserialize_with = "Network::deserialize_master"
+    )]
+    pub network: Network,
+    /// `basic` (default) sends HTTP Basic with `username_env` and the credential referenced for
+    /// the effective CDN root. `none` sends no Authorization header; it is accepted only for
+    /// HK/EN/KR and only when `cdn_credential_env` has no reference for `default_cdn_root`.
+    #[serde(default)]
+    pub cdn_authorization: CdnAuthorization,
+    /// Required for `basic`; must be absent for `none`.
+    #[serde(default)]
+    pub username_env: Option<String>,
+    pub key_hex_env: String,
+    pub iv_hex_env: String,
+    pub interval_seconds: u64,
+}
+impl MasterUpdateConfig {
+    /// `directory` is where the region installs its snapshots, `credential` says whether its
+    /// default CDN root has one.
+    pub fn validate(
+        &self,
+        region: Region,
+        directory: Option<&Path>,
+        credential: bool,
+    ) -> Result<(), AppError> {
+        self.network
+            .validate()
+            .map_err(|_| AppError::Config("invalid Master network configuration"))?;
+        if directory.is_none_or(|p| p.as_os_str().is_empty())
+            || !(60..=86400).contains(&self.interval_seconds)
+            || [&self.key_hex_env, &self.iv_hex_env]
+                .iter()
+                .any(|s| s.is_empty())
+        {
+            return Err(AppError::Config("Master updater requires a directory, secret references and a 60..86400 second interval"));
+        }
+        match self.cdn_authorization {
+            CdnAuthorization::Basic => {
+                if self.username_env.as_ref().is_none_or(|s| s.is_empty()) || !credential {
+                    return Err(AppError::Config(
+                        "Master CDN Basic authorization requires a username and a credential reference for the default CDN",
+                    ));
+                }
+            }
+            CdnAuthorization::None => {
+                // JP Master requires its credential; anonymous access is verified only for
+                // Global. A configured credential for the same root would be ambiguous.
+                if !region.family().allows_anonymous_cdn()
+                    || self.username_env.is_some()
+                    || credential
+                {
+                    return Err(AppError::Config(
+                        "anonymous Master CDN access is only for HK/EN/KR without a credential for the default CDN",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Reads the CDN user, if there is one, and the key and the IV of the Master files.
+    pub(crate) fn secrets(&self) -> Result<Secrets, UpdateError> {
+        let read = |name: &String| secret(name).map_err(|_| UpdateError::Config);
+        let username = match self.cdn_authorization {
+            CdnAuthorization::Basic => {
+                let name = self.username_env.as_ref().ok_or(UpdateError::Config)?;
+                Some(read(name)?)
+            }
+            CdnAuthorization::None => None,
+        };
+        Ok(Secrets {
+            username,
+            key: master::key_from_hex(&read(&self.key_hex_env)?)?,
+            iv: master::key_from_hex(&read(&self.iv_hex_env)?)?,
+        })
+    }
+}
+
+/// Deliberately not Debug or Serialize.
+pub struct Secrets {
+    /// Only with `cdn_authorization: basic`. The password comes with every announcement.
+    pub username: Option<String>,
+    pub key: [u8; 32],
+    pub iv: [u8; 32],
+}
+/// What a [`MasterUpdater`] is built from.
+pub struct Settings {
+    pub region: Region,
+    /// Where the snapshots are installed.
+    pub directory: PathBuf,
+    pub policy: MasterUpdateConfig,
+    pub secrets: Secrets,
+    /// The configured root. An anonymous updater reads no other one.
+    pub cdn_root: String,
+    /// Whether the region has a credential for `cdn_root`.
+    pub cdn_credential: bool,
+    pub retention: Option<Retention>,
+    pub user_agent: &'static str,
+}
+
 /// `master_update.cdn_authorization` of the region.
 enum Access {
     Basic {
@@ -77,12 +186,12 @@ pub struct MasterUpdater {
     access: Access,
     decoder: Arc<MasterDecoder>,
     output: PathBuf,
-    region: crate::region::Region,
+    region: Region,
     interval: Duration,
     lock: Mutex<()>,
     deadline: Duration,
     network: Network,
-    retention: Option<crate::master_registry::Retention>,
+    retention: Option<Retention>,
 }
 impl MasterUpdater {
     #[cfg(test)]
@@ -92,54 +201,47 @@ impl MasterUpdater {
         updater.interval = interval;
     }
     pub fn new(
-        config: &Config,
+        settings: Settings,
         source: Box<dyn MasterTargetSource>,
         hub: Arc<PublicationHub>,
     ) -> Result<Arc<Self>, UpdateError> {
-        let update = config.master_update.as_ref().ok_or(UpdateError::Config)?;
-        let output = config.master_directory.clone().ok_or(UpdateError::Config)?;
-        let access = match update.cdn_authorization {
+        let Settings {
+            region,
+            directory,
+            policy,
+            secrets,
+            cdn_root,
+            cdn_credential,
+            retention,
+            user_agent,
+        } = settings;
+        policy
+            .validate(region, Some(&directory), cdn_credential)
+            .map_err(|_| UpdateError::Config)?;
+        let access = match policy.cdn_authorization {
             CdnAuthorization::Basic => {
-                let name = update.username_env.as_ref().ok_or(UpdateError::Config)?;
-                let username = secret(name).map_err(|_| UpdateError::Config)?;
+                let username = secrets.username.ok_or(UpdateError::Config)?;
                 if username.contains(':') {
                     return Err(UpdateError::Config);
                 }
                 Access::Basic { username }
             }
-            CdnAuthorization::None => {
-                if update.username_env.is_some()
-                    || !config.region.master_supported()
-                    || !config.region.family().allows_anonymous_cdn()
-                    || config
-                        .cdn_credential_env
-                        .contains_key(&config.default_cdn_root)
-                {
-                    return Err(UpdateError::Config);
-                }
-                Access::Anonymous {
-                    root: config.default_cdn_root.clone(),
-                }
-            }
+            CdnAuthorization::None => Access::Anonymous { root: cdn_root },
         };
-        let key =
-            master::key_from_hex(&secret(&update.key_hex_env).map_err(|_| UpdateError::Config)?)?;
-        let iv =
-            master::key_from_hex(&secret(&update.iv_hex_env).map_err(|_| UpdateError::Config)?)?;
-        let http = update.network.client(USER_AGENT)?;
+        let http = policy.network.client(user_agent)?;
         Ok(Arc::new(Self {
             source,
             hub,
             http,
             access,
-            decoder: Arc::new(MasterDecoder::new(&key, iv)),
-            output,
-            region: config.region,
-            interval: Duration::from_secs(update.interval_seconds),
+            decoder: Arc::new(MasterDecoder::new(&secrets.key, secrets.iv)),
+            output: directory,
+            region,
+            interval: Duration::from_secs(policy.interval_seconds),
             lock: Mutex::new(()),
-            deadline: Duration::from_secs(update.network.update_timeout_seconds),
-            network: update.network.clone(),
-            retention: config.master_retention,
+            deadline: Duration::from_secs(policy.network.update_timeout_seconds),
+            network: policy.network,
+            retention,
         }))
     }
     /// What the game announces now, if this updater may read it from the CDN.
@@ -188,8 +290,7 @@ impl MasterUpdater {
         // Retention follows the settled result, outside the update deadline: it can never
         // turn an installed update into a reported timeout, and it never changes the result.
         if let Ok(value) = &mut result {
-            if let Some(pruned) = crate::master_registry::retain(&self.output, self.retention).await
-            {
+            if let Some(pruned) = master_registry::retain(&self.output, self.retention).await {
                 value["pruned_snapshots"] = json!(pruned);
             }
         }

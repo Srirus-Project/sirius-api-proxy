@@ -1,11 +1,16 @@
 //! Bounded owner-to-consumer wakeup delivery. Acceptance is not synchronization success.
+use crate::error::AppError;
 use reqwest::{header, StatusCode};
 use serde::Deserialize;
-use sirius_core::scope::Scope;
+use sirius_core::{scope::Scope, secret::secret};
 use sirius_internal::{hint::UpdateHint, paths};
 use sirius_master_pipeline::hub::PublicationHub;
 use sirius_net::{client::http_client, origin::Origin, response::read_body, token::ServiceToken};
-use std::{sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -119,19 +124,15 @@ pub struct TargetConfig {
     pub allow_http: bool,
 }
 impl Config {
-    pub fn validate(&self, config: &crate::config::Config) -> Result<(), crate::error::AppError> {
-        if !config.region.master_supported()
-            || config
-                .master_directory
-                .as_ref()
-                .is_none_or(|p| p.as_os_str().is_empty())
-        {
+    /// `directory` is where the region installs its snapshots.
+    pub fn validate(&self, scope: &Scope, directory: Option<&Path>) -> Result<(), AppError> {
+        if directory.is_none_or(|p| p.as_os_str().is_empty()) {
             return Err(bad_config());
         }
-        self.validate_policy(&config.scope())
+        self.validate_policy(scope)
     }
     /// Checks independent of the service assembly that owns the published state.
-    pub(crate) fn validate_policy(&self, scope: &Scope) -> Result<(), crate::error::AppError> {
+    pub(crate) fn validate_policy(&self, scope: &Scope) -> Result<(), AppError> {
         if !scope.region.master_supported()
             || self.targets.is_empty()
             || self.targets.len() > 16
@@ -170,54 +171,38 @@ impl Config {
         }
         Ok(())
     }
-}
-fn bad_config() -> crate::error::AppError {
-    crate::error::AppError::Config("invalid Master notification configuration")
-}
-/// Check all deployment profiles before any background task can transmit credentials.
-pub(crate) fn validate_tokens(
-    configs: &[&crate::config::Config],
-) -> Result<(), crate::error::AppError> {
-    let protected = protected_tokens(configs);
-    let mut outgoing = Vec::new();
-    for c in configs {
-        for target in c.master_notify.iter().flat_map(|n| &n.targets) {
-            let token = sirius_core::secret::secret(&target.token_env)?;
-            if protected.contains(&token)
-                || outgoing
-                    .iter()
-                    .any(|(region, value)| *region != c.region && value == &token)
-            {
-                return Err(crate::error::AppError::Config("Master notification tokens must be region-scoped and distinct from local API/internal/peer/game/CDN/sync/updater credentials"));
-            }
-            outgoing.push((c.region, token));
-        }
+    /// Reads the token of every target, in their order.
+    pub(crate) fn tokens(&self) -> Result<Vec<String>, AppError> {
+        self.targets.iter().map(|t| secret(&t.token_env)).collect()
     }
-    Ok(())
 }
-
+fn bad_config() -> AppError {
+    AppError::Config("invalid Master notification configuration")
+}
 /// Configured consumers for one scope. Holds no publication state of its own:
 /// callers supply the committed content hash they actually serve.
 pub(crate) struct Targets(Vec<(String, Target)>);
 impl Targets {
-    pub(crate) fn new(policy: &Config, scope: Scope) -> Result<Self, crate::error::AppError> {
+    /// `tokens` has one for every target of `policy`.
+    pub(crate) fn new(policy: &Config, tokens: &[String], scope: Scope) -> Result<Self, AppError> {
         policy.validate_policy(&scope)?;
+        if tokens.len() != policy.targets.len() {
+            return Err(bad_config());
+        }
         let mut targets = Vec::new();
-        for target in &policy.targets {
+        for (target, token) in policy.targets.iter().zip(tokens) {
             targets.push((
                 target.name.clone(),
                 Target::new(
                     &target.origin,
-                    &sirius_core::secret::secret(&target.token_env)?,
+                    token,
                     scope.clone(),
                     target.regional_paths,
                     target.allow_http,
                     policy.request_timeout_ms,
                 )
                 .map_err(|_| {
-                    crate::error::AppError::Config(
-                        "invalid Master notification destination or token",
-                    )
+                    AppError::Config("invalid Master notification destination or token")
                 })?,
             ));
         }
@@ -251,33 +236,35 @@ impl Targets {
     }
 }
 
+/// What a [`Worker`] is built from.
+pub struct Settings {
+    pub policy: Config,
+    pub scope: Scope,
+    /// The installed snapshots.
+    pub directory: PathBuf,
+    /// One for every target of `policy`.
+    pub tokens: Vec<String>,
+}
 pub struct Worker {
     targets: Targets,
-    directory: std::path::PathBuf,
+    directory: PathBuf,
     scope: Scope,
     interval: Duration,
     hub: Arc<PublicationHub>,
 }
 impl Worker {
-    pub fn new(
-        config: &crate::config::Config,
-        hub: Arc<PublicationHub>,
-    ) -> Result<Self, crate::error::AppError> {
-        config.validate()?;
-        validate_tokens(&[config])?;
-        let policy = config
-            .master_notify
-            .as_ref()
-            .ok_or(crate::error::AppError::Config(
-                "Master notifications are not configured",
-            ))?;
+    pub fn new(settings: Settings, hub: Arc<PublicationHub>) -> Result<Self, AppError> {
+        let Settings {
+            policy,
+            scope,
+            directory,
+            tokens,
+        } = settings;
+        policy.validate(&scope, Some(&directory))?;
         Ok(Self {
-            targets: Targets::new(policy, config.scope())?,
-            directory: config
-                .master_directory
-                .clone()
-                .expect("validated directory"),
-            scope: config.scope(),
+            targets: Targets::new(&policy, &tokens, scope.clone())?,
+            directory,
+            scope,
             interval: Duration::from_secs(policy.interval_seconds),
             hub,
         })
@@ -317,34 +304,4 @@ impl Worker {
             }
         }
     }
-}
-
-pub(crate) fn protected_tokens(configs: &[&crate::config::Config]) -> Vec<String> {
-    let mut protected = Vec::new();
-    for c in configs {
-        let mut names: Vec<&String> = vec![&c.api_token_env, &c.internal_token_env];
-        names.extend(c.peer_token_env.iter());
-        names.extend(c.player_credential_env.iter());
-        names.extend(c.cdn_credential_env.values());
-        names.extend(c.accounts.iter().filter_map(|a| a.credential_env.as_ref()));
-        names.extend(c.master_sync.iter().map(|s| &s.token_env));
-        names.extend(
-            c.asset_dispatch
-                .iter()
-                .flat_map(|d| d.targets.iter().map(|t| &t.token_env)),
-        );
-        names.extend(
-            c.node_routing
-                .iter()
-                .flat_map(|d| d.targets.iter().map(|t| &t.token_env)),
-        );
-        names.extend(c.upstream.proxy_authorization_env.iter());
-        if let Some(update) = &c.master_update {
-            names.extend(update.username_env.iter());
-            names.extend([&update.key_hex_env, &update.iv_hex_env]);
-            names.extend(update.network.proxy_authorization_env.iter());
-        }
-        protected.extend(names.into_iter().filter_map(|n| std::env::var(n).ok()));
-    }
-    protected
 }

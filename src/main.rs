@@ -1,5 +1,7 @@
 use sirius_api_proxy::{
-    adapters::GameMasterTargets, client::GameClient, deployment::DeploymentConfig,
+    adapters::GameMasterTargets,
+    client::GameClient,
+    deployment::{prepare_registry, DeploymentConfig},
     region_runtime::RegionRuntime,
 };
 #[tokio::main]
@@ -14,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sirius_api_proxy::registry_service::Config::load(std::path::Path::new(&args[1]))?;
         let _logging = config.logging.clone().unwrap_or_default().init()?;
         sirius_api_proxy::region::warn_deprecated_alias();
-        let prepared = config.prepare()?;
+        let prepared = prepare_registry(&config)?;
         let listener = tokio::net::TcpListener::bind(prepared.listen).await?;
         let (shutdown, receiver) = tokio::sync::watch::channel(false);
         let notifier = prepared
@@ -57,10 +59,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     result
 }
+/// The configuration of the service, as far as it can be judged before anything is built.
+fn read_deployment() -> Result<DeploymentConfig, Box<dyn std::error::Error>> {
+    let path =
+        std::env::var("SIRIUS_CONFIG_PATH").unwrap_or_else(|_| "sirius-api-config.yaml".into());
+    let deployment = DeploymentConfig::parse(&std::fs::read_to_string(path)?)?;
+    deployment.check_environment()?;
+    sirius_api_proxy::region::warn_deprecated_alias();
+    Ok(deployment)
+}
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--version"] {
-        println!("sirius-api-proxy {}", env!("CARGO_PKG_VERSION"));
+        println!("sirius-api-proxy {}", sirius_api_proxy::config::VERSION);
         return Ok(());
     }
     if args.first().is_some_and(|a| a == "global-account") {
@@ -173,10 +184,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         if args.len() != if push || adopt { 3 } else { 2 } {
             return Err("usage: sirius-api-proxy master-git-commit GIT_STATE_DIRECTORY | master-git-push GIT_STATE_DIRECTORY REMOTE_URL | master-git-adopt GIT_STATE_DIRECTORY REMOTE_URL".into());
         }
-        let path =
-            std::env::var("SIRIUS_CONFIG_PATH").unwrap_or_else(|_| "sirius-api-config.yaml".into());
-        let deployment = DeploymentConfig::parse(&std::fs::read_to_string(path)?)?;
-        sirius_api_proxy::region::warn_deprecated_alias();
+        let deployment = read_deployment()?;
         let config = deployment.single()?;
         let scope = config.scope();
         let policy = config
@@ -279,18 +287,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string(&receipt)?);
         return Ok(());
     }
-    let path =
-        std::env::var("SIRIUS_CONFIG_PATH").unwrap_or_else(|_| "sirius-api-config.yaml".into());
-    let deployment = DeploymentConfig::parse(&std::fs::read_to_string(path)?)?;
-    sirius_api_proxy::region::warn_deprecated_alias();
+    let deployment = read_deployment()?;
     if args == ["master-update"] || args == ["master-sync"] {
         let config = deployment.single()?;
-        let client = GameClient::new(config.clone())?;
+        let client = GameClient::new(config.game_settings())?;
         // Refuses what the service would refuse, also in the parts that the command does not use.
-        let region = RegionRuntime::new(config, client.clone())?;
+        let region = RegionRuntime::new(config.runtime_settings()?, client.clone())?;
         let hub = region.hub().clone();
         if args == ["master-sync"] {
-            let syncer = sirius_api_proxy::master_sync::Syncer::new(config, hub)?;
+            let syncer =
+                sirius_api_proxy::master_sync::Syncer::new(config.sync_settings()?, Some(hub))?;
             println!("{}", syncer.update_once().await?);
             return Ok(());
         }
@@ -298,7 +304,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err("master_update configuration is required".into());
         }
         let targets = Box::new(GameMasterTargets(client));
-        let updater = sirius_api_proxy::master_update::MasterUpdater::new(config, targets, hub)?;
+        let updater = sirius_api_proxy::master_update::MasterUpdater::new(
+            config.update_settings()?,
+            targets,
+            hub,
+        )?;
         println!("{}", updater.update_once().await?);
         return Ok(());
     }
@@ -444,10 +454,7 @@ async fn global_account(args: &[String]) -> Result<(), Box<dyn std::error::Error
                 return Err(GLOBAL_ACCOUNT_USAGE.into());
             }
             let account = values.get("--account").ok_or(GLOBAL_ACCOUNT_USAGE)?;
-            let path = std::env::var("SIRIUS_CONFIG_PATH")
-                .unwrap_or_else(|_| "sirius-api-config.yaml".into());
-            let deployment = DeploymentConfig::parse(&std::fs::read_to_string(path)?)?;
-            sirius_api_proxy::region::warn_deprecated_alias();
+            let deployment = read_deployment()?;
             let config = match (&deployment, values.get("--region")) {
                 (DeploymentConfig::Single(config), None) => config.as_ref(),
                 (DeploymentConfig::Single(config), Some(region))
@@ -469,9 +476,9 @@ async fn global_account(args: &[String]) -> Result<(), Box<dyn std::error::Error
                 }
                 _ => return Err("--region does not match the configuration".into()),
             };
-            let client = GameClient::new(config.clone())?;
+            let client = GameClient::new(config.game_settings())?;
             // As for the Master commands: the whole region has to be usable.
-            RegionRuntime::new(config, client.clone())?;
+            RegionRuntime::new(config.runtime_settings()?, client.clone())?;
             let summary = client
                 .verify_global_account(account, flags.contains("--show-player-id"))
                 .await?;

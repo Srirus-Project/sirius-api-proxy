@@ -1,10 +1,14 @@
 //! Configured local/remote Master Git publication independent of snapshot installation.
-use crate::{config::Config as GameConfig, error::AppError, master_git};
+use crate::{error::AppError, master_git};
 use serde::Deserialize;
 use serde_json::json;
-use sirius_core::scope::Scope;
+use sirius_core::{region::Region, scope::Scope};
 use sirius_master_pipeline::hub::PublicationHub;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -41,7 +45,9 @@ impl Config {
             timeout_seconds: self.timeout_seconds,
         }
     }
-    pub fn validate(&self, game: &GameConfig) -> Result<(), AppError> {
+    /// `directory` is where the region installs its snapshots. The variables that the remote names
+    /// are not read.
+    pub fn validate(&self, region: Region, directory: Option<&Path>) -> Result<(), AppError> {
         self.commit
             .validate()
             .map_err(|_| AppError::Config("invalid Master Git commit policy"))?;
@@ -52,12 +58,9 @@ impl Config {
             _ => AppError::Config("invalid Master Git branch"),
         })?;
         if !cfg!(any(unix, windows))
-            || !game.region.master_supported()
+            || !region.master_supported()
             || self.state_directory.as_os_str().is_empty()
-            || game
-                .master_directory
-                .as_ref()
-                .is_none_or(|p| p.as_os_str().is_empty() || p == &self.state_directory)
+            || directory.is_none_or(|p| p.as_os_str().is_empty() || p == self.state_directory)
             || !(10..=86400).contains(&self.interval_seconds)
         {
             return Err(AppError::Config(
@@ -66,65 +69,19 @@ impl Config {
         }
         if let Some(remote) = &self.remote {
             remote
-                .validate()
+                .validate_settings()
                 .map_err(|_| AppError::Config("invalid Master Git remote configuration"))?;
         }
         Ok(())
     }
 }
-pub(crate) fn credential_parts(value: &str) -> Result<Vec<String>, AppError> {
-    let bad = || AppError::Config("invalid Master Git authorization");
-    let mut parts = vec![value.to_owned()];
-    if let Some(token) = value.strip_prefix("Authorization: Bearer ") {
-        parts.push(token.into());
-    } else if let Some(token) = value.strip_prefix("Authorization: Basic ") {
-        use base64::Engine;
-        parts.push(token.into());
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(token)
-            .map_err(|_| bad())?;
-        let decoded = String::from_utf8(decoded).map_err(|_| bad())?;
-        let (_, password) = decoded.split_once(':').ok_or_else(bad)?;
-        if password.is_empty() {
-            return Err(bad());
-        }
-        parts.push(password.into());
-        parts.push(decoded);
-    } else {
-        return Err(bad());
-    }
-    Ok(parts)
-}
-/// Compare underlying Bearer/Basic material too, not just the full header string.
-pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
-    let mut protected = crate::master_notify::protected_tokens(configs);
-    for c in configs {
-        for t in c.master_notify.iter().flat_map(|n| &n.targets) {
-            protected.push(sirius_core::secret::secret(&t.token_env)?);
-        }
-    }
-    let mut seen: Vec<(crate::region::Region, Vec<String>)> = Vec::new();
-    for c in configs {
-        if let Some(name) = c
-            .master_git
-            .as_ref()
-            .and_then(|g| g.remote.as_ref())
-            .and_then(|r| r.authorization_env.as_ref())
-        {
-            let parts = credential_parts(&sirius_core::secret::secret(name)?)?;
-            if parts.iter().any(|p| protected.contains(p))
-                || seen.iter().any(|(region, previous)| {
-                    *region != c.region && parts.iter().any(|p| previous.contains(p))
-                })
-            {
-                return Err(AppError::Config(
-                    "Master Git credentials must be distinct from all other service scopes",
-                ));
-            }
-            seen.push((c.region, parts));
-        }
-    }
-    Ok(())
+/// What a [`Worker`] is built from. Git reads its credentials itself, from the variables that
+/// `policy.remote` names.
+pub struct Settings {
+    pub policy: Config,
+    pub scope: Scope,
+    /// The installed snapshots.
+    pub directory: PathBuf,
 }
 pub struct Worker {
     config: Config,
@@ -134,19 +91,17 @@ pub struct Worker {
     last_success: Option<master_git::Receipt>,
 }
 impl Worker {
-    pub fn new(config: &GameConfig, hub: Arc<PublicationHub>) -> Result<Self, AppError> {
-        config.validate()?;
-        validate_tokens(&[config])?;
+    pub fn new(settings: Settings, hub: Arc<PublicationHub>) -> Result<Self, AppError> {
+        let Settings {
+            policy,
+            scope,
+            directory,
+        } = settings;
+        policy.validate(scope.region, Some(&directory))?;
         Ok(Self {
-            config: config
-                .master_git
-                .clone()
-                .ok_or(AppError::Config("Master Git is not configured"))?,
-            source: config
-                .master_directory
-                .clone()
-                .ok_or(AppError::Config("Master directory is required"))?,
-            scope: config.scope(),
+            config: policy,
+            source: directory,
+            scope,
             hub,
             last_success: None,
         })

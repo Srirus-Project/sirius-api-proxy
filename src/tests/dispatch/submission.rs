@@ -31,7 +31,7 @@ async fn dispatch_submissions(statuses: Vec<u16>, rounds: usize) -> (Value, usiz
             require_publication: false,
         }],
     });
-    let mut worker = Worker::new(&cfg, Box::new(NoSnapshots)).unwrap();
+    let mut worker = Worker::new(cfg.dispatch_settings().unwrap(), Box::new(NoSnapshots)).unwrap();
     worker
         .observe(&crate::resources::ResourceSnapshot {
             schema_version: 2,

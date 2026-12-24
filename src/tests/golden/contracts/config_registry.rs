@@ -8,7 +8,10 @@ use super::{
     },
     config_sections::{self as sections, fields},
 };
-use crate::registry_service::{Backend, Config};
+use crate::{
+    registry_service::{Backend, Config},
+    tests::support::prepare_registry,
+};
 use serde_json::{json, Value};
 
 fn registry(c: &Config) -> Value {
@@ -87,7 +90,7 @@ async fn registry_yaml_is_read_into_its_fields() {
         if let Some(log) = config.access_log.take() {
             log.validate().unwrap();
         }
-        assert!(config.prepare().is_ok(), "{}", config.listen);
+        assert!(prepare_registry(&config).is_ok(), "{}", config.listen);
     }
 }
 #[test]

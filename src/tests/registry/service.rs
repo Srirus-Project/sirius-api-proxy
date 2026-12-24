@@ -1,8 +1,9 @@
 //! Routes, admission and bundles of both backends.
 
 use crate::tests::support::{
-    conditional_get, master_fixture, registry_fixture, registry_scope, standalone_registry_config,
-    table_admission_get, test_database, unpack_master_bundle, BUNDLE_TEST_LOCK, POSTGRES_TEST_LOCK,
+    conditional_get, master_fixture, prepare_registry, prepare_registry_with, registry_fixture,
+    registry_scope, standalone_registry_config, table_admission_get, test_database,
+    unpack_master_bundle, BUNDLE_TEST_LOCK, POSTGRES_TEST_LOCK,
 };
 use http_body_util::BodyExt;
 use hyper::Request;
@@ -16,10 +17,8 @@ async fn registry_service_table_admission() {
     use crate::master_registry as registry;
     let (_root, _input, source, _) = registry_fixture();
     let gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
-    let app = standalone_registry_config(source.clone())
-        .prepare_with_table_gate(gate.clone())
-        .unwrap()
-        .router;
+    let cfg = standalone_registry_config(source.clone());
+    let app = prepare_registry_with(&cfg, gate.clone()).router;
     let manifest: registry::PublishedManifest = serde_json::from_slice(
         &registry::manifest(&source, None, registry_scope())
             .unwrap()
@@ -109,7 +108,7 @@ async fn master_bundle_postgres_http_integrity_and_retention() {
     cfg.backend = service::Backend::Postgres {
         connection: connection.clone(),
     };
-    let app = cfg.prepare().unwrap().router;
+    let app = prepare_registry(&cfg).unwrap().router;
     let path = format!(
         "/api/v1/master-data/by-hash/{}/bundle",
         receipt.content_sha256

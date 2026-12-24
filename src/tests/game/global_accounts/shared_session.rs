@@ -97,7 +97,7 @@ impl Shared {
         self.regions
             .iter()
             .map(|(_, _, cfg)| {
-                GameClient::for_test_with_sdk_sessions(cfg.clone(), sessions.clone())
+                GameClient::for_test_with_sdk_sessions(cfg.game_settings(), sessions.clone())
             })
             .collect()
     }
@@ -149,7 +149,7 @@ async fn regions_share_one_cache_login_per_identity() {
     assert_eq!(count(&d.regions[1].1, PLAYER_LOGIN), 1);
     assert_eq!(status(en)["sdk_session"], "valid");
     // Clients built on their own (no shared registry) keep separate sessions.
-    let alone = GameClient::for_test(d.regions[1].2.clone());
+    let alone = GameClient::for_test(d.regions[1].2.game_settings());
     alone.call(PLAYER_DATA, json!({})).await.unwrap();
     assert_eq!(d.sdk.count(global_sdk::CACHE_LOGIN), 3);
     assert!(d.state_files().is_empty());

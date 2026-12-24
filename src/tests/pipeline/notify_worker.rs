@@ -1,8 +1,8 @@
 //! The notification worker of a region.
 
-use crate::{
-    region_runtime::publication_hub,
-    tests::support::{config, notification_policy, peer_http_server, registry_fixture},
+use crate::tests::support::{
+    config, notification_policy, peer_http_server, publication_hub, region_notifier,
+    registry_fixture,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -57,7 +57,7 @@ async fn master_notification_worker_retries_failed_targets_without_rolling_back_
     good.origin = good_origin;
     policy.targets.push(good);
     cfg.master_notify = Some(policy);
-    let mut worker = crate::master_notify::Worker::new(&cfg, publication_hub(&cfg)).unwrap();
+    let mut worker = region_notifier(&cfg, publication_hub(&cfg));
     assert!(worker.reconcile().await.is_err());
     assert_eq!(good_calls.load(Ordering::SeqCst), 1);
     failures.store(false, Ordering::SeqCst);
@@ -69,7 +69,7 @@ async fn master_notification_worker_retries_failed_targets_without_rolling_back_
     // Startup reconciliation and timed retry work without an in-memory signal.
     failures.store(true, Ordering::SeqCst);
     cfg.master_notify.as_mut().unwrap().interval_seconds = 10;
-    let fresh = crate::master_notify::Worker::new(&cfg, publication_hub(&cfg)).unwrap();
+    let fresh = region_notifier(&cfg, publication_hub(&cfg));
     let (stop, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(fresh.run(rx));
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -118,7 +118,7 @@ async fn master_notification_shutdown_cancels_active_delivery_without_publicatio
     let mut policy = notification_policy(origin);
     policy.request_timeout_ms = 30_000;
     cfg.master_notify = Some(policy);
-    let worker = crate::master_notify::Worker::new(&cfg, publication_hub(&cfg)).unwrap();
+    let worker = region_notifier(&cfg, publication_hub(&cfg));
     let (stop, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(rx));
     tokio::time::timeout(Duration::from_secs(2), entered.notified())

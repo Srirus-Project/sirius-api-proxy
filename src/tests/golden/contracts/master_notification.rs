@@ -6,11 +6,10 @@ use super::{
 };
 use crate::{
     region::Region,
-    region_runtime::publication_hub,
     registry_service::Backend,
     tests::support::{
-        notification_policy, regional_config, registry_owner_config, standalone_registry_config,
-        test_database, POSTGRES_TEST_LOCK,
+        notification_policy, prepare_registry, publication_hub, region_notifier, regional_config,
+        registry_owner_config, standalone_registry_config, test_database, POSTGRES_TEST_LOCK,
     },
 };
 use serde_json::{json, Value};
@@ -29,7 +28,7 @@ async fn registry_announcement(backend: Backend) -> (Result<usize, &'static str>
     cfg.scope = contract_scope();
     cfg.backend = backend;
     cfg.notify = Some(notification_policy(consumer.origin.clone()));
-    let mut notifier = cfg.prepare().unwrap().notifier.unwrap();
+    let mut notifier = prepare_registry(&cfg).unwrap().notifier.unwrap();
     let result = notifier.reconcile().await;
     (result, consumer.received())
 }
@@ -52,7 +51,7 @@ async fn api_announces_the_installed_snapshot() {
         interval_seconds: 3600,
     });
     cfg.master_notify = Some(notification_policy(consumer.origin.clone()));
-    let mut worker = crate::master_notify::Worker::new(&cfg, publication_hub(&cfg)).unwrap();
+    let mut worker = region_notifier(&cfg, publication_hub(&cfg));
     assert_eq!(worker.reconcile().await.unwrap(), 1);
     assert_recorded(RECORD, "api", &consumer.received());
 }
@@ -95,7 +94,7 @@ async fn registry_announces_the_content_of_its_database() {
     cfg.owner.as_mut().unwrap().staging_directory = Some(store.path().to_owned());
     cfg.backend = Backend::Postgres { connection };
     cfg.notify = Some(notification_policy(consumer.origin.clone()));
-    let mut notifier = cfg.prepare().unwrap().notifier.unwrap();
+    let mut notifier = prepare_registry(&cfg).unwrap().notifier.unwrap();
     assert_eq!(notifier.reconcile().await, Ok(1));
     assert_recorded(RECORD, "registry_postgres", &consumer.received());
 }

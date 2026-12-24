@@ -8,7 +8,7 @@ use std::{error::Error, sync::Arc};
 
 /// The worker of a region with this client.
 pub(crate) fn dispatch_worker(cfg: &Config, c: &Arc<GameClient>) -> Result<Worker, Box<dyn Error>> {
-    Worker::new(cfg, Box::new(GameSnapshots(c.clone())))
+    Worker::new(cfg.dispatch_settings()?, Box::new(GameSnapshots(c.clone())))
 }
 
 /// A game that never answers.

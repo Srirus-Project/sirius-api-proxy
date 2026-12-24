@@ -29,7 +29,7 @@ fn x_headers(headers: &HeaderMap) -> std::collections::BTreeSet<String> {
 #[tokio::test]
 async fn verify_performs_one_cache_login_and_one_player_login() {
     let e = env(Region::En).await;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     let summary = c.verify_global_account("en-guest", false).await.unwrap();
     assert_eq!(summary["player_login"], "ok");
     assert_eq!(summary["sdk_cache_login"], "ok");
@@ -52,7 +52,7 @@ async fn verify_performs_one_cache_login_and_one_player_login() {
     assert_eq!(e.sdk.count(global_sdk::CACHE_LOGIN), 1);
     assert_eq!(e.sdk.count(global_sdk::TOURIST_LOGIN), 0);
     assert_eq!(paths(&e.f), [PLAYER_LOGIN]);
-    let shown = GameClient::for_test(e.cfg.clone())
+    let shown = GameClient::for_test(e.cfg.game_settings())
         .verify_global_account("en-guest", true)
         .await
         .unwrap();
@@ -61,7 +61,7 @@ async fn verify_performs_one_cache_login_and_one_player_login() {
         c.verify_global_account("missing", false).await,
         Err(AppError::NotFound)
     ));
-    let jp = GameClient::for_test(config());
+    let jp = GameClient::for_test(config().game_settings());
     assert!(matches!(
         jp.verify_global_account("x", false).await,
         Err(AppError::UnsupportedRegionOperation)
@@ -71,7 +71,7 @@ async fn verify_performs_one_cache_login_and_one_player_login() {
 #[tokio::test]
 async fn lazy_login_happens_once_for_concurrent_calls_with_verified_headers() {
     let e = env(Region::Hk).await;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     assert_eq!(status(&c)["session_state"], "none");
     // No login before the first authenticated request.
     assert!(e.f.received.lock().unwrap().is_empty());
@@ -168,7 +168,7 @@ async fn lazy_login_happens_once_for_concurrent_calls_with_verified_headers() {
 #[tokio::test]
 async fn token_signals_relogin_without_replay_and_repeated_failure_disables() {
     let e = env(Region::En).await;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     c.call(PLAYER_DATA, json!({})).await.unwrap();
     e.script
         .call_errors
@@ -227,7 +227,7 @@ async fn token_signals_relogin_without_replay_and_repeated_failure_disables() {
 #[tokio::test]
 async fn looked_up_player_not_found_keeps_the_session_and_answers_not_found() {
     let e = env(Region::Hk).await;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     c.call(PLAYER_DATA, json!({})).await.unwrap();
     // Live 2026-09-27: another region's (or an unknown) profile ID answers gRPC 2 with
     // PLAYER_NOT_FOUND about the target. Repeating it must not disable the account.
@@ -283,7 +283,7 @@ async fn maintenance_during_player_login_is_maintenance_not_an_account_failure()
         .lock()
         .unwrap()
         .push_back((2, "UNDER_MAINTENANCE"));
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     assert!(matches!(
         c.call(PLAYER_DATA, json!({})).await,
         Err(AppError::Maintenance(2))
@@ -311,7 +311,7 @@ async fn ban_disables_and_login_queue_cools_down_without_polling() {
         let e = env(Region::Kr).await;
         e.script.login_errors.lock().unwrap().extend(errors.clone());
         e.script.call_errors.lock().unwrap().extend(calls.clone());
-        let c = GameClient::for_test(e.cfg.clone());
+        let c = GameClient::for_test(e.cfg.game_settings());
         assert!(c.call(PLAYER_DATA, json!({})).await.is_err());
         let s = status(&c);
         assert_eq!(s["session_state"], expected, "{errors:?} {calls:?}");
@@ -342,7 +342,7 @@ async fn response_cache_scope_survives_credential_rotation() {
     e.cfg.response_cache = serde_json::from_value(json!({"backend": "memory", "ttl_ms": 60000,
         "max_entries": 100, "max_bytes": 1000000, "max_entry_bytes": 100000}))
     .unwrap();
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     let ranking = json!({"eventId": "12", "ranks": [1]});
     c.call(EVENT_RANKING, ranking.clone()).await.unwrap();
     e.script
@@ -361,7 +361,7 @@ async fn response_cache_scope_survives_credential_rotation() {
 #[tokio::test]
 async fn global_mismatch_keeps_session_and_account_and_logins_never_carry_versions() {
     let e = env(Region::Hk).await;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     c.call(PLAYER_DATA, json!({})).await.unwrap();
     let push = |status: u16, code: &'static str| {
         e.script
@@ -422,7 +422,7 @@ async fn global_login_client_update_required_does_not_disable() {
         (16, "CLIENT_UPDATE_REQUIRED"),
         (16, "CLIENT_UPDATE_REQUIRED"),
     ]);
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     for _ in 0..2 {
         assert!(matches!(
             c.call(PLAYER_DATA, json!({})).await,

@@ -2,7 +2,7 @@
 
 use super::{assert_recorded, contract_scope, master_store, recorder::Recorder, stable};
 use crate::tests::support::{
-    get_json, notification_policy, peer_http_server, registry_owner_config,
+    get_json, notification_policy, peer_http_server, prepare_registry, registry_owner_config,
     standalone_registry_config,
 };
 use serde_json::{Map, Value};
@@ -36,11 +36,11 @@ async fn owner_status_documents_are_recorded() {
     let source = master_store();
     let mut upstream = standalone_registry_config(source.path().to_owned());
     upstream.scope = contract_scope();
-    let (origin, server) = peer_http_server(upstream.prepare().unwrap().router).await;
+    let (origin, server) = peer_http_server(prepare_registry(&upstream).unwrap().router).await;
     let output = tempfile::tempdir().unwrap();
     let mut cfg = registry_owner_config(origin, output.path().join("master"));
     cfg.scope = contract_scope();
-    let prepared = cfg.prepare().unwrap();
+    let prepared = prepare_registry(&cfg).unwrap();
     let (app, owner) = (prepared.router, prepared.owner.unwrap());
     let mut documents = Map::new();
     documents.insert("pending".into(), document(&app, "updater").await);
@@ -64,7 +64,7 @@ async fn local_owner_status_document_is_recorded() {
     let mut cfg = registry_owner_config("https://unused.example".into(), store.path().to_owned());
     cfg.scope = contract_scope();
     cfg.owner.as_mut().unwrap().source = None;
-    let prepared = cfg.prepare().unwrap();
+    let prepared = prepare_registry(&cfg).unwrap();
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(prepared.owner.unwrap().run(receiver));
     let ready = owner_document(&prepared.router, "ready").await;
@@ -82,7 +82,7 @@ async fn notification_status_documents_are_recorded() {
     cfg.scope = contract_scope();
     cfg.owner.as_mut().unwrap().source = None;
     cfg.notify = Some(notification_policy(accepting.origin.clone()));
-    let prepared = cfg.prepare().unwrap();
+    let prepared = prepare_registry(&cfg).unwrap();
     let (app, mut notifier) = (prepared.router, prepared.notifier.unwrap());
     let mut documents = Map::new();
     documents.insert("pending".into(), document(&app, "notifications").await);
@@ -102,7 +102,7 @@ async fn notification_status_documents_are_recorded() {
         .remove(0);
     target.name = "refusing".into();
     cfg.notify.as_mut().unwrap().targets.push(target);
-    let prepared = cfg.prepare().unwrap();
+    let prepared = prepare_registry(&cfg).unwrap();
     let mut notifier = prepared.notifier.unwrap();
     notifier.reconcile().await.unwrap_err();
     documents.insert(

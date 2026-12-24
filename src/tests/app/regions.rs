@@ -5,7 +5,8 @@ use crate::{
     tests::support::{
         access_log_config, body, client, conditional_get, config, copy_protocol_bundle,
         edit_version_proto, fixture, get_json, global_scope, master_fixture, peer_executor_app,
-        peer_request, regional_config, registry_fixture, standalone_registry_config,
+        peer_request, prepare_registry, regional_config, registry_fixture,
+        standalone_registry_config,
     },
 };
 use http_body_util::BodyExt;
@@ -376,7 +377,10 @@ async fn peer_executor_non_200_statuses_occur_only_before_dispatch() {
     cfg.peer_token_env = Some(name);
     cfg.access_log = Some(access_log_config(directory.path().join("deployed.log")));
     cfg.http_compression = Some(crate::http_compression::Config { enabled: true });
-    let identity = GameClient::new(cfg.clone()).unwrap().identity().unwrap();
+    let identity = GameClient::new(cfg.game_settings())
+        .unwrap()
+        .identity()
+        .unwrap();
     let app = crate::error::json_client_errors(
         DeploymentConfig::Single(Box::new(cfg))
             .prepare()
@@ -462,7 +466,7 @@ async fn hk_routes_serve_hk_and_alias_paths_are_not_found() {
     let mut registry_cfg = standalone_registry_config(master);
     registry_cfg.scope = global_scope(Region::Hk);
     registry_cfg.regional_paths = true;
-    let registry = registry_cfg.prepare().unwrap().router;
+    let registry = prepare_registry(&registry_cfg).unwrap().router;
     let (status, body) = get_json(&registry, "/api/v1/hk/master-data/manifest", "owner-read").await;
     assert_eq!(status, 200);
     assert_eq!(body["scope"]["region"], "hk");

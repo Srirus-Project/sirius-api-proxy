@@ -29,13 +29,16 @@ pub(crate) fn peer_executor_app(c: Arc<GameClient>, directory: &std::path::Path)
 
 /// The public reads of a region with this routing. Its own client contacts no game.
 pub(crate) fn queries(cfg: Config) -> Arc<QueryService> {
-    let local = GameClient::new(cfg.clone()).unwrap();
-    Arc::new(QueryService::new(local, cfg.node_routing, cfg.region).unwrap())
+    let local = GameClient::new(cfg.game_settings()).unwrap();
+    Arc::new(QueryService::new(local, cfg.runtime_settings().unwrap().routing).unwrap())
 }
 
 pub(crate) fn outgoing_peer_request() -> crate::peer::Request {
     serde_json::from_value(peer_request(
-        GameClient::new(config()).unwrap().identity().unwrap(),
+        GameClient::new(config().game_settings())
+            .unwrap()
+            .identity()
+            .unwrap(),
         json!({"type":"version"}),
     ))
     .unwrap()

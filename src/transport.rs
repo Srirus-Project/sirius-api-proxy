@@ -1,5 +1,5 @@
 //! Explicit per-region CONNECT transport beneath the game's verified TLS/HTTP2 layer.
-use crate::{config::UpstreamConfig, error::AppError};
+use crate::{error::AppError, game_settings::UpstreamConfig};
 use hyper::Uri;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder, MaybeHttpsStream};
 use hyper_util::{client::legacy::connect::HttpConnector, rt::TokioIo};

@@ -31,7 +31,7 @@ async fn secrets_never_reach_logs_status_or_errors() {
     let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let _default = tracing::subscriber::set_default(subscriber);
     let e = env(Region::Hk).await;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     let app = api::router(
         region_around(&e.cfg, c.clone()),
         "api".into(),

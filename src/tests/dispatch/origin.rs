@@ -40,7 +40,7 @@ fn log(origins: &[&str]) -> String {
     // the Global secrets.
     let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     tracing::subscriber::with_default(subscriber, || {
-        Worker::new(&cfg, Box::new(NoSnapshots)).unwrap();
+        Worker::new(cfg.dispatch_settings().unwrap(), Box::new(NoSnapshots)).unwrap();
     });
     logs.text()
 }

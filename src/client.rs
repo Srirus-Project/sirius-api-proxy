@@ -1,10 +1,5 @@
 use crate::protocol::{self, ProtocolBundle, ProtocolStatus};
-use crate::{
-    config::{Config, USER_AGENT},
-    error::AppError,
-    global_sdk::OriginPolicy,
-    resources,
-};
+use crate::{error::AppError, game_settings::GameSettings, global_sdk::OriginPolicy, resources};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http_body_util::{BodyExt, Full};
@@ -129,7 +124,7 @@ impl From<Value> for Answer {
 }
 
 pub struct GameClient {
-    config: Config,
+    settings: GameSettings,
     http: Client<crate::transport::TlsConnector, Full<Bytes>>,
     protocol: RwLock<Arc<ProtocolBundle>>,
     reload_lock: Mutex<()>,
@@ -212,30 +207,30 @@ fn header<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
 }
 
 impl GameClient {
-    pub fn new(config: Config) -> Result<Arc<Self>, AppError> {
-        config.validate()?;
-        Self::build(config, false, OriginPolicy::Official, None)
+    pub fn new(settings: GameSettings) -> Result<Arc<Self>, AppError> {
+        settings.validate(OriginPolicy::Official)?;
+        Self::build(settings, false, OriginPolicy::Official, None)
     }
     /// A region of a deployment whose regions share `sdk_sessions`.
     pub(crate) fn with_sdk_sessions(
-        config: Config,
+        settings: GameSettings,
         sdk_sessions: Arc<crate::sdk_session::SdkSessions>,
     ) -> Result<Arc<Self>, AppError> {
-        config.validate()?;
-        Self::build(config, false, OriginPolicy::Official, Some(sdk_sessions))
+        settings.validate(OriginPolicy::Official)?;
+        Self::build(settings, false, OriginPolicy::Official, Some(sdk_sessions))
     }
     fn build(
-        config: Config,
+        settings: GameSettings,
         test_http: bool,
         origins: OriginPolicy,
         sdk_sessions: Option<Arc<crate::sdk_session::SdkSessions>>,
     ) -> Result<Arc<Self>, AppError> {
-        let protocol = ProtocolBundle::load(&config.protocol_path())?;
-        protocol.expect_family(config.region.family())?;
+        let protocol = ProtocolBundle::load(&settings.protocol_directory)?;
+        protocol.expect_family(settings.region.family())?;
         let builder = HttpsConnectorBuilder::new()
             .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
             .map_err(|_| AppError::Config("TLS provider initialization failed"))?;
-        let transport = crate::transport::Connector::new(&config.upstream)?;
+        let transport = crate::transport::Connector::new(&settings.upstream)?;
         let connector = if test_http {
             builder
                 .https_or_http()
@@ -248,7 +243,7 @@ impl GameClient {
                 .wrap_connector(transport)
         };
         let connector =
-            crate::transport::TlsConnector::new(connector, config.upstream.connect_timeout_ms);
+            crate::transport::TlsConnector::new(connector, settings.upstream.connect_timeout_ms);
         // The timer is always set: hyper panics if keepalive runs without one. PINGs go out
         // only while a call is open on a connection silent for the interval; a missed
         // acknowledgement closes the connection (Transport) so the next call reconnects.
@@ -257,7 +252,7 @@ impl GameClient {
             .timer(TokioTimer::new())
             .pool_timer(TokioTimer::new())
             .pool_idle_timeout(Duration::from_secs(90));
-        if let Some((interval, ack)) = config.upstream.http2_keepalive() {
+        if let Some((interval, ack)) = settings.upstream.http2_keepalive() {
             http.http2_keep_alive_interval(interval)
                 .http2_keep_alive_timeout(ack)
                 .http2_keep_alive_while_idle(false);
@@ -266,20 +261,20 @@ impl GameClient {
         let sdk_sessions = match sdk_sessions {
             Some(sessions) => sessions,
             None => crate::sdk_session::SdkSessions::open(
-                config
+                settings
                     .global_login
                     .as_ref()
                     .and_then(|l| l.state_directory.as_deref()),
             )?,
         };
-        let accounts = crate::accounts::Pool::load_with(&config, 1, &sdk_sessions, origins)?;
-        let sdk = sdk_client(&config, origins)?;
+        let accounts = crate::accounts::Pool::load_with(&settings, 1, &sdk_sessions, origins)?;
+        let sdk = sdk_client(&settings, origins)?;
         // Path health outlives account and protocol reloads.
-        let path = PathHealth::new(&config.account_pool, true);
+        let path = PathHealth::new(&settings.account_pool, true);
         let sdk_path = sdk
             .as_ref()
-            .map(|_| PathHealth::new(&config.account_pool, false));
-        let cdn_secrets = config
+            .map(|_| PathHealth::new(&settings.account_pool, false));
+        let cdn_secrets = settings
             .cdn_credential_env
             .iter()
             .filter_map(|(root, name)| secret(name).ok().map(|s| (root.clone(), s)))
@@ -288,8 +283,8 @@ impl GameClient {
             observation: Observation::default(),
             snapshot: None,
             snapshot_stale: true,
-            cdn_root: config.default_cdn_root.clone(),
-            credential_valid: cdn_secrets.contains_key(&config.default_cdn_root),
+            cdn_root: settings.default_cdn_root.clone(),
+            credential_valid: cdn_secrets.contains_key(&settings.default_cdn_root),
             global_version: None,
             catalog_hash: None,
             version_fresh_until: None,
@@ -297,18 +292,18 @@ impl GameClient {
             version_retry_at: None,
             client_update_required: false,
         };
-        let snapshot_http = config
+        let snapshot_http = settings
             .resource_snapshot
             .as_ref()
-            .map(|c| c.network.client(USER_AGENT))
+            .map(|c| c.network.client(settings.user_agent))
             .transpose()
             .map_err(|_| AppError::Config("invalid resource snapshot network configuration"))?;
-        let timeout = Duration::from_millis(config.upstream.timeout_ms);
-        let inflight = tokio::sync::Semaphore::new(config.upstream.max_inflight);
-        let anonymous_calls = tokio::sync::Semaphore::new(config.upstream.anonymous_slots());
-        let response_cache = crate::response_cache::Cache::new(config.response_cache.clone())?;
+        let timeout = Duration::from_millis(settings.upstream.timeout_ms);
+        let inflight = tokio::sync::Semaphore::new(settings.upstream.max_inflight);
+        let anonymous_calls = tokio::sync::Semaphore::new(settings.upstream.anonymous_slots());
+        let response_cache = crate::response_cache::Cache::new(settings.response_cache.clone())?;
         Ok(Arc::new(Self {
-            config,
+            settings,
             http,
             accounts: std::sync::Mutex::new(accounts),
             cdn_secrets,
@@ -332,15 +327,15 @@ impl GameClient {
         }))
     }
     #[cfg(test)]
-    pub(crate) fn for_test(config: Config) -> Arc<Self> {
-        Self::build(config, true, OriginPolicy::Loopback, None).unwrap()
+    pub(crate) fn for_test(settings: GameSettings) -> Arc<Self> {
+        Self::build(settings, true, OriginPolicy::Loopback, None).unwrap()
     }
     #[cfg(test)]
     pub(crate) fn for_test_with_sdk_sessions(
-        config: Config,
+        settings: GameSettings,
         sdk_sessions: Arc<crate::sdk_session::SdkSessions>,
     ) -> Arc<Self> {
-        Self::build(config, true, OriginPolicy::Loopback, Some(sdk_sessions)).unwrap()
+        Self::build(settings, true, OriginPolicy::Loopback, Some(sdk_sessions)).unwrap()
     }
     #[cfg(test)]
     pub(crate) fn test_path(&self, sdk: bool) -> &PathHealth {
@@ -385,7 +380,7 @@ impl GameClient {
     }
     pub async fn reload_protocol(&self) -> Result<ProtocolStatus, AppError> {
         let _reload = self.reload_lock.lock().await;
-        let directory = self.config.protocol_path();
+        let directory = self.settings.protocol_directory.clone();
         let mut candidate = tokio::task::spawn_blocking(move || ProtocolBundle::load(&directory))
             .await
             .map_err(|_| AppError::ProtocolDefinition)??;
@@ -397,7 +392,7 @@ impl GameClient {
             .read()
             .map_err(|_| AppError::ProtocolDefinition)?
             .clone();
-        candidate.expect_family(self.config.region.family())?;
+        candidate.expect_family(self.settings.region.family())?;
         if current.status.sha256 == candidate.status.sha256 {
             return Ok(current.status.clone());
         }
@@ -423,16 +418,16 @@ impl GameClient {
         Ok(status)
     }
     pub fn region(&self) -> crate::region::Region {
-        self.config.region
+        self.settings.region
     }
     pub fn platform(&self) -> crate::region::Platform {
-        self.config.platform()
+        self.settings.platform
     }
     pub fn supported_routes(&self) -> &'static [&'static str] {
-        for_family(self.config.region.family())
+        for_family(self.settings.region.family())
     }
     pub fn environment(&self) -> &str {
-        &self.config.environment
+        &self.settings.environment
     }
     pub async fn observation(&self) -> Observation {
         self.state.lock().await.observation.clone()
@@ -469,7 +464,12 @@ impl GameClient {
     pub async fn refresh_resource_snapshot(self: &Arc<Self>) -> Result<ResourceSnapshot, AppError> {
         let started = Utc::now();
         self.call(VERSION, json!({})).await?;
-        if self.config.region.family().builds_snapshots_from_catalog() {
+        if self
+            .settings
+            .region
+            .family()
+            .builds_snapshots_from_catalog()
+        {
             self.ensure_global_snapshot().await?;
         }
         let state = self.state.lock().await;
@@ -491,8 +491,12 @@ impl GameClient {
         Ok(snapshot)
     }
     pub async fn snapshot(&self) -> Result<Value, AppError> {
-        if self.config.region.family().builds_snapshots_from_catalog()
-            && self.config.resource_snapshot.is_some()
+        if self
+            .settings
+            .region
+            .family()
+            .builds_snapshots_from_catalog()
+            && self.settings.resource_snapshot.is_some()
         {
             // Failures leave the previous snapshot (reported stale) or none; they are logged.
             let _ = self.ensure_global_snapshot().await;
@@ -536,10 +540,10 @@ impl GameClient {
         let change = path.record(source, outcome);
         if let Some(streak) = change.attributed.filter(|_| !sdk) {
             if let Ok(pool) = self.accounts.lock() {
-                pool.revoke_path_failures(streak, &self.config.account_pool);
+                pool.revoke_path_failures(streak, &self.settings.account_pool);
             }
         }
-        let region = self.config.region.name();
+        let region = self.settings.region.name();
         let error_code = match outcome {
             Outcome::Fault(code) => Some(code),
             Outcome::Healthy => None,
@@ -596,8 +600,8 @@ impl GameClient {
         lease.report(
             result,
             code,
-            &self.config.account_pool,
-            self.config.global_login.as_ref(),
+            &self.settings.account_pool,
+            self.settings.global_login.as_ref(),
             charge,
         );
         self.settle_charge(&lease.account, charge);
@@ -610,7 +614,7 @@ impl GameClient {
         } = charge
         {
             if self.path.attributed(streak) {
-                account.revoke_path_failures(streak, &self.config.account_pool);
+                account.revoke_path_failures(streak, &self.settings.account_pool);
             }
         }
     }
@@ -623,11 +627,11 @@ impl GameClient {
             .generation
             .checked_add(1)
             .ok_or(AppError::AccountUnavailable)?;
-        let config = self.config.clone();
+        let settings = self.settings.clone();
         let sessions = self.sdk_sessions.clone();
         let origins = self.origins;
         let candidate = tokio::task::spawn_blocking(move || {
-            crate::accounts::Pool::load_with(&config, generation, &sessions, origins)
+            crate::accounts::Pool::load_with(&settings, generation, &sessions, origins)
         })
         .await
         .map_err(|_| AppError::AccountUnavailable)??;
@@ -675,7 +679,7 @@ impl GameClient {
             // Global never sends Whoami (disabled in production): the account identity is the
             // PlayerLogin result, served without an upstream identity RPC.
             let identity_only =
-                self.config.region.family().logs_in_through_sdk() && route == WHOAMI;
+                self.settings.region.family().logs_in_through_sdk() && route == WHOAMI;
             if !identity_only && !self.supported_routes().contains(&route) {
                 return Err(AppError::UnsupportedRegionOperation);
             }
@@ -739,7 +743,7 @@ impl GameClient {
         match route {
             VERSION | SERVER_LIST | ANNOUNCEMENTS | ANNOUNCEMENT => true,
             EVENT_RANKING | MUSIC_RANKING | CHALLENGE_RANKING => {
-                self.config.upstream.coalesce_public_reads
+                self.settings.upstream.coalesce_public_reads
             }
             _ => false,
         }
@@ -760,8 +764,8 @@ impl GameClient {
                 .map_err(|_| AppError::ProtocolDefinition)?;
             (protocol.status.sha256.clone(), protocol.status.generation)
         };
-        let scope = json!({"schema":1,"region":self.config.region,"environment":self.config.environment,
-            "endpoint":self.config.endpoint,"platform":self.config.platform(),"client":self.config.client_version,
+        let scope = json!({"schema":1,"region":self.settings.region,"environment":self.settings.environment,
+            "endpoint":self.settings.endpoint,"platform":self.settings.platform,"client":self.settings.client_version,
             "protocol":sha256,"protocol_generation":generation,"expected_protocol":expected_protocol,
             "route":route,"input":input});
         let bytes = serde_json::to_vec(&scope).map_err(|_| AppError::Protocol)?;
@@ -913,7 +917,7 @@ impl GameClient {
         checked: Option<String>,
         deadline: tokio::time::Instant,
     ) -> Result<Answer, AppError> {
-        let family = self.config.region.family();
+        let family = self.settings.region.family();
         let identity_only = family.logs_in_through_sdk() && route == WHOAMI;
         let result = async {
             let _permit = tokio::time::timeout_at(deadline, self.inflight.acquire())
@@ -1006,7 +1010,7 @@ impl GameClient {
                 // call one of `upstream.anonymous_max_inflight` slots.
                 let _guard = tokio::time::timeout_at(deadline, async {
                     Ok::<_, AppError>(match account {
-                        _ if !self.config.session_lock => (None, None),
+                        _ if !self.settings.session_lock => (None, None),
                         Some(a) => (Some(a.lock.lock().await), None),
                         None => (
                             None,
@@ -1139,7 +1143,7 @@ impl GameClient {
         }
         let state = self.state.lock().await;
         let missing = state.observation.master_version.is_none()
-            || (self.config.region.family().requires_resource_version()
+            || (self.settings.region.family().requires_resource_version()
                 && state.observation.resource_version.is_none());
         if missing && authenticated(route) {
             return VersionNeed::Required;
@@ -1205,7 +1209,7 @@ impl GameClient {
                         Some(tokio::time::Instant::now() + VERSION_RETRY);
                     tracing::warn!(
                         error_code = error.code(),
-                        region = self.config.region.name(),
+                        region = self.settings.region.name(),
                         "Master version refresh failed; keeping the previous version headers"
                     );
                 }
@@ -1223,7 +1227,7 @@ impl GameClient {
         now: std::time::Instant,
         deadline: tokio::time::Instant,
     ) -> Result<(crate::global_sdk::SdkAccount, u64), AppError> {
-        let region = self.config.region.name();
+        let region = self.settings.region.name();
         let _sdk_ticket = self
             .sdk_path
             .as_ref()
@@ -1292,7 +1296,7 @@ impl GameClient {
     }
     /// Whether this region's pool holds a Global account (and so may need SDK keepalive).
     pub fn has_global_accounts(&self) -> bool {
-        self.config.global_login.is_some()
+        self.settings.global_login.is_some()
             && self.sdk.is_some()
             && self
                 .accounts
@@ -1306,7 +1310,7 @@ impl GameClient {
     /// identities, identities never revalidated here, an open SDK path and the login interval
     /// or daily cap all skip it until a later check. Returns the identities revalidated.
     pub async fn sdk_keepalive(&self) -> usize {
-        let (Some(login), Some(sdk)) = (&self.config.global_login, &self.sdk) else {
+        let (Some(login), Some(sdk)) = (&self.settings.global_login, &self.sdk) else {
             return 0;
         };
         let interval = chrono::Duration::seconds(login.sdk_keepalive_seconds as i64);
@@ -1346,7 +1350,7 @@ impl GameClient {
                 revalidated += 1;
                 tracing::info!(
                     account = %account.name,
-                    region = self.config.region.name(),
+                    region = self.settings.region.name(),
                     "Global SDK keepalive cache.login succeeded"
                 );
             }
@@ -1370,11 +1374,11 @@ impl GameClient {
         let Some(g) = account.global() else {
             return Err(AppError::AccountUnavailable);
         };
-        let (Some(login), Some(sdk)) = (&self.config.global_login, &self.sdk) else {
+        let (Some(login), Some(sdk)) = (&self.settings.global_login, &self.sdk) else {
             return Err(AppError::AccountUnavailable);
         };
-        let policy = &self.config.account_pool;
-        let region = self.config.region.name();
+        let policy = &self.settings.account_pool;
+        let region = self.settings.region.name();
         let now = std::time::Instant::now();
         let refusal_retry = chrono::Duration::seconds(login.sdk_refusal_retry_seconds as i64);
         // A refused identity (in any region, before a restart too) is not retried before the
@@ -1431,7 +1435,7 @@ impl GameClient {
         let request = crate::global_account::login_request(
             &sdk_account,
             &g.identity.device,
-            &self.config.client_version,
+            &self.settings.client_version,
         );
         let login_auth = Auth {
             account: account.name.clone(),
@@ -1508,7 +1512,7 @@ impl GameClient {
         name: &str,
         show_player_id: bool,
     ) -> Result<Value, AppError> {
-        if !self.config.region.family().logs_in_through_sdk() {
+        if !self.settings.region.family().logs_in_through_sdk() {
             return Err(AppError::UnsupportedRegionOperation);
         }
         let revalidations = self
@@ -1530,7 +1534,7 @@ impl GameClient {
         let state = g.state();
         let session = state.session.as_ref().ok_or(AppError::AccountUnavailable)?;
         let mut summary = json!({
-            "region": self.config.region,
+            "region": self.settings.region,
             "account": name,
             "sdk_cache_login": if Some(g.sdk.revalidations()) == revalidations { "reused" } else { "ok" },
             "player_login": "ok",
@@ -1597,8 +1601,8 @@ impl GameClient {
             .generation;
         // Global scopes never include the rotating game credential (see Account::cache_scope).
         let account_scope = account.map(|a| digest(&a.cache_scope()));
-        let scope = json!({"schema":2,"stale_ms":self.response_cache.stale_window(),"region":self.config.region,"environment":self.config.environment,
-            "endpoint":self.config.endpoint,"platform":self.config.platform(),"client":self.config.client_version,
+        let scope = json!({"schema":2,"stale_ms":self.response_cache.stale_window(),"region":self.settings.region,"environment":self.settings.environment,
+            "endpoint":self.settings.endpoint,"platform":self.settings.platform,"client":self.settings.client_version,
             "protocol":protocol.status.sha256,"protocol_generation":protocol.status.generation,
             "account":account_scope,"account_generation":generation,"master":master,"route":route,"input":input,"ttl_ms":ttl});
         let bytes = serde_json::to_vec(&scope).map_err(|_| AppError::Protocol)?;
@@ -1613,7 +1617,7 @@ impl GameClient {
         deadline: tokio::time::Instant,
     ) -> Exchange {
         let attempts = if matches!(route, VERSION | ANNOUNCEMENTS | ANNOUNCEMENT | SERVER_LIST) {
-            self.config.upstream.anonymous_attempts
+            self.settings.upstream.anonymous_attempts
         } else {
             1
         };
@@ -1636,7 +1640,7 @@ impl GameClient {
             }
             // Keep retries inside the logical call's deadline, protocol generation and permit.
             let delay = self
-                .config
+                .settings
                 .upstream
                 .retry_delay_ms
                 .saturating_mul(1 << (attempt - 1));
@@ -1698,16 +1702,16 @@ impl GameClient {
         frame.push(0);
         frame.extend_from_slice(&(encoded.len() as u32).to_be_bytes());
         frame.extend_from_slice(&encoded);
-        let mut request = Request::post(format!("{}{route}", self.config.endpoint))
+        let mut request = Request::post(format!("{}{route}", self.settings.endpoint))
             .header("content-type", "application/grpc+proto")
-            .header("user-agent", USER_AGENT)
+            .header("user-agent", self.settings.user_agent)
             .header("te", "trailers")
             .header("grpc-accept-encoding", "identity")
             .header("grpc-timeout", grpc_timeout)
-            .header("x-platform", self.config.platform().header())
-            .header("x-client-version", &self.config.client_version)
+            .header("x-platform", self.settings.platform.header())
+            .header("x-client-version", &self.settings.client_version)
             .header("x-request-id", uuid::Uuid::new_v4().to_string());
-        let family = self.config.region.family();
+        let family = self.settings.region.family();
         let login = route == PLAYER_LOGIN;
         let (master_version, resource_version) = {
             let state = self.state.lock().await;
@@ -1765,7 +1769,8 @@ impl GameClient {
                 return Err(AppError::Transport);
             };
             if let Some(data) = frame.data_ref() {
-                if bytes.len().saturating_add(data.len()) > self.config.upstream.max_response_bytes
+                if bytes.len().saturating_add(data.len())
+                    > self.settings.upstream.max_response_bytes
                 {
                     // The route's own limit, not a path fault.
                     attempt.outcome = Some(None);
@@ -1845,8 +1850,8 @@ impl GameClient {
                     .and_then(|raw| {
                         resources::select_platform(
                             raw,
-                            &self.config.client_version,
-                            self.config.platform(),
+                            &self.settings.client_version,
+                            self.settings.platform,
                         )
                         .ok()
                     })
@@ -1862,7 +1867,7 @@ impl GameClient {
                 state.version_retry_at = Some(now + VERSION_RETRY);
                 tracing::warn!(
                     error_code = MASTER_VERSION_MISMATCH,
-                    region = self.config.region.name(),
+                    region = self.settings.region.name(),
                     "Version returned the Master version the game reported as stale"
                 );
             } else {
@@ -1870,9 +1875,14 @@ impl GameClient {
             }
             state.version_suspect = false;
             state.version_fresh_until =
-                Some(now + Duration::from_secs(self.config.upstream.version_max_age_seconds));
+                Some(now + Duration::from_secs(self.settings.upstream.version_max_age_seconds));
             state.observation.master_version = Some(version.to_string());
-            if self.config.region.family().builds_snapshots_from_catalog() {
+            if self
+                .settings
+                .region
+                .family()
+                .builds_snapshots_from_catalog()
+            {
                 // Global responses carry `x-asset-version: unknown`; only the body counts.
                 state.global_version = body_resource
                     .clone()
@@ -1906,7 +1916,7 @@ impl GameClient {
         s.observation.application_code = application_code(md);
         s.observation.maintenance =
             s.observation.application_code.as_deref() == Some(UNDER_MAINTENANCE);
-        let region = self.config.region.name();
+        let region = self.settings.region.name();
         match s.observation.application_code.as_deref() {
             // Only a mismatch for the version still in use: a late answer to a replaced header
             // says nothing about the current one. The trailer's own version is never adopted;
@@ -1967,12 +1977,12 @@ impl GameClient {
     /// `.hash` is fetched from exactly the configured root, outside the state lock, at most once
     /// per root/version per `catalog_hash_ttl_seconds`; concurrent builds share one request.
     async fn ensure_global_snapshot(&self) -> Result<(), AppError> {
-        let (Some(config), Some(http)) = (&self.config.resource_snapshot, &self.snapshot_http)
+        let (Some(config), Some(http)) = (&self.settings.resource_snapshot, &self.snapshot_http)
         else {
             return Err(AppError::SnapshotUnavailable);
         };
         let _build = self.snapshot_build.lock().await;
-        let platform = self.config.platform().name();
+        let platform = self.settings.platform.name();
         let ttl = Duration::from_secs(config.catalog_hash_ttl_seconds);
         let (version, root, cached, basic) = {
             let s = self.state.lock().await;
@@ -1984,7 +1994,7 @@ impl GameClient {
                 .clone()
                 .ok_or(AppError::SnapshotUnavailable)?;
             // Never follow a server-announced root; only the configured root is fetched.
-            if s.cdn_root != self.config.default_cdn_root
+            if s.cdn_root != self.settings.default_cdn_root
                 || !(0..=300).contains(&(Utc::now() - observed_at).num_seconds())
             {
                 return Err(AppError::SnapshotUnavailable);
@@ -1998,7 +2008,7 @@ impl GameClient {
             }
             let basic = match config.cdn_authorization {
                 CdnAuthorization::None => {
-                    if self.config.cdn_credential_env.contains_key(&s.cdn_root) {
+                    if self.settings.cdn_credential_env.contains_key(&s.cdn_root) {
                         return Err(AppError::SnapshotUnavailable);
                     }
                     None
@@ -2064,7 +2074,7 @@ impl GameClient {
         let (credential_ref, authorization) = match config.cdn_authorization {
             CdnAuthorization::None => (String::new(), "none"),
             CdnAuthorization::Basic => (
-                self.config
+                self.settings
                     .cdn_credential_env
                     .get(&root)
                     .ok_or(AppError::SnapshotUnavailable)?
@@ -2074,10 +2084,10 @@ impl GameClient {
         };
         s.snapshot = Some(ResourceSnapshot {
             schema_version: 3,
-            region: self.config.region,
-            environment: self.config.environment.clone(),
+            region: self.settings.region,
+            environment: self.settings.environment.clone(),
             platform,
-            client_version: self.config.client_version.clone(),
+            client_version: self.settings.client_version.clone(),
             protocol_version,
             master_version: s.observation.master_version.clone(),
             resource_version: version,
@@ -2097,7 +2107,12 @@ impl GameClient {
     async fn promote_snapshot(&self, md: &HeaderMap, protocol_version: &str) {
         // Global snapshots come from the VERSION body and the catalog `.hash`, never from the
         // `x-asset-version` header (always `unknown` on Global).
-        if !self.config.region.family().announces_snapshots_in_header() {
+        if !self
+            .settings
+            .region
+            .family()
+            .announces_snapshots_in_header()
+        {
             return;
         }
         let Some(raw) = header(md, "x-asset-version") else {
@@ -2106,11 +2121,11 @@ impl GameClient {
         let mut s = self.state.lock().await;
         s.snapshot_stale = true;
         let Ok((version, hash)) =
-            resources::select_platform(raw, &self.config.client_version, self.config.platform())
+            resources::select_platform(raw, &self.settings.client_version, self.settings.platform)
         else {
             return;
         };
-        let Some(reference) = self.config.cdn_credential_env.get(&s.cdn_root) else {
+        let Some(reference) = self.settings.cdn_credential_env.get(&s.cdn_root) else {
             return;
         };
         if !s.credential_valid {
@@ -2118,10 +2133,10 @@ impl GameClient {
         }
         s.snapshot = Some(ResourceSnapshot {
             schema_version: 2,
-            region: self.config.region,
-            environment: self.config.environment.clone(),
-            platform: self.config.platform().name(),
-            client_version: self.config.client_version.clone(),
+            region: self.settings.region,
+            environment: self.settings.environment.clone(),
+            platform: self.settings.platform.name(),
+            client_version: self.settings.client_version.clone(),
             protocol_version: protocol_version.into(),
             master_version: s.observation.master_version.clone(),
             resource_version: version,
@@ -2146,7 +2161,7 @@ impl LocalExecutor for GameClient {
             region: self.region(),
             environment: self.environment().into(),
             platform: self.platform(),
-            client_version: self.config.client_version.clone(),
+            client_version: self.settings.client_version.clone(),
             protocol_sha256: self.protocol_status()?.sha256,
         })
     }
@@ -2217,25 +2232,25 @@ fn sdk_refused(
 }
 /// SDK client for Global identity accounts. It uses the upstream proxy of game calls, if any.
 fn sdk_client(
-    config: &Config,
+    settings: &GameSettings,
     origins: OriginPolicy,
 ) -> Result<Option<crate::global_sdk::SdkClient>, AppError> {
-    if !config
+    if !settings
         .accounts
         .iter()
         .any(|a| a.global_identity_file.is_some())
     {
         return Ok(None);
     }
-    let login = config.global_login.as_ref().ok_or(AppError::Config(
+    let login = settings.global_login.as_ref().ok_or(AppError::Config(
         "HK/EN/KR accounts require a global_login section",
     ))?;
     let key = secret(&login.sdk_app_key_env)?;
-    let proxy = match &config.upstream.proxy_url_env {
+    let proxy = match &settings.upstream.proxy_url_env {
         None => None,
         Some(name) => {
             let url = secret(name)?;
-            let authorization = config.upstream.proxy_authorization_env.as_ref();
+            let authorization = settings.upstream.proxy_authorization_env.as_ref();
             let authorization = authorization.map(|name| secret(name)).transpose()?;
             let proxy = http_proxy(&url, authorization.as_deref())
                 .map_err(|_| AppError::Config("invalid upstream proxy configuration"))?;
@@ -2245,7 +2260,7 @@ fn sdk_client(
     crate::global_sdk::SdkClient::new(
         &login.sdk_origin,
         key,
-        &config.client_version,
+        &settings.client_version,
         Duration::from_millis(login.sdk_timeout_ms),
         proxy,
         origins,

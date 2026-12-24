@@ -19,6 +19,43 @@ pub struct Config {
     #[serde(default)]
     pub retention: Option<crate::master_registry::Retention>,
 }
+impl Config {
+    pub fn validate(&self) -> Result<(), AppError> {
+        if self.source.is_some() && self.local_interval_seconds.is_some() {
+            return Err(AppError::Config(
+                "local interval requires a local-only registry publisher",
+            ));
+        }
+        if !(60..=86400).contains(&self.interval_seconds()) {
+            return Err(AppError::Config("invalid registry publication interval"));
+        }
+        if self
+            .retention
+            .is_some_and(|r| self.source.is_none() || !r.valid())
+        {
+            return Err(AppError::Config(
+                "registry owner retention requires a source and keep_snapshots 2..10000",
+            ));
+        }
+        Ok(())
+    }
+    fn interval_seconds(&self) -> u64 {
+        match &self.source {
+            Some(source) => source.interval_seconds,
+            None => self.local_interval_seconds.unwrap_or(300),
+        }
+    }
+}
+/// What a [`Worker`] is built from.
+pub struct Settings {
+    pub policy: Config,
+    pub scope: Scope,
+    /// Where the snapshots are installed: the served ones, or the staged ones of `database`.
+    pub directory: PathBuf,
+    pub database: Option<db::Config>,
+    /// What `policy.source` accepts for reading.
+    pub source_token: Option<String>,
+}
 pub struct Worker {
     sync: Option<Arc<master_sync::Syncer>>,
     scope: Scope,
@@ -31,43 +68,27 @@ pub struct Worker {
     status: RwLock<Value>,
 }
 impl Worker {
-    pub fn new(
-        config: &Config,
-        scope: Scope,
-        directory: PathBuf,
-        database: Option<db::Config>,
-    ) -> Result<Arc<Self>, AppError> {
-        if config.source.is_some() && config.local_interval_seconds.is_some() {
-            return Err(AppError::Config(
-                "local interval requires a local-only registry publisher",
-            ));
-        }
-        let interval = config
+    pub fn new(settings: Settings) -> Result<Arc<Self>, AppError> {
+        let Settings {
+            policy,
+            scope,
+            directory,
+            database,
+            source_token,
+        } = settings;
+        policy.validate()?;
+        let interval = policy.interval_seconds();
+        let sync = policy
             .source
-            .as_ref()
-            .map(|s| s.interval_seconds)
-            .unwrap_or(config.local_interval_seconds.unwrap_or(300));
-        if !(60..=86400).contains(&interval) {
-            return Err(AppError::Config("invalid registry publication interval"));
-        }
-        if config
-            .retention
-            .is_some_and(|r| config.source.is_none() || !r.valid())
-        {
-            return Err(AppError::Config(
-                "registry owner retention requires a source and keep_snapshots 2..10000",
-            ));
-        }
-        let sync = config
-            .source
-            .as_ref()
             .map(|source| {
-                master_sync::Syncer::standalone(
-                    source.clone(),
-                    scope.clone(),
-                    directory.clone(),
-                    config.retention,
-                )
+                let settings = master_sync::Settings {
+                    token: source_token.ok_or(AppError::Config("invalid Master owner token"))?,
+                    policy: source,
+                    scope: scope.clone(),
+                    directory: directory.clone(),
+                    retention: policy.retention,
+                };
+                master_sync::Syncer::new(settings, None)
             })
             .transpose()?;
         if directory.as_os_str().is_empty() {

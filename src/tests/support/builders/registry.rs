@@ -1,8 +1,24 @@
 //! The standalone registry and what it serves.
 
-use crate::tests::support::{master_sync_settings, registry_scope};
+use crate::{
+    master_admission::Gate,
+    registry_service::Prepared,
+    tests::support::{master_sync_settings, registry_scope},
+};
 use serde_json::Value;
 use sirius_testkit::env::TempEnv;
+
+/// As `registry-serve` does it.
+pub(crate) use crate::deployment::prepare_registry;
+
+/// The same with a gate that the test holds.
+pub(crate) fn prepare_registry_with(
+    cfg: &crate::registry_service::Config,
+    tables: Gate,
+) -> Prepared {
+    cfg.prepare(cfg.secrets().unwrap(), crate::config::VERSION, tables)
+        .unwrap()
+}
 
 pub(crate) fn standalone_registry_config(
     directory: std::path::PathBuf,

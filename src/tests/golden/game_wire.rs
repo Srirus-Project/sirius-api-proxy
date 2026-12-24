@@ -253,7 +253,7 @@ async fn jp(codec: &str) -> Vec<Step> {
             ],
         )
         .await;
-    let client = GameClient::for_test(cfg);
+    let client = GameClient::for_test(cfg.game_settings());
     assert_eq!(client.protocol_status().unwrap().codec, codec);
     recorder.calls(&client, "one").await
 }
@@ -315,7 +315,7 @@ async fn en(codec: &str) -> Vec<Step> {
         .await
         .unwrap();
     cfg.global_login.as_mut().unwrap().sdk_origin = origin;
-    let client = GameClient::for_test(cfg);
+    let client = GameClient::for_test(cfg.game_settings());
     assert_eq!(client.protocol_status().unwrap().codec, codec);
     recorder.calls(&client, "en-guest").await
 }

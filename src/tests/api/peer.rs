@@ -226,7 +226,7 @@ async fn peer_executor_answers_200_for_every_dispatched_outcome() {
     let mut cfg = config();
     cfg.endpoint = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
-    let c = GameClient::for_test(cfg);
+    let c = GameClient::for_test(cfg.game_settings());
     let request = peer_request(c.identity().unwrap(), json!({"type":"version"}));
     let response = peer_send(peer_executor_app(c, directory.path()), "peer", request).await;
     assert_eq!(response.status(), 200);

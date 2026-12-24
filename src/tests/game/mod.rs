@@ -30,10 +30,10 @@ fn memory_cache(ttl_ms: u64) -> crate::response_cache::Config {
     }
 }
 
-fn proxy_policy(url: &str) -> crate::config::UpstreamConfig {
+fn proxy_policy(url: &str) -> crate::game_settings::UpstreamConfig {
     let name = format!("TEST_PROXY_{}", uuid::Uuid::new_v4().simple());
     std::env::set_var(&name, url);
-    crate::config::UpstreamConfig {
+    crate::game_settings::UpstreamConfig {
         proxy_url_env: Some(name),
         ..Default::default()
     }

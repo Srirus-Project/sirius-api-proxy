@@ -100,9 +100,12 @@ fn configuration_rejects_unsafe_global_account_setups() {
             .collect();
         cfg
     };
-    assert!(crate::accounts::Pool::load(&pool_config(vec![identity.clone()]), 1).is_ok());
+    assert!(
+        crate::accounts::Pool::load(&pool_config(vec![identity.clone()]).game_settings(), 1)
+            .is_ok()
+    );
     assert!(crate::accounts::Pool::load(
-        &pool_config(vec![identity.clone(), identity_file(dir.path(), json!({}))]),
+        &pool_config(vec![identity.clone(), identity_file(dir.path(), json!({}))]).game_settings(),
         1
     )
     .is_err());
@@ -115,7 +118,11 @@ fn configuration_rejects_unsafe_global_account_setups() {
     };
     let good =
         json!({"schema": 1, "sdk": {"uid": UID, "access_key": ACCESS_KEY}, "device": device()});
-    assert!(crate::accounts::Pool::load(&pool_config(vec![write(good.clone())]), 1).is_ok());
+    assert!(crate::accounts::Pool::load(
+        &pool_config(vec![write(good.clone())]).game_settings(),
+        1
+    )
+    .is_ok());
     let mut bad = Vec::new();
     for (pointer, value) in [
         ("/schema", json!(2)),
@@ -140,7 +147,7 @@ fn configuration_rejects_unsafe_global_account_setups() {
     for path in bad {
         assert!(
             matches!(
-                crate::accounts::Pool::load(&pool_config(vec![path.clone()]), 1),
+                crate::accounts::Pool::load(&pool_config(vec![path.clone()]).game_settings(), 1),
                 Err(AppError::Config(_))
             ),
             "{}",
@@ -153,7 +160,7 @@ fn configuration_rejects_unsafe_global_account_setups() {
         let open = write(good);
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(
-            crate::accounts::Pool::load(&pool_config(vec![open]), 1),
+            crate::accounts::Pool::load(&pool_config(vec![open]).game_settings(), 1),
             Err(AppError::Config(message)) if message.contains("private")
         ));
     }
@@ -161,7 +168,7 @@ fn configuration_rejects_unsafe_global_account_setups() {
     let mut cfg = base();
     cfg.global_login.as_mut().unwrap().sdk_app_key_env =
         format!("SIRIUS_UNSET_{}", uuid::Uuid::new_v4().simple());
-    assert!(GameClient::new(cfg).is_err());
+    assert!(GameClient::new(cfg.game_settings()).is_err());
 }
 
 /// The configuration that the test constructors run with is not one a service accepts.
@@ -182,17 +189,17 @@ fn services_and_their_configuration_check_refuse_a_loopback_sdk_origin() {
         ..LoginConfig::default()
     });
     cfg.validate().unwrap();
-    GameClient::new(cfg.clone()).unwrap();
+    GameClient::new(cfg.game_settings()).unwrap();
     cfg.global_login.as_mut().unwrap().sdk_origin = "http://127.0.0.1:9".into();
     assert!(matches!(cfg.validate(), Err(AppError::Config(_))));
     assert!(matches!(
-        GameClient::new(cfg.clone()),
+        GameClient::new(cfg.game_settings()),
         Err(AppError::Config(_))
     ));
     let sessions = crate::sdk_session::SdkSessions::open(None).unwrap();
     assert!(matches!(
-        GameClient::with_sdk_sessions(cfg.clone(), sessions),
+        GameClient::with_sdk_sessions(cfg.game_settings(), sessions),
         Err(AppError::Config(_))
     ));
-    GameClient::for_test(cfg);
+    GameClient::for_test(cfg.game_settings());
 }

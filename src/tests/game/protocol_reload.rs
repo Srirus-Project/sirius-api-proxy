@@ -119,7 +119,7 @@ fn a_global_region_refuses_a_jp_bundle() {
     cfg.protocol_directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/sirius/1.0.3");
     assert!(matches!(
-        GameClient::new(cfg),
+        GameClient::new(cfg.game_settings()),
         Err(AppError::ProtocolDefinition)
     ));
 }
@@ -133,7 +133,7 @@ async fn global_hot_reload_preserves_family_and_returns_to_native_on_restore() {
     let mut cfg = config();
     cfg.region = crate::region::Region::En;
     cfg.protocol_directory = temp.path().into();
-    let c = GameClient::for_test(cfg);
+    let c = GameClient::for_test(cfg.game_settings());
     let original = c.protocol_status().unwrap();
     assert_eq!(original.codec, "native");
     edit_version_proto(

@@ -4,10 +4,9 @@ use crate::{
     config::Config,
     master_update::{MasterUpdater, UpdateError},
     region::Region,
-    region_runtime::publication_hub,
     tests::support::{
-        cdn_fixture, cdn_reply, global_master_config, master_fixture, remote_master_config,
-        remote_master_manifest, Fixture,
+        cdn_fixture, cdn_reply, global_master_config, master_fixture, publication_hub,
+        remote_master_config, remote_master_manifest, Fixture,
     },
 };
 use futures::FutureExt;
@@ -37,7 +36,7 @@ fn updater(
 ) -> (Arc<MasterUpdater>, Arc<PublicationHub>) {
     let hub = publication_hub(cfg);
     let script = Box::new(Script(Mutex::new(announcements.into())));
-    let updater = MasterUpdater::new(cfg, script, hub.clone()).unwrap();
+    let updater = MasterUpdater::new(cfg.update_settings().unwrap(), script, hub.clone()).unwrap();
     (updater, hub)
 }
 /// The version that `cdn` has.

@@ -1,6 +1,6 @@
 //! The public reads of one region.
-use super::{Config, Execution, Router};
-use crate::{error::AppError, region::Region};
+use super::{Execution, Router, Settings};
+use crate::error::AppError;
 use serde_json::{json, Value};
 use sirius_internal::{executor::LocalExecutor, peer::Operation};
 use std::sync::Arc;
@@ -11,14 +11,8 @@ pub(crate) struct QueryService {
     router: Option<Router>,
 }
 impl QueryService {
-    pub fn new(
-        local: Arc<dyn LocalExecutor>,
-        routing: Option<Config>,
-        region: Region,
-    ) -> Result<Self, AppError> {
-        let router = routing
-            .map(|routing| Router::new(routing, region))
-            .transpose()?;
+    pub fn new(local: Arc<dyn LocalExecutor>, routing: Option<Settings>) -> Result<Self, AppError> {
+        let router = routing.map(Router::new).transpose()?;
         Ok(Self { local, router })
     }
     pub fn status(&self) -> Value {

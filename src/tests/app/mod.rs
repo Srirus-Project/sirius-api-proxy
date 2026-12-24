@@ -1,6 +1,7 @@
 //! Configuration, assembly and everything that needs several services at once.
 
 mod compression;
+mod credentials;
 mod deployment_config;
 mod examples;
 mod global_accounts;

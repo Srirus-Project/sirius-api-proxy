@@ -3,14 +3,19 @@ use crate::{
     adapters::{GameMasterTargets, GameSnapshots},
     api,
     client::GameClient,
-    config::Config,
+    config::{
+        credentials::{self, distinct, Inbound},
+        process_sections, Config, VERSION,
+    },
     error::AppError,
+    master_admission::Gate,
     master_update::MasterUpdater,
     region_runtime::RegionRuntime,
+    registry_service,
 };
 use axum::Router;
 use serde::Deserialize;
-use sirius_core::secret::secret;
+use sirius_http::health;
 use sirius_internal::paths;
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
 
@@ -53,13 +58,6 @@ fn region_map<'de, D: serde::Deserializer<'de>>(
     Ok(regions)
 }
 
-fn distinct<T: PartialEq>(values: &[T]) -> bool {
-    values
-        .iter()
-        .enumerate()
-        .all(|(i, v)| !values[..i].contains(v))
-}
-
 pub enum DeploymentConfig {
     Single(Box<Config>),
     Multi(Box<MultiConfig>),
@@ -79,6 +77,7 @@ pub struct Prepared {
 }
 
 impl DeploymentConfig {
+    /// Judges the text alone. See [`Self::check_environment`].
     pub fn parse(text: &str) -> Result<Self, Box<dyn std::error::Error>> {
         // Select explicitly so a malformed multi-region file never falls back to JP.
         let value: yaml_serde::Value = yaml_serde::from_str(text)?;
@@ -104,19 +103,7 @@ impl DeploymentConfig {
         match self {
             Self::Single(c) => c.validate(),
             Self::Multi(m) => {
-                if let Some(log) = &m.logging {
-                    log.validate().map_err(|_| {
-                        AppError::Config("invalid application logging configuration")
-                    })?;
-                }
-                if let Some(tls) = &m.tls {
-                    tls.validate()
-                        .map_err(|_| AppError::Config("invalid listener TLS configuration"))?;
-                }
-                if let Some(log) = &m.access_log {
-                    log.validate()
-                        .map_err(|_| AppError::Config("invalid access log configuration"))?;
-                }
+                process_sections(m.logging.as_ref(), m.tls.as_ref(), m.access_log.as_ref())?;
                 if m.regions.is_empty() || m.regions.len() > 4 {
                     return Err(AppError::Config(
                         "configure one to four operational regions",
@@ -174,172 +161,40 @@ impl DeploymentConfig {
         }
     }
 
+    /// What a command checks before it does anything: whether Git can use the variables that the
+    /// configuration names. All other parts read theirs when they are built.
+    pub fn check_environment(&self) -> Result<(), AppError> {
+        credentials::git_remotes(&self.regions())
+    }
+    fn regions(&self) -> Vec<&Config> {
+        match self {
+            Self::Single(c) => vec![c],
+            Self::Multi(m) => m.regions.values().collect(),
+        }
+    }
+
     pub fn prepare(&self) -> Result<Prepared, Box<dyn std::error::Error>> {
         self.validate()?;
+        self.check_environment()?;
         let tls = match self {
             Self::Single(c) => c.tls.as_ref(),
             Self::Multi(m) => m.tls.as_ref(),
         }
         .map(crate::server::TlsConfig::load)
         .transpose()?;
-        let (listen, configs, regional) = match self {
-            Self::Single(c) => (
-                c.listen
-                    .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 9999))),
-                vec![c.as_ref()],
-                false,
-            ),
-            Self::Multi(m) => (m.listen, m.regions.values().collect(), true),
+        let (listen, regional) = match self {
+            Self::Single(c) => {
+                let default = SocketAddr::from(([127, 0, 0, 1], 9999));
+                (c.listen.unwrap_or(default), false)
+            }
+            Self::Multi(m) => (m.listen, true),
         };
-        let mut tokens = Vec::new();
-        for c in &configs {
-            let public = secret(&c.api_token_env)?;
-            let internal = secret(&c.internal_token_env)?;
-            if public.trim().is_empty() || internal.trim().is_empty() {
-                return Err(AppError::Config("tokens must not be blank").into());
-            }
-            tokens.push((public, internal));
-        }
-        // An API bearer must not acquire internal privileges in any configured region.
-        if tokens
-            .iter()
-            .any(|(p, _)| tokens.iter().any(|(_, i)| p == i))
-        {
-            return Err(AppError::Config(
-                "API and internal tokens must be distinct across all regions",
-            )
-            .into());
-        }
-        let peer_tokens = configs
-            .iter()
-            .map(|c| {
-                c.peer_token_env
-                    .as_ref()
-                    .map(|name| secret(name))
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        for (index, token) in peer_tokens
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.as_ref().map(|t| (i, t)))
-        {
-            if token.bytes().any(|b| b.is_ascii_whitespace())
-                || tokens
-                    .iter()
-                    .any(|(public, internal)| token == public || token == internal)
-                || peer_tokens
-                    .iter()
-                    .enumerate()
-                    .any(|(i, other)| i != index && other.as_ref() == Some(token))
-                || configs.iter().any(|c| {
-                    c.cdn_credential_env
-                        .values()
-                        .chain(c.player_credential_env.iter())
-                        .chain(c.accounts.iter().filter_map(|a| a.credential_env.as_ref()))
-                        .any(|name| std::env::var(name).is_ok_and(|value| value == *token))
-                })
-            {
-                return Err(AppError::Config("peer tokens must be region-scoped and distinct from API/internal/game/CDN credentials").into());
-            }
-        }
-        for c in &configs {
-            if let Some(dispatch) = &c.asset_dispatch {
-                for target in &dispatch.targets {
-                    let token = secret(&target.token_env)?;
-                    if peer_tokens.iter().flatten().any(|peer| peer == &token)
-                        || tokens
-                            .iter()
-                            .any(|(public, internal)| token == *public || token == *internal)
-                        || configs.iter().any(|config| {
-                            config
-                                .cdn_credential_env
-                                .values()
-                                .any(|name| std::env::var(name).is_ok_and(|value| value == token))
-                        })
-                    {
-                        return Err(AppError::Config("asset updater token must be distinct from API/internal/CDN credentials").into());
-                    }
-                }
-            }
-        }
-        let mut outgoing = Vec::new();
-        for c in &configs {
-            if let Some(routing) = &c.node_routing {
-                for target in &routing.targets {
-                    let token = secret(&target.token_env)?;
-                    if tokens
-                        .iter()
-                        .any(|(public, internal)| token == *public || token == *internal)
-                        || configs.iter().zip(&peer_tokens).any(|(other, peer)| {
-                            other.region != c.region && peer.as_ref() == Some(&token)
-                        })
-                        || outgoing
-                            .iter()
-                            .any(|(region, value)| *region != c.region && value == &token)
-                        || configs.iter().any(|other| {
-                            other
-                                .cdn_credential_env
-                                .values()
-                                .chain(other.player_credential_env.iter())
-                                .chain(
-                                    other
-                                        .accounts
-                                        .iter()
-                                        .filter_map(|a| a.credential_env.as_ref()),
-                                )
-                                .chain(
-                                    other
-                                        .asset_dispatch
-                                        .iter()
-                                        .flat_map(|d| d.targets.iter().map(|t| &t.token_env)),
-                                )
-                                .any(|name| std::env::var(name).is_ok_and(|value| value == token))
-                        })
-                    {
-                        return Err(AppError::Config("outgoing peer tokens must be region scoped and distinct from administrative/game/CDN/updater credentials").into());
-                    }
-                    outgoing.push((c.region, token));
-                }
-            }
-        }
-        for c in &configs {
-            if let Some(sync) = &c.master_sync {
-                let token = secret(&sync.token_env)?;
-                if tokens.iter().any(|(_, internal)| token == *internal)
-                    || peer_tokens.iter().flatten().any(|peer| peer == &token)
-                    || outgoing.iter().any(|(_, peer)| peer == &token)
-                    || configs.iter().any(|other| {
-                        other
-                            .cdn_credential_env
-                            .values()
-                            .chain(other.player_credential_env.iter())
-                            .chain(
-                                other
-                                    .accounts
-                                    .iter()
-                                    .filter_map(|a| a.credential_env.as_ref()),
-                            )
-                            .chain(
-                                other
-                                    .asset_dispatch
-                                    .iter()
-                                    .flat_map(|d| d.targets.iter().map(|t| &t.token_env)),
-                            )
-                            .any(|name| std::env::var(name).is_ok_and(|value| value == token))
-                    })
-                {
-                    return Err(AppError::Config("Master owner read token must be distinct from administrative/peer/game/CDN/updater credentials").into());
-                }
-            }
-        }
-        crate::master_notify::validate_tokens(&configs)?;
-        crate::master_git_worker::validate_tokens(&configs)?;
-        crate::master_database_worker::validate_tokens(&configs)?;
+        let configs = self.regions();
+        let inbound = credentials::separate(&configs)?;
         let mut database_publishers = Vec::new();
         let mut git_publishers = Vec::new();
         let mut notifiers = Vec::new();
-        let mut router = api::health_router();
+        let mut router = health::router("sirius-api-proxy", VERSION);
         // Deployment-wide, like access_log; only the public API routers are wrapped.
         let compression = match self {
             Self::Single(c) => c.http_compression.clone(),
@@ -357,35 +212,56 @@ impl DeploymentConfig {
                 .find_map(|c| c.global_login.as_ref())
                 .and_then(|l| l.state_directory.as_deref()),
         )?;
-        for ((c, (public, internal)), peer_token) in
-            configs.into_iter().zip(tokens).zip(peer_tokens)
-        {
-            let client = GameClient::with_sdk_sessions(c.clone(), sdk_sessions.clone())?;
-            let region = RegionRuntime::new(c, client.clone())?;
+        for (c, tokens) in configs.into_iter().zip(inbound) {
+            let Inbound {
+                public,
+                internal,
+                peer,
+            } = tokens;
+            let client = GameClient::with_sdk_sessions(c.game_settings(), sdk_sessions.clone())?;
+            let region = RegionRuntime::new(c.runtime_settings()?, client.clone())?;
             let hub = region.hub();
             sdk_keepalives.extend(crate::sdk_keepalive::Worker::for_client(client.clone()));
             let dispatcher = if c.asset_dispatch.is_some() {
                 let snapshots = Box::new(GameSnapshots(client.clone()));
-                Some(crate::asset_dispatch::Worker::new(c, snapshots)?)
+                Some(crate::asset_dispatch::Worker::new(
+                    c.dispatch_settings()?,
+                    snapshots,
+                )?)
             } else {
                 None
             };
             if c.master_database.is_some() {
-                database_publishers
-                    .push(crate::master_database_worker::Worker::new(c, hub.clone())?);
+                database_publishers.push(crate::master_database_worker::Worker::new(
+                    c.database_settings()?,
+                    hub.clone(),
+                )?);
             }
             if c.master_git.is_some() {
-                git_publishers.push(crate::master_git_worker::Worker::new(c, hub.clone())?);
+                git_publishers.push(crate::master_git_worker::Worker::new(
+                    c.git_settings()?,
+                    hub.clone(),
+                )?);
             }
             if c.master_notify.is_some() {
-                notifiers.push(crate::master_notify::Worker::new(c, hub.clone())?);
+                notifiers.push(crate::master_notify::Worker::new(
+                    c.notify_settings()?,
+                    hub.clone(),
+                )?);
             }
             if c.master_sync.is_some() {
-                syncers.push(crate::master_sync::Syncer::new(c, hub.clone())?);
+                syncers.push(crate::master_sync::Syncer::new(
+                    c.sync_settings()?,
+                    Some(hub.clone()),
+                )?);
             }
             if c.master_update.is_some() {
                 let targets = Box::new(GameMasterTargets(client.clone()));
-                updaters.push(MasterUpdater::new(c, targets, hub.clone())?);
+                updaters.push(MasterUpdater::new(
+                    c.update_settings()?,
+                    targets,
+                    hub.clone(),
+                )?);
             }
             let api_prefix = paths::public(c.region, regional);
             let internal_prefix = paths::internal(c.region, regional);
@@ -397,7 +273,7 @@ impl DeploymentConfig {
                 ));
                 asset_dispatchers.push(worker);
             }
-            if let Some(token) = peer_token {
+            if let Some(token) = peer {
                 router = router.merge(crate::peer::router(
                     client,
                     &format!("{internal_prefix}/peer"),
@@ -433,4 +309,15 @@ impl DeploymentConfig {
             sdk_keepalives,
         })
     }
+}
+
+/// The standalone registry instead of the regions, from its own configuration in the same steps:
+/// the text, the secrets, their separation, and then the parts.
+pub fn prepare_registry(
+    config: &registry_service::Config,
+) -> Result<registry_service::Prepared, AppError> {
+    config.validate()?;
+    let secrets = config.secrets()?;
+    credentials::registry(config, &secrets)?;
+    config.prepare(secrets, VERSION, Gate::tables())
 }

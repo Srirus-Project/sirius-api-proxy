@@ -1,6 +1,8 @@
 //! What the internal routes of the API report about its Master workers.
 
 use super::{assert_recorded, contract_scope, master_store, stable};
+#[cfg(unix)]
+use crate::tests::support::region_git_worker;
 use crate::{
     api,
     config::Config,
@@ -8,9 +10,10 @@ use crate::{
     region_runtime::RegionRuntime,
     tests::support::{
         api_region, cdn_fixture, cdn_reply, fixture, idle_region, maintenance_reply,
-        master_fixture, master_sync_settings, master_updater, peer_http_server, regional_config,
-        remote_master_config, remote_master_manifest, standalone_registry_config, test_database,
-        Reply, POSTGRES_TEST_LOCK,
+        master_fixture, master_sync_settings, master_updater, peer_http_server, prepare_registry,
+        region_database_worker, region_syncer, regional_config, remote_master_config,
+        remote_master_manifest, standalone_registry_config, test_database, Reply,
+        POSTGRES_TEST_LOCK,
     },
 };
 use serde_json::{Map, Value};
@@ -103,12 +106,12 @@ async fn sync_status_documents_are_recorded() {
     let owner = master_store();
     let mut registry = standalone_registry_config(owner.path().to_owned());
     registry.scope = contract_scope();
-    let (origin, server) = peer_http_server(registry.prepare().unwrap().router).await;
+    let (origin, server) = peer_http_server(prepare_registry(&registry).unwrap().router).await;
     let consumer = tempfile::tempdir().unwrap();
     let mut cfg = store_config(consumer.path());
     cfg.master_sync = Some(master_sync_settings(origin));
     let region = idle_region(&cfg);
-    let syncer = crate::master_sync::Syncer::new(&cfg, region.hub().clone()).unwrap();
+    let syncer = region_syncer(&cfg, region.hub().clone());
     let mut reports = Reports::new(&region, "updater");
     reports.keep("pending").await;
     begin(syncer.update_once()).await;
@@ -139,7 +142,7 @@ async fn git_status_documents_are_recorded() {
         .unwrap(),
     );
     let region = idle_region(&cfg);
-    let mut worker = crate::master_git_worker::Worker::new(&cfg, region.hub().clone()).unwrap();
+    let mut worker = region_git_worker(&cfg, region.hub().clone());
     let mut reports = Reports::new(&region, "git");
     reports.keep("pending").await;
     let pointer = store.path().join("CURRENT");
@@ -167,7 +170,7 @@ fn database_worker(
     });
     let region = idle_region(cfg);
     let hub = region.hub().clone();
-    let worker = crate::master_database_worker::Worker::new(cfg, hub).unwrap();
+    let worker = region_database_worker(cfg, hub);
     (region, worker)
 }
 

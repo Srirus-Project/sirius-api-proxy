@@ -26,7 +26,7 @@ async fn account_identity_comes_from_player_login_and_whoami_is_never_sent() {
         json!({"kr": {"expected_player_id": "PLAYERID-kr"}}),
     );
     e.cfg.accounts[0].global_identity_file = Some(pinned);
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     let app = api::router(
         region_around(&e.cfg, c.clone()),
         "api".into(),
@@ -63,7 +63,7 @@ async fn account_identity_comes_from_player_login_and_whoami_is_never_sent() {
         dir.path(),
         json!({"kr": {"expected_player_id": "someone-else"}}),
     ));
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     assert!(matches!(
         c.call(WHOAMI, json!({})).await,
         Err(AppError::AccountUnavailable)
@@ -76,7 +76,7 @@ async fn account_identity_comes_from_player_login_and_whoami_is_never_sent() {
 #[tokio::test]
 async fn public_global_operations_use_the_verified_routes() {
     let e = env(Region::En).await;
-    let c = GameClient::for_test(e.cfg.clone());
+    let c = GameClient::for_test(e.cfg.game_settings());
     let app = api::router(
         region_around(&e.cfg, c.clone()),
         "api".into(),

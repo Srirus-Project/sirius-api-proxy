@@ -4,8 +4,8 @@
 //! identity file and obtain their game credential lazily with `PlayerLogin`, under the account's
 //! session lock (see [`crate::global_account`]).
 use crate::{
-    config::Config,
     error::AppError,
+    game_settings::GameSettings,
     global_account::{GlobalAccount, Identity, LoginConfig},
     global_sdk::OriginPolicy,
 };
@@ -174,28 +174,28 @@ pub(crate) struct Pool {
 
 /// `origins` limits `global_login.sdk_origin`; everything but the test constructors passes
 /// [`OriginPolicy::Official`].
-pub fn validate(config: &Config, origins: OriginPolicy) -> Result<(), AppError> {
-    if config.accounts.len() > 64
-        || !(1..=100).contains(&config.account_pool.failure_threshold)
-        || !(1..=3600).contains(&config.account_pool.cooldown_seconds)
+pub fn validate(settings: &GameSettings, origins: OriginPolicy) -> Result<(), AppError> {
+    if settings.accounts.len() > 64
+        || !(1..=100).contains(&settings.account_pool.failure_threshold)
+        || !(1..=3600).contains(&settings.account_pool.cooldown_seconds)
     {
         return Err(AppError::Config("invalid account pool bounds"));
     }
-    if !config.accounts.is_empty()
-        && (config.player_id_env.is_some() || config.player_credential_env.is_some())
+    if !settings.accounts.is_empty()
+        && (settings.player_id_env.is_some() || settings.player_credential_env.is_some())
     {
         return Err(AppError::Config(
             "accounts and legacy account references are mutually exclusive",
         ));
     }
-    let global = config.region.family().logs_in_through_sdk();
-    if global && (config.player_id_env.is_some() || config.player_credential_env.is_some()) {
+    let global = settings.region.family().logs_in_through_sdk();
+    if global && (settings.player_id_env.is_some() || settings.player_credential_env.is_some()) {
         return Err(AppError::Config(
             "HK/EN/KR accounts require global_identity_file; static game credentials are JP only",
         ));
     }
     let mut names = HashSet::new();
-    for c in &config.accounts {
+    for c in &settings.accounts {
         if c.name.is_empty()
             || c.name.len() > 64
             || !c
@@ -234,20 +234,20 @@ pub fn validate(config: &Config, origins: OriginPolicy) -> Result<(), AppError> 
             }
         }
     }
-    if let Some(login) = &config.global_login {
+    if let Some(login) = &settings.global_login {
         if !global {
             return Err(AppError::Config("global_login is only for HK/EN/KR"));
         }
         login.validate(origins)?;
     }
-    if global && !config.accounts.is_empty() {
-        if config.global_login.is_none() {
+    if global && !settings.accounts.is_empty() {
+        if settings.global_login.is_none() {
             return Err(AppError::Config(
                 "HK/EN/KR accounts require a global_login section",
             ));
         }
         // PlayerLogin rotates the credential: logins and calls must be serialized per account.
-        if !config.session_lock {
+        if !settings.session_lock {
             return Err(AppError::Config(
                 "HK/EN/KR accounts require session_lock: true",
             ));
@@ -423,9 +423,9 @@ impl Account {
 impl Pool {
     /// Loads with memory-only SDK sessions of its own.
     #[cfg(test)]
-    pub fn load(config: &Config, generation: u64) -> Result<Self, AppError> {
+    pub fn load(settings: &GameSettings, generation: u64) -> Result<Self, AppError> {
         Self::load_with(
-            config,
+            settings,
             generation,
             &*crate::sdk_session::SdkSessions::open(None)?,
             OriginPolicy::Loopback,
@@ -433,15 +433,15 @@ impl Pool {
     }
     /// Loads with the deployment's shared SDK sessions.
     pub(crate) fn load_with(
-        config: &Config,
+        settings: &GameSettings,
         generation: u64,
         sessions: &crate::sdk_session::SdkSessions,
         origins: OriginPolicy,
     ) -> Result<Self, AppError> {
-        validate(config, origins)?;
+        validate(settings, origins)?;
         let legacy;
-        let entries = if config.accounts.is_empty() {
-            legacy = match (&config.player_id_env, &config.player_credential_env) {
+        let entries = if settings.accounts.is_empty() {
+            legacy = match (&settings.player_id_env, &settings.player_credential_env) {
                 (Some(id), Some(key)) => vec![AccountConfig {
                     name: "default".into(),
                     player_id_env: Some(id.clone()),
@@ -454,7 +454,7 @@ impl Pool {
             };
             &legacy
         } else {
-            &config.accounts
+            &settings.accounts
         };
         let mut ids = HashSet::new();
         let mut loaded = Vec::new();
@@ -468,7 +468,7 @@ impl Pool {
                 }
                 Source::Global(Box::new(GlobalAccount::new(
                     identity,
-                    config.region,
+                    settings.region,
                     sessions,
                 )))
             } else {

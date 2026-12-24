@@ -1,7 +1,7 @@
 //! Standalone Master reads without game configuration, credentials or runtime proto files.
 use crate::{
     error::{ApiError, AppError},
-    master_database as db,
+    master_database as db, master_notify, registry_owner,
 };
 use axum::{
     extract::{Path, Query, State},
@@ -17,7 +17,9 @@ use sirius_core::{
     digest::{digest, hash_valid},
     names::safe_component,
     scope::Scope,
+    secret::secret,
 };
+use sirius_http::health;
 use sirius_internal::paths;
 use sirius_master::{
     admission::{Admission, Gate},
@@ -42,9 +44,9 @@ pub struct Config {
     #[serde(default)]
     pub regional_paths: bool,
     pub backend: Backend,
-    pub owner: Option<crate::registry_owner::Config>,
+    pub owner: Option<registry_owner::Config>,
     /// Outbound update hints to consumers after the served state changes.
-    pub notify: Option<crate::master_notify::Config>,
+    pub notify: Option<master_notify::Config>,
     pub tls: Option<crate::server::TlsConfig>,
     pub logging: Option<crate::application_log::Config>,
     pub access_log: Option<crate::access_log::Config>,
@@ -70,14 +72,8 @@ impl Config {
         }
         yaml_serde::from_slice(&bytes).map_err(|_| invalid())
     }
-    pub fn prepare(&self) -> Result<Prepared, AppError> {
-        self.prepare_with(Gate::tables())
-    }
-    #[cfg(test)]
-    pub(crate) fn prepare_with_table_gate(&self, gate: Gate) -> Result<Prepared, AppError> {
-        self.prepare_with(gate)
-    }
-    fn prepare_with(&self, tables: Gate) -> Result<Prepared, AppError> {
+    /// Judges the text alone: no variable is read.
+    pub fn validate(&self) -> Result<(), AppError> {
         if !self.scope.region.master_supported()
             || self.scope.environment.is_empty()
             || self.scope.environment.len() > 256
@@ -86,132 +82,116 @@ impl Config {
                 .environment
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || self.token_env.is_empty()
-            || self.token_env.len() > 128
-            || !self
-                .token_env
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            return Err(invalid());
-        }
-        let token = sirius_core::secret::secret(&self.token_env)?;
-        if token.is_empty() || token.len() > 4096 || !token.bytes().all(|b| (33..=126).contains(&b))
+            || !usable_name(&self.token_env)
         {
             return Err(invalid());
         }
         if let Some(log) = &self.logging {
             log.validate().map_err(|_| invalid())?;
         }
+        if let Some(tls) = &self.tls {
+            tls.validate().map_err(|_| invalid())?;
+        }
+        if let Some(log) = &self.access_log {
+            log.validate().map_err(|_| invalid())?;
+        }
+        match &self.backend {
+            Backend::Files { directory } if directory.as_os_str().is_empty() => {
+                return Err(invalid());
+            }
+            Backend::Files { .. } => {}
+            Backend::Postgres { connection } => connection.validate().map_err(|_| invalid())?,
+        }
+        if let Some(owner) = &self.owner {
+            if let Some(source) = &owner.source {
+                source.validate()?;
+            }
+            // Only a database needs a directory beside the served one.
+            let staged = matches!(self.backend, Backend::Postgres { .. });
+            if !usable_name(&owner.internal_token_env)
+                || owner.staging_directory.is_some() != staged
+            {
+                return Err(invalid());
+            }
+            owner.validate()?;
+        }
+        if let Some(policy) = &self.notify {
+            policy.validate_policy(&self.scope)?;
+        }
+        Ok(())
+    }
+    /// Reads the tokens that callers present and those that this service sends. The password of
+    /// the database is read for every connection.
+    pub(crate) fn secrets(&self) -> Result<Secrets, AppError> {
+        let inbound = |name: &str| {
+            let token = secret(name)?;
+            if token.len() > 4096 || !token.bytes().all(|b| (33..=126).contains(&b)) {
+                return Err(invalid());
+            }
+            Ok(token)
+        };
+        let owner = self.owner.as_ref();
+        let source = owner.and_then(|o| o.source.as_ref());
+        Ok(Secrets {
+            token: inbound(&self.token_env)?,
+            internal: owner.map(|o| inbound(&o.internal_token_env)).transpose()?,
+            source: source.map(|s| s.token()).transpose()?,
+            consumers: match &self.notify {
+                Some(policy) => policy.tokens()?,
+                None => Vec::new(),
+            },
+        })
+    }
+    /// `secrets` are those of this configuration, `version` is the one of the program, and
+    /// `tables` admits the reads of single tables.
+    pub(crate) fn prepare(
+        &self,
+        secrets: Secrets,
+        version: &'static str,
+        tables: Gate,
+    ) -> Result<Prepared, AppError> {
         let tls = self
             .tls
             .as_ref()
             .map(|t| t.load())
             .transpose()
             .map_err(|_| invalid())?;
-        let backend = match &self.backend {
-            Backend::Files { directory } => {
-                if directory.as_os_str().is_empty() {
-                    return Err(invalid());
-                }
-                Source::Files(directory.clone())
-            }
-            Backend::Postgres { connection } => {
-                if sirius_core::secret::secret(&connection.password_env)? == token {
-                    return Err(invalid());
-                }
+        let (backend, directory, database) = match &self.backend {
+            Backend::Files { directory } => (
+                Source::Files(directory.clone()),
+                Some(directory.clone()),
+                None,
+            ),
+            Backend::Postgres { connection } => (
                 Source::Postgres(Box::new(
                     db::Reader::new(connection).map_err(|_| invalid())?,
-                ))
-            }
-        };
-        let mut internal_token = None;
-        let owner = if let Some(owner) = &self.owner {
-            if let Some(source) = &owner.source {
-                source.validate()?;
-            }
-            if owner.internal_token_env.is_empty()
-                || owner.internal_token_env.len() > 128
-                || !owner
-                    .internal_token_env
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err(invalid());
-            }
-            let internal = sirius_core::secret::secret(&owner.internal_token_env)?;
-            let upstream = owner
-                .source
-                .as_ref()
-                .map(|source| sirius_core::secret::secret(&source.token_env))
-                .transpose()?;
-            if internal.is_empty()
-                || internal.len() > 4096
-                || !internal.bytes().all(|b| (33..=126).contains(&b))
-                || internal == token
-                || upstream
+                )),
+                self.owner
                     .as_ref()
-                    .is_some_and(|upstream| upstream == &token || upstream == &internal)
-            {
-                return Err(invalid());
-            }
-            let (directory, database) = match &self.backend {
-                Backend::Files { directory } => {
-                    if owner.staging_directory.is_some() {
-                        return Err(invalid());
-                    }
-                    (directory.clone(), None)
-                }
-                Backend::Postgres { connection } => {
-                    let password = sirius_core::secret::secret(&connection.password_env)?;
-                    if password == internal || upstream.as_ref() == Some(&password) {
-                        return Err(invalid());
-                    }
-                    (
-                        owner.staging_directory.clone().ok_or_else(invalid)?,
-                        Some(connection.clone()),
-                    )
-                }
-            };
-            internal_token = Some(internal);
-            Some(crate::registry_owner::Worker::new(
-                owner,
-                self.scope.clone(),
-                directory,
+                    .and_then(|o| o.staging_directory.clone()),
+                Some(connection.clone()),
+            ),
+        };
+        let owner = match &self.owner {
+            Some(policy) => Some(registry_owner::Worker::new(registry_owner::Settings {
+                policy: policy.clone(),
+                scope: self.scope.clone(),
+                directory: directory.ok_or_else(invalid)?,
                 database,
-            )?)
-        } else {
-            None
+                source_token: secrets.source,
+            })?),
+            None => None,
         };
         let notify_status = Arc::new(tokio::sync::RwLock::new(
             json!({"status":"pending","content_sha256":null,"targets":[]}),
         ));
-        let targets = if let Some(policy) = &self.notify {
-            policy.validate_policy(&self.scope)?;
-            // Outgoing credentials must not be able to authenticate to this service,
-            // its upstream source or its database.
-            let mut protected = vec![token.clone()];
-            protected.extend(internal_token.clone());
-            if let Some(owner) = &self.owner {
-                if let Some(source) = &owner.source {
-                    protected.push(sirius_core::secret::secret(&source.token_env)?);
-                }
-            }
-            if let Backend::Postgres { connection } = &self.backend {
-                protected.push(sirius_core::secret::secret(&connection.password_env)?);
-            }
-            for target in &policy.targets {
-                if protected.contains(&sirius_core::secret::secret(&target.token_env)?) {
-                    return Err(invalid());
-                }
-            }
-            Some((
-                crate::master_notify::Targets::new(policy, self.scope.clone())
+        let targets = match &self.notify {
+            Some(policy) => Some((
+                master_notify::Targets::new(policy, &secrets.consumers, self.scope.clone())
                     .map_err(|_| invalid())?,
                 std::time::Duration::from_secs(policy.interval_seconds),
-            ))
-        } else {
-            None
+            )),
+            None => None,
         };
         let state = Arc::new(Service {
             scope: self.scope.clone(),
@@ -235,20 +215,15 @@ impl Config {
             .route("/snapshots/{snapshot}/tables/{table}/{hash}", get(table))
             .route("/history", get(history))
             .route_layer(middleware::from_fn_with_state(
-                Arc::<str>::from(token),
+                Arc::<str>::from(secrets.token),
                 crate::api::authorize,
             ))
             .with_state(state.clone());
         // `/health` and the internal owner routes below stay identity.
         let routes = crate::http_compression::wrap(routes, self.http_compression.as_ref());
         let prefix = paths::public(self.scope.region, self.regional_paths) + "/master-data";
-        let mut router = Router::new()
-            .route(
-                "/health",
-                get(|| async { crate::api::health_body("sirius-master-registry") }),
-            )
-            .nest(&prefix, routes);
-        if let Some(token) = internal_token {
+        let mut router = health::router("sirius-master-registry", version).nest(&prefix, routes);
+        if let Some(token) = secrets.internal {
             let internal = Router::new()
                 .route("/master-data/updater", get(owner_status))
                 .route("/master-data/refresh", post(owner_refresh))
@@ -280,14 +255,31 @@ impl Config {
         })
     }
 }
-fn invalid() -> AppError {
+/// Whether `name` can be a variable. What it holds is not looked at.
+fn usable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+pub(crate) fn invalid() -> AppError {
     AppError::Config("invalid standalone registry configuration")
+}
+/// The credentials of a registry, beside the password of its database. Deliberately not Debug.
+pub(crate) struct Secrets {
+    /// Opens the public routes.
+    pub token: String,
+    /// Opens the routes of the owner, if there is one.
+    pub internal: Option<String>,
+    /// For the service that the owner reads from.
+    pub source: Option<String>,
+    /// One for every target of `notify`.
+    pub consumers: Vec<String>,
 }
 pub struct Prepared {
     pub listen: SocketAddr,
     pub tls: Option<crate::server::LoadedTls>,
     pub router: Router,
-    pub owner: Option<Arc<crate::registry_owner::Worker>>,
+    pub owner: Option<Arc<registry_owner::Worker>>,
     pub notifier: Option<Notifier>,
 }
 enum Source {
@@ -297,7 +289,7 @@ enum Source {
 struct Service {
     scope: Scope,
     backend: Source,
-    owner: Option<Arc<crate::registry_owner::Worker>>,
+    owner: Option<Arc<registry_owner::Worker>>,
     notify_status: Option<Arc<tokio::sync::RwLock<Value>>>,
     /// Admission for the table route; bundle loads stay under the bundle gate.
     tables: Gate,
@@ -613,7 +605,7 @@ async fn notification_status(State(s): State<Arc<Service>>) -> Result<Json<Value
 /// publication failed is therefore never announced. Hints only wake consumers,
 /// which still fetch and verify the manifest themselves.
 pub struct Notifier {
-    targets: crate::master_notify::Targets,
+    targets: master_notify::Targets,
     interval: std::time::Duration,
     service: Arc<Service>,
     status: Arc<tokio::sync::RwLock<Value>>,

@@ -2,7 +2,7 @@
 
 use super::registry_owner_wait;
 use crate::tests::support::{
-    master_fixture, peer_http_server, registry_fixture, registry_owner_config,
+    master_fixture, peer_http_server, prepare_registry, registry_fixture, registry_owner_config,
     standalone_registry_config, test_database, POSTGRES_TEST_LOCK,
 };
 use hyper::Request;
@@ -19,8 +19,7 @@ async fn standalone_registry_owner_start_hint_recovery_auth_and_shutdown() {
     let entered = Arc::new(tokio::sync::Notify::new());
     let state = mode.clone();
     let signal = entered.clone();
-    let app = standalone_registry_config(source.clone())
-        .prepare()
+    let app = prepare_registry(&standalone_registry_config(source.clone()))
         .unwrap()
         .router
         .layer(axum::middleware::from_fn(
@@ -57,7 +56,7 @@ async fn standalone_registry_owner_start_hint_recovery_auth_and_shutdown() {
         .as_mut()
         .unwrap()
         .timeout_seconds = 60;
-    let prepared = cfg.prepare().unwrap();
+    let prepared = prepare_registry(&cfg).unwrap();
     let app = prepared.router;
     let worker = prepared.owner.unwrap();
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
@@ -172,13 +171,13 @@ async fn standalone_registry_owner_start_hint_recovery_auth_and_shutdown() {
         &bad.owner.as_ref().unwrap().internal_token_env,
         "registry-read",
     );
-    assert!(bad.prepare().is_err());
+    assert!(prepare_registry(&bad).is_err());
     std::env::set_var(
         &bad.owner.as_ref().unwrap().internal_token_env,
         "registry-admin",
     );
     bad.owner.as_mut().unwrap().staging_directory = Some(output);
-    assert!(bad.prepare().is_err());
+    assert!(prepare_registry(&bad).is_err());
 }
 
 #[tokio::test]
@@ -190,7 +189,7 @@ async fn standalone_registry_owner_database_failure_retry_and_canceled_publish()
     let (_root, input, source, _) = registry_fixture();
     let mut upstream = standalone_registry_config(source.clone());
     upstream.scope.environment = format!("owner-{}", uuid::Uuid::new_v4().simple());
-    let (origin, server) = peer_http_server(upstream.prepare().unwrap().router).await;
+    let (origin, server) = peer_http_server(prepare_registry(&upstream).unwrap().router).await;
     let local = tempfile::tempdir().unwrap();
     let output = local.path().join("master");
     let mut cfg = registry_owner_config(origin, output.clone());
@@ -200,7 +199,7 @@ async fn standalone_registry_owner_database_failure_retry_and_canceled_publish()
         connection: database.clone(),
     };
     cfg.owner.as_mut().unwrap().staging_directory = Some(output.clone());
-    let worker = cfg.prepare().unwrap().owner.unwrap();
+    let worker = prepare_registry(&cfg).unwrap().owner.unwrap();
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.clone().run(receiver));
     let first = registry_owner_wait(&worker, "ready").await;
@@ -266,7 +265,7 @@ async fn standalone_registry_owner_database_failure_retry_and_canceled_publish()
         .unwrap()
         .unwrap();
     lock.rollback().await.unwrap();
-    let restarted = cfg.prepare().unwrap().owner.unwrap();
+    let restarted = prepare_registry(&cfg).unwrap().owner.unwrap();
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(restarted.clone().run(receiver));
     let status = registry_owner_wait(&restarted, "ready").await;
@@ -287,8 +286,7 @@ async fn standalone_registry_owner_periodic_retry_without_hint() {
     let (_root, _input, source, _) = registry_fixture();
     let deny = Arc::new(AtomicBool::new(true));
     let state = deny.clone();
-    let app = standalone_registry_config(source)
-        .prepare()
+    let app = prepare_registry(&standalone_registry_config(source))
         .unwrap()
         .router
         .layer(axum::middleware::from_fn(
@@ -306,7 +304,7 @@ async fn standalone_registry_owner_periodic_retry_without_hint() {
     let (origin, server) = peer_http_server(app).await;
     let local = tempfile::tempdir().unwrap();
     let cfg = registry_owner_config(origin, local.path().join("master"));
-    let owner = cfg.prepare().unwrap().owner.unwrap();
+    let owner = prepare_registry(&cfg).unwrap().owner.unwrap();
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(owner.clone().run(receiver));
     registry_owner_wait(&owner, "failed").await;
@@ -334,7 +332,7 @@ async fn registry_local_publication_requires_admin_and_verifies_without_installi
     let (_root, input, source, _) = registry_fixture();
     let mut cfg = registry_owner_config("http://127.0.0.1:1".into(), source.clone());
     cfg.owner.as_mut().unwrap().source = None;
-    let prepared = cfg.prepare().unwrap();
+    let prepared = prepare_registry(&cfg).unwrap();
     let worker = prepared.owner.unwrap();
     let app = prepared.router;
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
@@ -415,7 +413,7 @@ async fn registry_local_publication_requires_admin_and_verifies_without_installi
     task.await.unwrap();
     let mut bad = cfg.clone();
     bad.owner.as_mut().unwrap().local_interval_seconds = Some(0);
-    assert!(bad.prepare().is_err());
+    assert!(prepare_registry(&bad).is_err());
 }
 
 #[tokio::test]
@@ -431,7 +429,7 @@ async fn registry_local_publication_does_not_contact_a_failing_source() {
     let (origin, server) = peer_http_server(app).await;
     let (_root, _input, source, _) = registry_fixture();
     let cfg = registry_owner_config(origin, source.clone());
-    let worker = cfg.prepare().unwrap().owner.unwrap();
+    let worker = prepare_registry(&cfg).unwrap().owner.unwrap();
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.clone().run(receiver));
     registry_owner_wait(&worker, "failed").await;
@@ -461,7 +459,7 @@ async fn registry_local_publication_database_without_source_deduplicates() {
     };
     cfg.owner.as_mut().unwrap().source = None;
     cfg.owner.as_mut().unwrap().staging_directory = Some(source.clone());
-    let worker = cfg.prepare().unwrap().owner.unwrap();
+    let worker = prepare_registry(&cfg).unwrap().owner.unwrap();
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.clone().run(receiver));
     let first = registry_owner_wait(&worker, "ready").await;

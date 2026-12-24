@@ -18,14 +18,18 @@ fn upstream_policy_defaults_and_bounds_are_validated() {
         "http2_keepalive_timeout_ms",
     ] {
         let input = format!("{field}: 0");
-        let policy: crate::config::UpstreamConfig = yaml_serde::from_str(&input).unwrap();
+        let policy: crate::game_settings::UpstreamConfig = yaml_serde::from_str(&input).unwrap();
         assert!(policy.validate().is_err(), "{field}");
     }
-    assert!(yaml_serde::from_str::<crate::config::UpstreamConfig>("ignored_option: true").is_err());
+    assert!(
+        yaml_serde::from_str::<crate::game_settings::UpstreamConfig>("ignored_option: true")
+            .is_err()
+    );
     assert_eq!(c.upstream.anonymous_max_inflight, None);
     assert!(!c.upstream.coalesce_public_reads);
     assert_eq!(c.upstream.anonymous_slots(), 4);
-    let parse = |input: &str| yaml_serde::from_str::<crate::config::UpstreamConfig>(input).unwrap();
+    let parse =
+        |input: &str| yaml_serde::from_str::<crate::game_settings::UpstreamConfig>(input).unwrap();
     for rejected in [
         "anonymous_max_inflight: 65",
         "anonymous_max_inflight: 65\nmax_inflight: 128",
@@ -87,7 +91,7 @@ fn upstream_policy_defaults_and_bounds_are_validated() {
 
 #[test]
 fn upstream_version_max_age_is_bounded() {
-    let parse = |input: &str| yaml_serde::from_str::<crate::config::UpstreamConfig>(input);
+    let parse = |input: &str| yaml_serde::from_str::<crate::game_settings::UpstreamConfig>(input);
     assert_eq!(config().upstream.version_max_age_seconds, 600);
     for (input, valid) in [
         ("version_max_age_seconds: 59", false),

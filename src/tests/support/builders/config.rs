@@ -6,6 +6,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use sirius_internal::{executor::LocalExecutor, peer::Operation};
+use sirius_master_pipeline::hub::PublicationHub;
 use sirius_testkit::env::TempEnv;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -52,7 +53,7 @@ pub(crate) fn config() -> Config {
 
 pub(crate) fn client(f: &Fixture, mut cfg: Config) -> Arc<GameClient> {
     cfg.endpoint = f.url.clone();
-    GameClient::for_test(cfg)
+    GameClient::for_test(cfg.game_settings())
 }
 
 /// What the API serves for a region with the client of [`client`].
@@ -61,11 +62,16 @@ pub(crate) fn api_region(f: &Fixture, cfg: Config) -> Arc<RegionRuntime> {
 }
 /// The same for a region that contacts no game in the test.
 pub(crate) fn idle_region(cfg: &Config) -> Arc<RegionRuntime> {
-    region_around(cfg, GameClient::new(cfg.clone()).unwrap())
+    region_around(cfg, GameClient::new(cfg.game_settings()).unwrap())
 }
 /// The same around a client that the test uses on its own, too.
 pub(crate) fn region_around(cfg: &Config, client: Arc<GameClient>) -> Arc<RegionRuntime> {
-    RegionRuntime::new(cfg, client).unwrap()
+    RegionRuntime::new(cfg.runtime_settings().unwrap(), client).unwrap()
+}
+
+/// The hub of a region whose workers a test runs without its routes.
+pub(crate) fn publication_hub(cfg: &Config) -> Arc<PublicationHub> {
+    Arc::new(PublicationHub::new(cfg.scope(), cfg.workers()))
 }
 
 /// A public read on this node, as a region without routing makes it.

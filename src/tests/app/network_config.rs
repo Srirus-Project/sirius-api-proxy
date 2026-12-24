@@ -2,7 +2,7 @@
 
 #[test]
 fn master_network_configuration_is_bounded_and_old_yaml_keeps_defaults() {
-    let old: crate::config::MasterUpdateConfig = yaml_serde::from_str(
+    let old: crate::master_update::MasterUpdateConfig = yaml_serde::from_str(
         "username_env: U\nkey_hex_env: K\niv_hex_env: I\ninterval_seconds: 60",
     )
     .unwrap();
@@ -11,13 +11,13 @@ fn master_network_configuration_is_bounded_and_old_yaml_keeps_defaults() {
     assert_eq!(old.network.retry_delay_ms, 250);
     assert_eq!(old.network.update_timeout_seconds, 600);
     assert!(old.network.proxy_url_env.is_none());
-    let partial: crate::config::MasterUpdateConfig = yaml_serde::from_str(
+    let partial: crate::master_update::MasterUpdateConfig = yaml_serde::from_str(
         "username_env: U\nkey_hex_env: K\niv_hex_env: I\ninterval_seconds: 60\nnetwork:\n  request_timeout_ms: 5000",
     )
     .unwrap();
     assert_eq!(partial.network.attempts, 3);
     assert_eq!(partial.network.request_timeout_ms, 5_000);
-    let single: crate::config::MasterUpdateConfig = yaml_serde::from_str(
+    let single: crate::master_update::MasterUpdateConfig = yaml_serde::from_str(
         "username_env: U\nkey_hex_env: K\niv_hex_env: I\ninterval_seconds: 60\nnetwork:\n  attempts: 1",
     )
     .unwrap();
@@ -34,10 +34,11 @@ fn master_network_configuration_is_bounded_and_old_yaml_keeps_defaults() {
         );
     }
     // Other network blocks (the resource snapshot `.hash` request) keep one attempt.
-    let snapshot: crate::config::ResourceSnapshotConfig =
+    let snapshot: crate::game_settings::ResourceSnapshotConfig =
         yaml_serde::from_str("network:\n  request_timeout_ms: 5000").unwrap();
     assert_eq!(snapshot.network.attempts, 1);
-    let snapshot: crate::config::ResourceSnapshotConfig = yaml_serde::from_str("{}").unwrap();
+    let snapshot: crate::game_settings::ResourceSnapshotConfig =
+        yaml_serde::from_str("{}").unwrap();
     assert_eq!(snapshot.network.attempts, 1);
     for yaml in [
         "attempts: 0",

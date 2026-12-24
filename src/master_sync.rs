@@ -57,6 +57,10 @@ impl Config {
             .map_err(|_| AppError::Config("invalid Master owner origin"))?;
         Ok(())
     }
+    /// Reads the token for the owner.
+    pub(crate) fn token(&self) -> Result<String, AppError> {
+        secret(&self.token_env)
+    }
 }
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -76,6 +80,17 @@ impl From<MasterError> for Error {
         Self::Storage
     }
 }
+/// What a [`Syncer`] is built from.
+pub struct Settings {
+    pub policy: Config,
+    pub scope: Scope,
+    /// Where the snapshots are installed.
+    pub directory: PathBuf,
+    /// What the owner accepts for reading.
+    pub token: String,
+    /// Of `directory`. How long the owner keeps its snapshots does not matter here.
+    pub retention: Option<master_registry::Retention>,
+}
 pub struct Syncer {
     config: Config,
     http: reqwest::Client,
@@ -83,49 +98,23 @@ pub struct Syncer {
     root: reqwest::Url,
     scope: Scope,
     output: PathBuf,
-    /// Absent for a registry owner, which reports its synchronization itself.
     hub: Option<Arc<PublicationHub>>,
     gate: Mutex<()>,
     retention: Option<master_registry::Retention>,
 }
 impl Syncer {
+    /// `hub` is absent for a registry owner, which reports its synchronization itself.
     pub fn new(
-        config: &crate::config::Config,
-        hub: Arc<PublicationHub>,
-    ) -> Result<Arc<Self>, AppError> {
-        config.validate()?;
-        let policy = config
-            .master_sync
-            .clone()
-            .ok_or(AppError::Config("Master sync is not configured"))?;
-        Self::construct(
-            policy,
-            config.scope(),
-            config
-                .master_directory
-                .clone()
-                .ok_or(AppError::Config("Master sync output is required"))?,
-            Some(hub),
-            config.master_retention,
-        )
-    }
-    /// Shared verified transfer engine for standalone registry owners, with the owner's own
-    /// retention of its directory (independent of the upstream owner's retention).
-    pub fn standalone(
-        policy: Config,
-        scope: Scope,
-        output: PathBuf,
-        retention: Option<master_registry::Retention>,
-    ) -> Result<Arc<Self>, AppError> {
-        Self::construct(policy, scope, output, None, retention)
-    }
-    fn construct(
-        policy: Config,
-        scope: Scope,
-        output: PathBuf,
+        settings: Settings,
         hub: Option<Arc<PublicationHub>>,
-        retention: Option<master_registry::Retention>,
     ) -> Result<Arc<Self>, AppError> {
+        let Settings {
+            policy,
+            scope,
+            directory: output,
+            token,
+            retention,
+        } = settings;
         policy.validate()?;
         if retention.is_some_and(|r| !r.valid()) {
             return Err(AppError::Config("invalid Master retention"));
@@ -141,7 +130,7 @@ impl Syncer {
         {
             return Err(AppError::Config("invalid Master sync scope or output"));
         }
-        let token = ServiceToken::new(&secret(&policy.token_env)?)
+        let token = ServiceToken::new(&token)
             .map_err(|_| AppError::Config("invalid Master owner token"))?;
         let http = http_client(
             Duration::from_millis(policy.request_timeout_ms.min(10_000)),

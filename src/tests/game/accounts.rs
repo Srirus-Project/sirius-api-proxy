@@ -263,7 +263,7 @@ fn pool_rejects_duplicate_identity_mixed_sources_and_unsafe_credentials_files() 
         cfg.accounts[1].player_id_env.as_ref().unwrap(),
         "player-one",
     );
-    assert!(crate::accounts::Pool::load(&cfg, 1).is_err());
+    assert!(crate::accounts::Pool::load(&cfg.game_settings(), 1).is_err());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("credentials.json");
     write_account_file(&path, "file-player", "file-key");
@@ -272,12 +272,12 @@ fn pool_rejects_duplicate_identity_mixed_sources_and_unsafe_credentials_files() 
     assert!(cfg.validate().is_err());
     cfg.accounts[0].player_id_env = None;
     cfg.accounts[0].credential_env = None;
-    assert!(crate::accounts::Pool::load(&cfg, 1).is_ok());
+    assert!(crate::accounts::Pool::load(&cfg.game_settings(), 1).is_ok());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(crate::accounts::Pool::load(&cfg, 1).is_err());
+        assert!(crate::accounts::Pool::load(&cfg.game_settings(), 1).is_err());
     }
 }
 
@@ -369,7 +369,7 @@ fn account_path_charges_are_withdrawn_only_for_their_streak() {
         failure_threshold: 2,
         cooldown_seconds: 60,
     };
-    let mut pool = crate::accounts::Pool::load(&pool_config(), 1).unwrap();
+    let mut pool = crate::accounts::Pool::load(&pool_config().game_settings(), 1).unwrap();
     let lease = pool.select(Some("one"), false).unwrap();
     let report = |error: AppError, charge: Charge| {
         lease.report(&Err(error), None, &policy, None, charge);
@@ -414,7 +414,7 @@ fn account_path_charges_are_withdrawn_only_for_their_streak() {
 
 #[test]
 fn pool_peek_matches_select_without_rotating_or_counting() {
-    let mut pool = crate::accounts::Pool::load(&pool_config(), 1).unwrap();
+    let mut pool = crate::accounts::Pool::load(&pool_config().game_settings(), 1).unwrap();
     let names = |accounts: Vec<Arc<crate::accounts::Account>>| {
         accounts.iter().map(|a| a.name.clone()).collect::<Vec<_>>()
     };
@@ -453,7 +453,7 @@ fn pool_peek_matches_select_without_rotating_or_counting() {
     ));
     // Retained entries do not depend on health: the rotation still lists every account.
     assert_eq!(names(pool.rotation()).len(), 2);
-    let empty = crate::accounts::Pool::load(&config(), 1).unwrap();
+    let empty = crate::accounts::Pool::load(&config().game_settings(), 1).unwrap();
     assert!(empty.peek_public().is_none());
     assert!(empty.rotation().is_empty());
 }

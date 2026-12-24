@@ -3,13 +3,16 @@
 use crate::{
     adapters::GameMasterTargets,
     config::Config,
+    error::AppError,
+    master_database_worker, master_git_worker, master_notify,
+    master_sync::Syncer,
     master_update::{MasterUpdater, UpdateError},
     region_runtime::RegionRuntime,
     tests::support::{config, regional_config, Fixture},
 };
 #[cfg(unix)]
 use serde_json::Value;
-#[cfg(unix)]
+use sirius_core::scope::Scope;
 use sirius_master_pipeline::hub::PublicationHub;
 use sirius_testkit::{
     env::{master_key_env, TempEnv},
@@ -25,7 +28,43 @@ pub(crate) fn master_updater(
     region: &RegionRuntime,
 ) -> Result<Arc<MasterUpdater>, UpdateError> {
     let targets = Box::new(GameMasterTargets(region.client().clone()));
-    MasterUpdater::new(cfg, targets, region.hub().clone())
+    MasterUpdater::new(cfg.update_settings()?, targets, region.hub().clone())
+}
+
+/// The other workers of a region around its hub, as in the service.
+pub(crate) fn region_syncer(cfg: &Config, hub: Arc<PublicationHub>) -> Arc<Syncer> {
+    Syncer::new(cfg.sync_settings().unwrap(), Some(hub)).unwrap()
+}
+pub(crate) fn region_git_worker(
+    cfg: &Config,
+    hub: Arc<PublicationHub>,
+) -> master_git_worker::Worker {
+    master_git_worker::Worker::new(cfg.git_settings().unwrap(), hub).unwrap()
+}
+pub(crate) fn region_notifier(cfg: &Config, hub: Arc<PublicationHub>) -> master_notify::Worker {
+    master_notify::Worker::new(cfg.notify_settings().unwrap(), hub).unwrap()
+}
+pub(crate) fn region_database_worker(
+    cfg: &Config,
+    hub: Arc<PublicationHub>,
+) -> master_database_worker::Worker {
+    master_database_worker::Worker::new(cfg.database_settings().unwrap(), hub).unwrap()
+}
+/// The syncer of a registry owner: it reports to no hub.
+pub(crate) fn standalone_syncer(
+    policy: crate::master_sync::Config,
+    scope: Scope,
+    directory: std::path::PathBuf,
+    retention: Option<crate::master_registry::Retention>,
+) -> Result<Arc<Syncer>, AppError> {
+    let settings = crate::master_sync::Settings {
+        token: policy.token()?,
+        policy,
+        scope,
+        directory,
+        retention,
+    };
+    Syncer::new(settings, None)
 }
 
 pub(crate) fn remote_master_config(cdn: &Fixture, directory: &std::path::Path) -> Config {
@@ -39,7 +78,7 @@ pub(crate) fn remote_master_config_at(root: &str, directory: &std::path::Path) -
     cfg.cdn_credential_env = BTreeMap::from([(root.into(), reference)]);
     cfg.master_directory = Some(directory.into());
     let (key_hex_env, iv_hex_env) = master_key_env();
-    cfg.master_update = Some(crate::config::MasterUpdateConfig {
+    cfg.master_update = Some(crate::master_update::MasterUpdateConfig {
         network: Default::default(),
         cdn_authorization: Default::default(),
         username_env: Some(TempEnv::new("SIRIUS_UPDATE_USER", "fixture-user").keep()),
@@ -133,9 +172,9 @@ pub(crate) fn global_master_config(
     cfg.cdn_credential_env = BTreeMap::new();
     cfg.master_directory = Some(directory.into());
     let (key_hex_env, iv_hex_env) = master_key_env();
-    cfg.master_update = Some(crate::config::MasterUpdateConfig {
+    cfg.master_update = Some(crate::master_update::MasterUpdateConfig {
         network: Default::default(),
-        cdn_authorization: crate::config::CdnAuthorization::None,
+        cdn_authorization: sirius_net::authorization::CdnAuthorization::None,
         username_env: None,
         key_hex_env,
         iv_hex_env,
@@ -149,8 +188,8 @@ pub(crate) fn global_snapshot_config(region: crate::region::Region, cdn_root: &s
     let mut cfg = regional_config(region);
     cfg.default_cdn_root = cdn_root.into();
     cfg.cdn_credential_env = BTreeMap::new();
-    cfg.resource_snapshot = Some(crate::config::ResourceSnapshotConfig {
-        cdn_authorization: crate::config::CdnAuthorization::None,
+    cfg.resource_snapshot = Some(crate::game_settings::ResourceSnapshotConfig {
+        cdn_authorization: sirius_net::authorization::CdnAuthorization::None,
         username_env: None,
         catalog_hash_ttl_seconds: 60,
         network: Default::default(),

@@ -3,12 +3,11 @@ use crate::{
     asset_dispatch_admin::{DispatchStatus, ObservationStatus, ReconcileStatus},
     asset_jobs::{self, Operation, Request, Status},
     asset_outbox::{Entry, Identity, Outbox, State},
-    config::Config as GameConfig,
     error::AppError,
     resources::ResourceSnapshot,
 };
 use serde::Deserialize;
-use sirius_core::digest::digest;
+use sirius_core::{digest::digest, scope::Scope, secret::secret};
 use sirius_dispatch::source::SnapshotSource;
 use std::{path::PathBuf, time::Duration};
 use tokio::sync::watch;
@@ -95,6 +94,18 @@ impl Config {
         }
         Ok(())
     }
+    /// Reads the token of every target, in their order.
+    pub(crate) fn tokens(&self) -> Result<Vec<String>, AppError> {
+        self.targets.iter().map(|t| secret(&t.token_env)).collect()
+    }
+}
+/// What a [`Worker`] is built from.
+pub struct Settings {
+    /// What the state directory belongs to.
+    pub scope: Scope,
+    pub policy: Config,
+    /// One for every target of `policy`.
+    pub tokens: Vec<String>,
 }
 fn destination(origin: &str) -> Result<String, AppError> {
     let url =
@@ -176,29 +187,31 @@ fn target_label(entry: &Entry) -> &str {
 }
 impl Worker {
     pub fn new(
-        config: &GameConfig,
+        settings: Settings,
         source: Box<dyn SnapshotSource>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let cfg = config
-            .asset_dispatch
-            .as_ref()
-            .ok_or(AppError::Config("missing asset dispatch config"))?
-            .clone();
+        let Settings {
+            scope,
+            policy: cfg,
+            tokens,
+        } = settings;
         cfg.validate()?;
+        if tokens.len() != cfg.targets.len() {
+            return Err(AppError::Config("asset dispatch needs one token for every target").into());
+        }
         let mut remotes = Vec::new();
-        for target in &cfg.targets {
-            let token = sirius_core::secret::secret(&target.token_env)?;
+        for (target, token) in cfg.targets.iter().zip(&tokens) {
             let digest = destination(&target.origin)?;
             let client = asset_jobs::Client::new(
                 &target.origin,
-                &token,
+                token,
                 target.allow_http,
                 cfg.request_timeout_ms,
             )?
             .with_user_agent(target.user_agent.as_deref())?;
             if client.origin_repaired() {
                 tracing::warn!(
-                    region = config.region.name(),
+                    region = scope.region.name(),
                     profile = target.profile.as_str(),
                     target = &digest[..12],
                     error_code = "asset_dispatch_origin_spelling",
@@ -213,9 +226,9 @@ impl Worker {
         }
         let outbox = Outbox::open(&cfg.state_directory, cfg.history_capacity)?;
         if outbox.entries().values().any(|e| {
-            e.identity.request.region != config.region
-                || e.identity.environment != config.environment
-                || e.identity.platform != config.platform().name()
+            e.identity.request.region != scope.region
+                || e.identity.environment != scope.environment
+                || e.identity.platform != scope.platform.name()
         }) {
             return Err(AppError::Config(
                 "asset dispatch state belongs to another region or environment",
@@ -230,9 +243,9 @@ impl Worker {
             commands,
             status,
             transport_errors: 0,
-            region: config.region,
-            environment: config.environment.clone(),
-            platform: config.platform().name().into(),
+            region: scope.region,
+            environment: scope.environment,
+            platform: scope.platform.name().into(),
             source,
             config: cfg,
             outbox,

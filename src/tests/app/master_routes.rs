@@ -3,8 +3,8 @@
 use crate::{
     api,
     tests::support::{
-        api_region, body, config, fixture, master_fixture, registry_fixture, registry_scope,
-        standalone_registry_config, unpack_master_bundle, BUNDLE_TEST_LOCK,
+        api_region, body, config, fixture, master_fixture, prepare_registry, registry_fixture,
+        registry_scope, standalone_registry_config, unpack_master_bundle, BUNDLE_TEST_LOCK,
     },
 };
 use hyper::Request;
@@ -52,8 +52,7 @@ async fn master_history_reports_resource_version() {
         .unwrap();
     assert_eq!(response.status(), 200);
     check(&body(response).await);
-    let registry = standalone_registry_config(output.clone())
-        .prepare()
+    let registry = prepare_registry(&standalone_registry_config(output.clone()))
         .unwrap()
         .router;
     let response = registry
@@ -82,8 +81,7 @@ async fn master_bundle_file_http_auth_pinned_hash_conditional_and_corruption() {
     let mut cfg = config();
     cfg.master_directory = Some(source.clone());
     let proxy = api::router(api_region(&game, cfg), "owner-read".into(), "admin".into());
-    let standalone = standalone_registry_config(source.clone())
-        .prepare()
+    let standalone = prepare_registry(&standalone_registry_config(source.clone()))
         .unwrap()
         .router;
     let doc = crate::master_registry::manifest(&source, None, registry_scope()).unwrap();

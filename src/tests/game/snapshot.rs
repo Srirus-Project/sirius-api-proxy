@@ -183,7 +183,7 @@ async fn global_basic_resource_snapshot_uses_only_the_configured_credential() {
     std::env::set_var(&pass, "fixture-global-secret");
     cfg.cdn_credential_env = BTreeMap::from([(cdn.url.clone(), pass.clone())]);
     let snapshot_config = cfg.resource_snapshot.as_mut().unwrap();
-    snapshot_config.cdn_authorization = crate::config::CdnAuthorization::Basic;
+    snapshot_config.cdn_authorization = sirius_net::authorization::CdnAuthorization::Basic;
     snapshot_config.username_env = Some(user);
     let c = client(&game, cfg);
     let snapshot = c.refresh_resource_snapshot().await.unwrap();

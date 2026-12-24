@@ -1,8 +1,7 @@
 //! Synchronization from a Master owner that never answers.
 
-use crate::{
-    region_runtime::publication_hub,
-    tests::support::{master_sync_config, peer_http_server, registry_fixture},
+use crate::tests::support::{
+    master_sync_config, peer_http_server, publication_hub, region_syncer, registry_fixture,
 };
 
 #[tokio::test]
@@ -17,7 +16,7 @@ async fn master_sync_whole_deadline_bounds_stalled_owner_and_preserves_current()
     let mut cfg = master_sync_config(origin, output.clone());
     cfg.master_sync.as_mut().unwrap().timeout_seconds = 1;
     cfg.master_sync.as_mut().unwrap().request_timeout_ms = 5000;
-    let syncer = crate::master_sync::Syncer::new(&cfg, publication_hub(&cfg)).unwrap();
+    let syncer = region_syncer(&cfg, publication_hub(&cfg));
     let start = std::time::Instant::now();
     assert!(matches!(
         syncer.update_once().await,

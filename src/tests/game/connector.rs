@@ -27,7 +27,7 @@ fn proxy_configuration_rejects_unsupported_urls_and_header_injection_without_ech
     ] {
         assert!(crate::transport::Connector::new(&proxy_policy(url)).is_ok());
     }
-    let mut policy = crate::config::UpstreamConfig {
+    let mut policy = crate::game_settings::UpstreamConfig {
         proxy_authorization_env: Some("UNUSED".into()),
         ..Default::default()
     };

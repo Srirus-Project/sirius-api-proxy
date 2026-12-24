@@ -2,6 +2,7 @@
 
 use crate::{
     client::GameClient,
+    config::credentials,
     tests::support::{
         body, lf, listener_tls_config, master_database_config, master_sync_config,
         notification_policy, peer_request, peer_send, regional_config, routing_target,
@@ -105,7 +106,10 @@ async fn peer_deployment_is_opt_in_and_has_independent_region_credentials() {
         .unwrap()
         .router;
     let request = peer_request(
-        GameClient::new(cfg.clone()).unwrap().identity().unwrap(),
+        GameClient::new(cfg.game_settings())
+            .unwrap()
+            .identity()
+            .unwrap(),
         json!({"type":"version"}),
     );
     assert_eq!(
@@ -303,7 +307,7 @@ fn master_notification_configuration_and_deployment_separate_credentials() {
     // Another profile's credentials are protected, even if unrelated to JP Master.
     let other = regional_config(Region::Hk);
     std::env::set_var(&base.targets[0].token_env, "internal-hk");
-    assert!(crate::master_notify::validate_tokens(&[&cfg, &other]).is_err());
+    assert!(credentials::notifications(&[&cfg, &other]).is_err());
     std::env::set_var(&base.targets[0].token_env, "consumer-admin");
     let prepared = DeploymentConfig::Single(Box::new(cfg)).prepare().unwrap();
     assert_eq!(prepared.notifiers.len(), 1);
@@ -312,7 +316,7 @@ fn master_notification_configuration_and_deployment_separate_credentials() {
 
 #[test]
 fn master_database_worker_config_and_credentials_are_scoped() {
-    use crate::master_database_worker::{self as worker, Config as Policy};
+    use crate::master_database_worker::Config as Policy;
     let mut cfg = regional_config(crate::region::Region::Jp);
     let root = tempfile::tempdir().unwrap();
     cfg.master_directory = Some(root.path().into());
@@ -324,7 +328,7 @@ fn master_database_worker_config_and_credentials_are_scoped() {
         interval_seconds: 10,
     });
     cfg.validate().unwrap();
-    worker::validate_tokens(&[&cfg]).unwrap();
+    credentials::databases(&[&cfg]).unwrap();
     for interval in [0, 9, 86401] {
         let mut invalid = cfg.clone();
         invalid.master_database.as_mut().unwrap().interval_seconds = interval;
@@ -340,14 +344,14 @@ fn master_database_worker_config_and_credentials_are_scoped() {
         .master_database
         .as_ref()
         .unwrap()
-        .validate(&global)
+        .validate(global.region, global.master_directory.as_deref())
         .is_ok());
     global.region = crate::region::Region::Cn;
     assert!(global
         .master_database
         .as_ref()
         .unwrap()
-        .validate(&global)
+        .validate(global.region, global.master_directory.as_deref())
         .is_err());
     let other = regional_config(crate::region::Region::En);
     for name in [
@@ -356,7 +360,7 @@ fn master_database_worker_config_and_credentials_are_scoped() {
         &other.api_token_env,
     ] {
         std::env::set_var(&connection.password_env, std::env::var(name).unwrap());
-        assert!(worker::validate_tokens(&[&cfg, &other]).is_err());
+        assert!(credentials::databases(&[&cfg, &other]).is_err());
     }
     std::env::set_var(&connection.password_env, "separate-database-password");
     let mut proxy = cfg.clone();
@@ -370,7 +374,7 @@ fn master_database_worker_config_and_credentials_are_scoped() {
         ),
     );
     proxy.upstream.proxy_authorization_env = Some(proxy_env);
-    assert!(worker::validate_tokens(&[&cfg, &proxy]).is_err());
+    assert!(credentials::databases(&[&cfg, &proxy]).is_err());
     let prepared = crate::deployment::DeploymentConfig::Single(Box::new(cfg))
         .prepare()
         .unwrap();
@@ -434,7 +438,7 @@ fn multi_region_master_publishers_validate_with_distinct_state() {
             format!("https://github.com/Srirus-Project/sirius-{repository}-master.git")
         );
         assert_eq!(
-            update.cdn_authorization == crate::config::CdnAuthorization::Basic,
+            update.cdn_authorization == sirius_net::authorization::CdnAuthorization::Basic,
             name == "jp"
         );
     }
@@ -522,7 +526,7 @@ fn multi_region_master_publishers_validate_with_distinct_state() {
     let anonymous_jp = mutate(&|m| {
         let jp = m.regions.get_mut("jp").unwrap();
         let update = jp.master_update.as_mut().unwrap();
-        update.cdn_authorization = crate::config::CdnAuthorization::None;
+        update.cdn_authorization = sirius_net::authorization::CdnAuthorization::None;
         update.username_env = None;
         jp.cdn_credential_env.clear();
     });

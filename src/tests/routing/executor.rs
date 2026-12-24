@@ -62,8 +62,13 @@ impl LocalExecutor for Node {
 #[tokio::test]
 async fn queries_run_on_any_local_executor_with_and_without_a_router() {
     let node = Arc::new(Node::default());
-    for routing in [None, Some(crate::node_routing::Config::default())] {
-        let queries = QueryService::new(node.clone(), routing, Region::Jp).unwrap();
+    let routing = crate::node_routing::Settings {
+        region: Region::Jp,
+        policy: crate::node_routing::Config::default(),
+        tokens: Vec::new(),
+    };
+    for routing in [None, Some(routing)] {
+        let queries = QueryService::new(node.clone(), routing).unwrap();
         let execution = queries.query(Operation::Version {}).await;
         assert_eq!(execution.result.unwrap()["answer"], 42);
         assert!(execution.observation.maintenance);

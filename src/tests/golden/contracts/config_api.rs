@@ -82,7 +82,7 @@ fn profile(c: &Config) -> Value {
         master_update = master_update.as_ref().map(update),
         master_retention = master_retention.as_ref().map(sections::retention),
         resource_snapshot = resource_snapshot.as_ref().map(|c| {
-            fields!(c, crate::config::ResourceSnapshotConfig {
+            fields!(c, crate::game_settings::ResourceSnapshotConfig {
                 cdn_authorization = authorization(cdn_authorization),
                 username_env,
                 catalog_hash_ttl_seconds,
@@ -93,10 +93,10 @@ fn profile(c: &Config) -> Value {
         cdn_credential_env,
     })
 }
-fn upstream_policy(c: &crate::config::UpstreamConfig) -> Value {
+fn upstream_policy(c: &crate::game_settings::UpstreamConfig) -> Value {
     fields!(
         c,
-        crate::config::UpstreamConfig {
+        crate::game_settings::UpstreamConfig {
             connect_timeout_ms,
             proxy_url_env,
             proxy_authorization_env,
@@ -226,10 +226,10 @@ fn dispatch(c: &crate::asset_dispatch::Config) -> Value {
         }),
     })
 }
-fn authorization(c: &crate::config::CdnAuthorization) -> &'static str {
+fn authorization(c: &sirius_net::authorization::CdnAuthorization) -> &'static str {
     match c {
-        crate::config::CdnAuthorization::Basic => "basic",
-        crate::config::CdnAuthorization::None => "none",
+        sirius_net::authorization::CdnAuthorization::Basic => "basic",
+        sirius_net::authorization::CdnAuthorization::None => "none",
     }
 }
 fn cdn_network(c: &crate::master_update::Network) -> Value {
@@ -247,8 +247,8 @@ fn cdn_network(c: &crate::master_update::Network) -> Value {
         }
     )
 }
-fn update(c: &crate::config::MasterUpdateConfig) -> Value {
-    fields!(c, crate::config::MasterUpdateConfig {
+fn update(c: &crate::master_update::MasterUpdateConfig) -> Value {
+    fields!(c, crate::master_update::MasterUpdateConfig {
         network = cdn_network(network),
         cdn_authorization = authorization(cdn_authorization),
         username_env,
@@ -331,12 +331,6 @@ fn api_yaml_names_every_key() {
 }
 #[test]
 fn api_yaml_is_read_into_its_fields() {
-    // The validation of a Git remote reads its credentials.
-    std::env::set_var("CONTRACT_GIT_PROXY", "http://proxy.example.invalid:8080");
-    std::env::set_var(
-        "CONTRACT_GIT_AUTHORIZATION",
-        "Authorization: Bearer contract",
-    );
     let texts = documents("config/api.yaml");
     let mut several: MultiConfig = yaml_serde::from_str(&texts[0]).unwrap();
     let single: Config = yaml_serde::from_str(&texts[1]).unwrap();
@@ -348,12 +342,20 @@ fn api_yaml_is_read_into_its_fields() {
         let git = several.regions.get_mut("jp").unwrap().master_git.as_mut();
         git.unwrap().commit.signing.as_mut().unwrap().program = None;
     }
-    DeploymentConfig::Multi(Box::new(several))
-        .validate()
-        .unwrap();
-    DeploymentConfig::Single(Box::new(single))
-        .validate()
-        .unwrap();
+    // The text is enough for that: none of the variables that it names is set.
+    let several = DeploymentConfig::Multi(Box::new(several));
+    several.validate().unwrap();
+    let single = DeploymentConfig::Single(Box::new(single));
+    single.validate().unwrap();
+    // What only Git reads is looked at early, too, but as a step of its own.
+    single.check_environment().unwrap();
+    assert!(several.check_environment().is_err());
+    std::env::set_var("CONTRACT_GIT_PROXY", "http://proxy.example.invalid:8080");
+    std::env::set_var(
+        "CONTRACT_GIT_AUTHORIZATION",
+        "Authorization: Bearer contract",
+    );
+    several.check_environment().unwrap();
 }
 #[test]
 fn api_defaults_are_recorded() {

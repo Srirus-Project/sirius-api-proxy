@@ -29,7 +29,7 @@ fn keepalive_config(target: &BlackholeRelay, interval_ms: u64, timeout_ms: u64) 
 async fn upstream_http2_keepalive_detects_blackholed_connection_before_deadline() {
     let f = fixture(vec![Reply::version(), Reply::version(), Reply::version()]).await;
     let relay = blackhole_relay(&f.url).await;
-    let c = GameClient::for_test(keepalive_config(&relay, 1_000, 10_000));
+    let c = GameClient::for_test(keepalive_config(&relay, 1_000, 10_000).game_settings());
     c.call(VERSION, json!({})).await.unwrap();
     assert_eq!(relay.accepts(), 1);
     relay.freeze();
@@ -54,7 +54,7 @@ async fn keepalive_failure_retries_only_verified_anonymous_reads() {
     let mut cfg = keepalive_config(&relay, 1_000, 10_000);
     cfg.upstream.anonymous_attempts = 2;
     cfg.upstream.retry_delay_ms = 1;
-    let c = GameClient::for_test(cfg);
+    let c = GameClient::for_test(cfg.game_settings());
     c.call(VERSION, json!({})).await.unwrap();
     relay.freeze();
     // The retry runs on a fresh connection inside the same logical call.
@@ -68,7 +68,7 @@ async fn keepalive_failure_retries_only_verified_anonymous_reads() {
     cfg.endpoint = relay.url.clone();
     cfg.upstream = keepalive_config(&relay, 1_000, 10_000).upstream;
     cfg.upstream.anonymous_attempts = 2;
-    let c = GameClient::for_test(cfg);
+    let c = GameClient::for_test(cfg.game_settings());
     let profile = || c.call(crate::client::PROFILE, json!({"playerProfileId":"1"}));
     profile().await.unwrap();
     relay.freeze();
@@ -87,7 +87,7 @@ async fn keepalive_does_not_ping_idle_connections_or_kill_slow_live_replies() {
     slow.delay = Duration::from_millis(2_500);
     let f = fixture(vec![Reply::version(), slow]).await;
     let relay = blackhole_relay(&f.url).await;
-    let c = GameClient::for_test(keepalive_config(&relay, 1_000, 10_000));
+    let c = GameClient::for_test(keepalive_config(&relay, 1_000, 10_000).game_settings());
     c.call(VERSION, json!({})).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     let sent = relay.sent();
@@ -106,7 +106,7 @@ async fn keepalive_disabled_keeps_previous_behaviour() {
     let relay = blackhole_relay(&f.url).await;
     let cfg = keepalive_config(&relay, 0, 1_500);
     assert!(cfg.upstream.http2_keepalive().is_none());
-    let c = GameClient::for_test(cfg);
+    let c = GameClient::for_test(cfg.game_settings());
     c.call(VERSION, json!({})).await.unwrap();
     relay.freeze();
     let started = std::time::Instant::now();
@@ -269,7 +269,7 @@ async fn proxy_and_origin_tls_both_reject_untrusted_certificates() {
     let mut cfg = config();
     cfg.endpoint = url;
     cfg.upstream = proxy_policy(&proxy.url);
-    let c = GameClient::new(cfg).unwrap();
+    let c = GameClient::new(cfg.game_settings()).unwrap();
     assert!(matches!(
         c.call(VERSION, json!({})).await,
         Err(AppError::Transport)
@@ -293,7 +293,7 @@ async fn origin_tls_handshake_obeys_connection_timeout() {
         assert_eq!(stream.read_u8().await.unwrap(), 22); // TLS handshake record.
         tokio::time::sleep(Duration::from_secs(2)).await;
     });
-    let c = GameClient::new(cfg).unwrap();
+    let c = GameClient::new(cfg.game_settings()).unwrap();
     let result = tokio::time::timeout(Duration::from_millis(800), c.call(VERSION, json!({})))
         .await
         .unwrap();

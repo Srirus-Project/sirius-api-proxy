@@ -1,10 +1,14 @@
 //! Retryable database publication independent of installed Master files and other consumers.
-use crate::{config::Config as GameConfig, error::AppError, master_database as db};
+use crate::{error::AppError, master_database as db};
 use serde::Deserialize;
 use serde_json::json;
-use sirius_core::scope::Scope;
+use sirius_core::{region::Region, scope::Scope};
 use sirius_master_pipeline::hub::PublicationHub;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -16,12 +20,10 @@ fn interval() -> u64 {
     300
 }
 impl Config {
-    pub fn validate(&self, game: &GameConfig) -> Result<(), AppError> {
-        if !game.region.master_supported()
-            || game
-                .master_directory
-                .as_ref()
-                .is_none_or(|p| p.as_os_str().is_empty())
+    /// `directory` is where the region installs its snapshots.
+    pub fn validate(&self, region: Region, directory: Option<&Path>) -> Result<(), AppError> {
+        if !region.master_supported()
+            || directory.is_none_or(|p| p.as_os_str().is_empty())
             || !(10..=86400).contains(&self.interval_seconds)
         {
             return Err(AppError::Config(
@@ -33,66 +35,12 @@ impl Config {
             .map_err(|_| AppError::Config("invalid Master database connection configuration"))
     }
 }
-pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
-    let mut protected = crate::master_notify::protected_tokens(configs);
-    for c in configs {
-        for target in c.master_notify.iter().flat_map(|n| &n.targets) {
-            protected.push(sirius_core::secret::secret(&target.token_env)?);
-        }
-        if let Some(name) = c
-            .master_git
-            .as_ref()
-            .and_then(|g| g.remote.as_ref())
-            .and_then(|r| r.authorization_env.as_ref())
-        {
-            protected.extend(crate::master_git_worker::credential_parts(
-                &sirius_core::secret::secret(name)?,
-            )?);
-        }
-        if let Some(name) = c
-            .master_git
-            .as_ref()
-            .and_then(|g| g.remote.as_ref())
-            .and_then(|r| r.proxy_url_env.as_ref())
-        {
-            let url = url::Url::parse(&sirius_core::secret::secret(name)?)
-                .map_err(|_| AppError::Config("invalid Git proxy configuration"))?;
-            if let Some(password) = url.password() {
-                let encoded = format!(
-                    "password={}",
-                    password.replace('+', "%2B").replace('&', "%26")
-                );
-                let (_, decoded) = url::form_urlencoded::parse(encoded.as_bytes())
-                    .next()
-                    .ok_or(AppError::Config("invalid Git proxy configuration"))?;
-                protected.push(decoded.into_owned());
-            }
-        }
-    }
-    for value in protected.clone() {
-        let header = if value.starts_with("Authorization: ") {
-            value
-        } else {
-            format!("Authorization: {value}")
-        };
-        if let Ok(parts) = crate::master_git_worker::credential_parts(&header) {
-            protected.extend(parts);
-        }
-    }
-    for c in configs {
-        if let Some(database) = &c.master_database {
-            database.connection.options().map_err(|_| {
-                AppError::Config(
-                    "Master database credentials or transport configuration unavailable",
-                )
-            })?;
-            let password = sirius_core::secret::secret(&database.connection.password_env)?;
-            if protected.contains(&password) {
-                return Err(AppError::Config("Master database password must be distinct from API/game/CDN/peer/notification/Git credentials"));
-            }
-        }
-    }
-    Ok(())
+/// What a [`Worker`] is built from. The password stays in its variable until a connection needs it.
+pub struct Settings {
+    pub policy: Config,
+    pub scope: Scope,
+    /// The installed snapshots.
+    pub directory: PathBuf,
 }
 pub struct Worker {
     config: Config,
@@ -102,19 +50,17 @@ pub struct Worker {
     last_success: Option<db::Receipt>,
 }
 impl Worker {
-    pub fn new(config: &GameConfig, hub: Arc<PublicationHub>) -> Result<Self, AppError> {
-        config.validate()?;
-        validate_tokens(&[config])?;
+    pub fn new(settings: Settings, hub: Arc<PublicationHub>) -> Result<Self, AppError> {
+        let Settings {
+            policy,
+            scope,
+            directory,
+        } = settings;
+        policy.validate(scope.region, Some(&directory))?;
         Ok(Self {
-            config: config
-                .master_database
-                .clone()
-                .ok_or(AppError::Config("Master database is not configured"))?,
-            source: config
-                .master_directory
-                .clone()
-                .ok_or(AppError::Config("Master directory is required"))?,
-            scope: config.scope(),
+            config: policy,
+            source: directory,
+            scope,
             hub,
             last_success: None,
         })

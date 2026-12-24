@@ -1,7 +1,11 @@
 //! Everything that the routes of one region work with, beside its workers.
 use crate::{
-    client::GameClient, client_auth::Authenticator, config::Config, error::AppError,
-    master_admission::Gate, master_database::Reader, node_routing::QueryService,
+    client::GameClient,
+    client_auth::{self, Authenticator},
+    error::AppError,
+    master_admission::Gate,
+    master_database::{self, Reader},
+    node_routing::{self, QueryService},
 };
 use sirius_core::scope::Scope;
 use sirius_master_pipeline::hub::{PublicationHub, Workers};
@@ -9,6 +13,23 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// What a [`RegionRuntime`] is built from, beside the client of its game.
+pub struct Settings {
+    pub scope: Scope,
+    /// Absent when only this node answers.
+    pub routing: Option<node_routing::Settings>,
+    /// Absent when the region takes no tokens of single clients.
+    pub client_auth: Option<ClientAuth>,
+    pub master_directory: Option<PathBuf>,
+    pub master_database: Option<master_database::Config>,
+    pub workers: Workers,
+}
+pub struct ClientAuth {
+    pub policy: client_auth::Config,
+    /// The other credentials of the region, from which those of `policy` must differ.
+    pub protected: Vec<String>,
+}
 
 pub struct RegionRuntime {
     client: Arc<GameClient>,
@@ -23,32 +44,27 @@ pub struct RegionRuntime {
 }
 impl RegionRuntime {
     /// `client` must have been built from the same configuration.
-    pub fn new(config: &Config, client: Arc<GameClient>) -> Result<Arc<Self>, AppError> {
-        let queries =
-            QueryService::new(client.clone(), config.node_routing.clone(), config.region)?;
-        let client_auth = config
+    pub fn new(settings: Settings, client: Arc<GameClient>) -> Result<Arc<Self>, AppError> {
+        let queries = QueryService::new(client.clone(), settings.routing)?;
+        let client_auth = settings
             .client_auth
-            .as_ref()
-            .map(|auth| {
-                let protected = crate::master_notify::protected_tokens(&[config]);
-                Authenticator::new(auth, config.region, &protected)
-            })
+            .map(|auth| Authenticator::new(&auth.policy, settings.scope.region, &auth.protected))
             .transpose()?;
-        let master_database = config
+        let master_database = settings
             .master_database
-            .as_ref()
-            .map(|database| Reader::new(&database.connection))
+            .map(|database| Reader::new(&database))
             .transpose()
             .map_err(|_| AppError::Config("invalid Master database read configuration"))?;
+        let hub = PublicationHub::new(settings.scope.clone(), settings.workers);
         Ok(Arc::new(Self {
             client,
             queries,
             client_auth,
-            scope: config.scope(),
-            master_directory: config.master_directory.clone(),
+            scope: settings.scope,
+            master_directory: settings.master_directory,
             master_database,
             table_reads: Gate::tables(),
-            hub: publication_hub(config),
+            hub: Arc::new(hub),
         }))
     }
     #[cfg(test)]
@@ -86,16 +102,4 @@ impl RegionRuntime {
     pub fn hub(&self) -> &Arc<PublicationHub> {
         &self.hub
     }
-}
-/// The hub for the Master workers that the configuration asks for.
-pub(crate) fn publication_hub(config: &Config) -> Arc<PublicationHub> {
-    Arc::new(PublicationHub::new(
-        config.scope(),
-        Workers {
-            update: config.master_update.is_some(),
-            sync: config.master_sync.is_some(),
-            git: config.master_git.is_some(),
-            database: config.master_database.is_some(),
-        },
-    ))
 }

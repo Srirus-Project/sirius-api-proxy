@@ -1,17 +1,11 @@
 //! The Git worker of a region and its configuration.
 
+use crate::tests::support::{
+    config, git_output, install_plain_master, peer_http_server, publication_hub, region_git_worker,
+    regional_config, registry_fixture, registry_scope,
+};
 #[cfg(unix)]
-use crate::{
-    client::GameClient,
-    tests::support::{master_fixture, wait_git_status},
-};
-use crate::{
-    region_runtime::publication_hub,
-    tests::support::{
-        config, git_output, install_plain_master, peer_http_server, regional_config,
-        registry_fixture, registry_scope,
-    },
-};
+use crate::tests::support::{master_fixture, wait_git_status};
 #[cfg(unix)]
 use serde_json::json;
 use serde_json::Value;
@@ -47,7 +41,7 @@ async fn master_git_worker_periodically_retries_rejected_push_preserving_install
         }),
     });
     let hub = publication_hub(&cfg);
-    let worker = crate::master_git_worker::Worker::new(&cfg, hub.clone()).unwrap();
+    let worker = region_git_worker(&cfg, hub.clone());
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(receiver));
     let first = wait_git_status(&hub, "ready", None).await;
@@ -76,89 +70,6 @@ async fn master_git_worker_periodically_retries_rejected_push_preserving_install
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), current);
     stop.send(true).unwrap();
     task.await.unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn master_git_worker_rejects_credential_scope_reuse_and_invalid_configuration() {
-    use base64::Engine;
-    let (root, _, source, _) = registry_fixture();
-    let mut cfg = regional_config(crate::region::Region::Jp);
-    let name = format!("SIRIUS_GIT_WORKER_{}", uuid::Uuid::new_v4().simple());
-    cfg.master_directory = Some(source);
-    cfg.master_git = Some(crate::master_git_worker::Config {
-        layout: Default::default(),
-        branch: crate::master_git::DEFAULT_BRANCH.into(),
-        commit: Default::default(),
-        state_directory: root.path().join("git"),
-        interval_seconds: 10,
-        timeout_seconds: 120,
-        remote: Some(crate::master_git::Remote {
-            proxy_url_env: None,
-            url: "https://git.example/repo.git".into(),
-            authorization_env: Some(name.clone()),
-            allow_file: false,
-            allow_http: false,
-        }),
-    });
-    for value in [
-        "Authorization: Bearer public-jp".to_owned(),
-        format!(
-            "Authorization: Basic {}",
-            base64::engine::general_purpose::STANDARD.encode("user:internal-jp")
-        ),
-        "Authorization: Basic malformed".to_owned(),
-    ] {
-        std::env::set_var(&name, value);
-        assert!(crate::master_git_worker::validate_tokens(&[&cfg]).is_err());
-    }
-    std::env::set_var(&name, "Authorization: Bearer independent-git-fixture");
-    assert!(crate::master_git_worker::validate_tokens(&[&cfg]).is_ok());
-    assert!(cfg.validate().is_ok());
-    let mut other = regional_config(crate::region::Region::En);
-    let other_name = format!("SIRIUS_GIT_OTHER_{}", uuid::Uuid::new_v4().simple());
-    other.master_git = cfg.master_git.clone();
-    other
-        .master_git
-        .as_mut()
-        .unwrap()
-        .remote
-        .as_mut()
-        .unwrap()
-        .authorization_env = Some(other_name.clone());
-    std::env::set_var(
-        &other_name,
-        format!(
-            "Authorization: Basic {}",
-            base64::engine::general_purpose::STANDARD.encode("user:independent-git-fixture")
-        ),
-    );
-    assert!(crate::master_git_worker::validate_tokens(&[&cfg, &other]).is_err());
-    other.master_git = None;
-    std::env::set_var(&name, "Authorization: Bearer internal-en");
-    assert!(crate::master_git_worker::validate_tokens(&[&cfg, &other]).is_err());
-    std::env::set_var(&name, "Authorization: Bearer independent-git-fixture");
-    std::env::remove_var(other_name);
-    cfg.master_git.as_mut().unwrap().interval_seconds = 86401;
-    assert!(cfg.validate().is_err());
-    cfg.master_git.as_mut().unwrap().interval_seconds = 9;
-    assert!(cfg.validate().is_err());
-    cfg.master_git.as_mut().unwrap().interval_seconds = 10;
-    let hub = publication_hub(&cfg);
-    for (timeout, valid) in [(9, false), (10, true), (600, true), (601, false)] {
-        cfg.master_git.as_mut().unwrap().timeout_seconds = timeout;
-        assert_eq!(cfg.validate().is_ok(), valid, "{timeout}");
-        assert_eq!(GameClient::new(cfg.clone()).is_ok(), valid, "{timeout}");
-        assert_eq!(
-            crate::master_git_worker::Worker::new(&cfg, hub.clone()).is_ok(),
-            valid,
-            "{timeout}"
-        );
-    }
-    cfg.master_git.as_mut().unwrap().timeout_seconds = 120;
-    cfg.master_directory = None;
-    assert!(cfg.validate().is_err());
-    std::env::remove_var(name);
 }
 
 #[cfg(any(unix, windows))]
@@ -197,7 +108,7 @@ async fn master_git_worker_shutdown_cancels_stalled_remote_request() {
         }),
     });
     let hub = publication_hub(&cfg);
-    let worker = crate::master_git_worker::Worker::new(&cfg, hub.clone()).unwrap();
+    let worker = region_git_worker(&cfg, hub.clone());
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(receiver));
     // Reaching the stalled remote spawns several Git processes (init, refs, git-remote-http);
@@ -241,7 +152,7 @@ async fn master_git_worker_reports_missing_asset_version_and_retries_after_insta
         remote: None,
     });
     let hub = publication_hub(&cfg);
-    let mut worker = crate::master_git_worker::Worker::new(&cfg, hub.clone()).unwrap();
+    let mut worker = region_git_worker(&cfg, hub.clone());
     assert!(matches!(
         worker.update_once().await,
         Err(crate::master_git::Error::AssetVersion)

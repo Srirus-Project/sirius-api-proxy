@@ -381,7 +381,7 @@ async fn jp_master_download_still_requires_its_credential_and_global_ignores_ann
     assert!(cdn.received.lock().unwrap().is_empty());
     // An anonymous JP (or CN) updater cannot be constructed, even bypassing validation.
     let update = cfg.master_update.as_mut().unwrap();
-    update.cdn_authorization = crate::config::CdnAuthorization::None;
+    update.cdn_authorization = sirius_net::authorization::CdnAuthorization::None;
     update.username_env = None;
     for region in [Region::Jp, Region::Cn] {
         cfg.region = region;

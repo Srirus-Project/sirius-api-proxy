@@ -2,12 +2,12 @@
 
 use crate::{
     api,
-    region_runtime::publication_hub,
     tests::support::{
         api_region, cdn_fixture, cdn_reply, config, fixture, git_output, idle_region,
         master_fixture, master_snapshot_directories, master_sync_config, master_updater,
-        notification_policy, peer_http_server, registry_fixture, registry_scope,
-        remote_master_config, remote_master_manifest, retention_imports, retention_prune, Reply,
+        notification_policy, peer_http_server, publication_hub, region_notifier, region_syncer,
+        registry_fixture, registry_scope, remote_master_config, remote_master_manifest,
+        retention_imports, retention_prune, standalone_syncer, Reply,
     },
 };
 use hyper::Request;
@@ -100,7 +100,7 @@ async fn master_sync_installs_reuses_verifies_and_repairs_without_game_credentia
     let consumer = tempfile::tempdir().unwrap();
     let cfg = master_sync_config(origin, consumer.path().join("master"));
     let hub = publication_hub(&cfg);
-    let sync = crate::master_sync::Syncer::new(&cfg, hub.clone()).unwrap();
+    let sync = region_syncer(&cfg, hub.clone());
     let first = sync.update_once().await.unwrap();
     assert_eq!(first["action"], "updated");
     assert_eq!(first["downloaded_files"], 1);
@@ -201,7 +201,7 @@ async fn master_sync_rejects_wrong_scope_and_late_owner_change_preserving_instal
         ));
         let (origin, server) = peer_http_server(app).await;
         let cfg = master_sync_config(origin, consumer.clone());
-        let sync = crate::master_sync::Syncer::new(&cfg, publication_hub(&cfg)).unwrap();
+        let sync = region_syncer(&cfg, publication_hub(&cfg));
         let error = sync.update_once().await.unwrap_err();
         if wrong_scope {
             assert!(matches!(error, crate::master_sync::Error::Integrity));
@@ -259,7 +259,7 @@ async fn master_sync_shutdown_and_corrupted_download_never_publish_and_writer_re
     let root = tempfile::tempdir().unwrap();
     let output = root.path().join("consumer");
     let cfg = master_sync_config(origin, output.clone());
-    let sync = crate::master_sync::Syncer::new(&cfg, publication_hub(&cfg)).unwrap();
+    let sync = region_syncer(&cfg, publication_hub(&cfg));
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(sync.clone().run(receiver));
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -394,7 +394,7 @@ async fn master_sync_notifications_are_scoped_coalesced_and_fetch_verified_owner
             .await
             .is_err()
     );
-    let sync = crate::master_sync::Syncer::new(&cfg, hub.clone()).unwrap();
+    let sync = region_syncer(&cfg, hub.clone());
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(sync.run(receiver));
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -465,8 +465,8 @@ async fn master_notification_worker_wakes_verified_consumer_after_publication() 
     ))
     .await;
     owner_cfg.master_notify = Some(notification_policy(origin));
-    let syncer = crate::master_sync::Syncer::new(&cfg, consumer.hub().clone()).unwrap();
-    let mut notifier = crate::master_notify::Worker::new(&owner_cfg, owner.hub().clone()).unwrap();
+    let syncer = region_syncer(&cfg, consumer.hub().clone());
+    let mut notifier = region_notifier(&owner_cfg, owner.hub().clone());
     // Exercise actual receiver acceptance and sender deduplication before worker start.
     assert_eq!(notifier.reconcile().await.unwrap(), 1);
     assert_eq!(notifier.reconcile().await.unwrap(), 0);
@@ -535,7 +535,7 @@ async fn master_sync_propagates_owner_asset_version_without_redownloading_tables
     let consumer = tempfile::tempdir().unwrap();
     let cfg = master_sync_config(origin, consumer.path().join("master"));
     let consumer_root = cfg.master_directory.clone().unwrap();
-    let sync = crate::master_sync::Syncer::new(&cfg, publication_hub(&cfg)).unwrap();
+    let sync = region_syncer(&cfg, publication_hub(&cfg));
     let installed = |root: &std::path::Path| -> crate::master_registry::PublishedManifest {
         serde_json::from_slice(
             &crate::master_registry::manifest(root, None, registry_scope())
@@ -611,7 +611,7 @@ async fn master_sync_propagates_owner_asset_version_without_redownloading_tables
 
 #[tokio::test]
 async fn master_sync_prunes_owner_and_consumer_independently() {
-    use crate::{master_registry as registry, master_sync::Syncer};
+    use crate::master_registry as registry;
     let (_owner_root, input, owner, _) = registry_fixture();
     let game = fixture(vec![]).await;
     let mut cfg = config();
@@ -628,14 +628,14 @@ async fn master_sync_prunes_owner_and_consumer_independently() {
         .unwrap();
     let pruning_dir = consumers.path().join("pruning");
     let keeping_dir = consumers.path().join("keeping");
-    let pruning = Syncer::standalone(
+    let pruning = standalone_syncer(
         policy.clone(),
         registry_scope(),
         pruning_dir.clone(),
         Some(registry::Retention { keep_snapshots: 2 }),
     )
     .unwrap();
-    let keeping = Syncer::standalone(policy, registry_scope(), keeping_dir.clone(), None).unwrap();
+    let keeping = standalone_syncer(policy, registry_scope(), keeping_dir.clone(), None).unwrap();
     let first = pruning.update_once().await.unwrap();
     assert_eq!(first["action"], "updated");
     assert_eq!(first["pruned_snapshots"], 0);

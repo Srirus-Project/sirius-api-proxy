@@ -1,19 +1,19 @@
 //! Master data on its way through several services.
 
+#[cfg(unix)]
+use crate::tests::support::{
+    config, publication_hub, region_git_worker, regional_config, wait_git_status,
+};
 use crate::{
     api,
     tests::support::{
         api_region, cdn_fixture, cdn_reply, fixture, get_json, git_output, global_master_config,
         global_scope, global_version_reply, idle_region, master_fixture, master_git_message,
         master_sync_config, master_updater, notification_policy, peer_http_server,
-        registry_fixture, registry_owner_config, registry_scope, remote_master_manifest,
-        served_hash, standalone_registry_config, try_served_hash,
+        prepare_registry, region_syncer, registry_fixture, registry_owner_config, registry_scope,
+        remote_master_manifest, served_hash, standalone_registry_config, standalone_syncer,
+        try_served_hash,
     },
-};
-#[cfg(unix)]
-use crate::{
-    region_runtime::publication_hub,
-    tests::support::{config, regional_config, wait_git_status},
 };
 use http_body_util::BodyExt;
 use hyper::Request;
@@ -46,7 +46,7 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
     assert_eq!(prepared.git_publishers.len(), 1);
     let region = idle_region(&cfg);
     let hub = region.hub().clone();
-    let worker = crate::master_git_worker::Worker::new(&cfg, hub.clone()).unwrap();
+    let worker = region_git_worker(&cfg, hub.clone());
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(receiver));
     let first = wait_git_status(&hub, "ready", None).await;
@@ -129,13 +129,13 @@ async fn registry_notifications_wake_real_consumer_after_local_publication() {
     std::env::set_var(&cfg.token_env, "owner-read");
     cfg.owner.as_mut().unwrap().source = None;
     cfg.notify = Some(notification_policy(consumer_origin.clone()));
-    let prepared = cfg.prepare().unwrap();
+    let prepared = prepare_registry(&cfg).unwrap();
     let app = prepared.router.clone();
     let registry_server =
         tokio::spawn(async move { axum::serve(listener, prepared.router).await.unwrap() });
     let owner = prepared.owner.unwrap();
     let (stop, receiver) = tokio::sync::watch::channel(false);
-    let syncer = crate::master_sync::Syncer::new(&consumer_cfg, consumer.hub().clone()).unwrap();
+    let syncer = region_syncer(&consumer_cfg, consumer.hub().clone());
     let tasks = [
         tokio::spawn(owner.clone().run(receiver.clone())),
         tokio::spawn(prepared.notifier.unwrap().run(receiver.clone())),
@@ -356,7 +356,7 @@ async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region()
         let mut registry_cfg = standalone_registry_config(directory.clone());
         registry_cfg.scope = global_scope(region);
         registry_cfg.regional_paths = true;
-        let owner_app = registry_cfg.prepare().unwrap().router;
+        let owner_app = prepare_registry(&registry_cfg).unwrap().router;
         let (status, body) = get_json(
             &owner_app,
             &format!("/api/v1/{n}/master-data/manifest"),
@@ -469,7 +469,7 @@ async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region()
             request_timeout_ms: 2000,
         };
         let consumer = root.path().join("consumer");
-        let syncer = master_sync::Syncer::standalone(
+        let syncer = standalone_syncer(
             policy_for(true),
             global_scope(region),
             consumer.clone(),
@@ -485,7 +485,7 @@ async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region()
         assert_eq!(syncer.update_once().await.unwrap()["action"], "unchanged");
         // Cross-region consumers are rejected: another region's regional path does not exist,
         // and a non-regional owner's manifest fails the consumer's scope check.
-        let wrong = master_sync::Syncer::standalone(
+        let wrong = standalone_syncer(
             policy_for(true),
             global_scope(other),
             root.path().join("x"),
@@ -496,10 +496,11 @@ async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region()
         server.abort();
         let mut flat_cfg = standalone_registry_config(directory.clone());
         flat_cfg.scope = global_scope(region);
-        let (flat_origin, flat_server) = peer_http_server(flat_cfg.prepare().unwrap().router).await;
+        let (flat_origin, flat_server) =
+            peer_http_server(prepare_registry(&flat_cfg).unwrap().router).await;
         let mut flat = policy_for(false);
         flat.origin = flat_origin;
-        let wrong_scope = master_sync::Syncer::standalone(
+        let wrong_scope = standalone_syncer(
             flat.clone(),
             global_scope(other),
             root.path().join("y"),
@@ -514,8 +515,7 @@ async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region()
         // A same-scope owner never installs on top of another region's directory history.
         let before = std::fs::read(jp_output.join("CURRENT")).unwrap();
         let onto_jp =
-            master_sync::Syncer::standalone(flat, global_scope(region), jp_output.clone(), None)
-                .unwrap();
+            standalone_syncer(flat, global_scope(region), jp_output.clone(), None).unwrap();
         assert!(matches!(
             onto_jp.update_once().await,
             Err(master_sync::Error::Storage)

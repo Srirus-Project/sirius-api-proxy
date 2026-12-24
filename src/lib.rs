@@ -3,6 +3,7 @@ pub mod client;
 pub mod client_auth;
 pub mod config;
 pub mod error;
+pub mod game_settings;
 pub mod master;
 pub mod master_update;
 pub mod protocol;

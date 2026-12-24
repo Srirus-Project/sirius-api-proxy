@@ -33,7 +33,7 @@ fn config_rejects_insecure_urls_credentials_paths_and_partial_accounts() {
 #[test]
 fn updater_configuration_requires_output_and_bounded_interval() {
     let mut cfg = config();
-    cfg.master_update = Some(crate::config::MasterUpdateConfig {
+    cfg.master_update = Some(crate::master_update::MasterUpdateConfig {
         network: Default::default(),
         cdn_authorization: Default::default(),
         username_env: Some("U".into()),
@@ -193,7 +193,8 @@ const GLOBAL_SERVICES: [(crate::region::Region, &str, &str); 3] = [
 
 #[test]
 fn global_master_cdn_authorization_is_explicit_and_jp_keeps_its_credential() {
-    use crate::{config::CdnAuthorization, region::Region};
+    use crate::region::Region;
+    use sirius_net::authorization::CdnAuthorization;
     let root = tempfile::tempdir().unwrap();
     for (region, endpoint, cdn) in GLOBAL_SERVICES {
         let mut cfg = global_master_config(region, cdn, &root.path().join(region.name()));
@@ -235,7 +236,7 @@ fn global_master_cdn_authorization_is_explicit_and_jp_keeps_its_credential() {
     // JP Master always requires Basic with its credential reference.
     let jp = remote_master_config_at("https://static.bang-dream-on.jp", root.path());
     jp.validate().unwrap();
-    let parsed: crate::config::MasterUpdateConfig = yaml_serde::from_str(
+    let parsed: crate::master_update::MasterUpdateConfig = yaml_serde::from_str(
         "username_env: U\nkey_hex_env: K\niv_hex_env: I\ninterval_seconds: 60\n",
     )
     .unwrap();
@@ -261,7 +262,8 @@ fn global_master_cdn_authorization_is_explicit_and_jp_keeps_its_credential() {
 
 #[test]
 fn resource_snapshot_authorization_is_explicit_and_jp_keeps_schema_2() {
-    use crate::{config::CdnAuthorization, region::Region};
+    use crate::region::Region;
+    use sirius_net::authorization::CdnAuthorization;
     let root = "https://l14-prod-sg-patch-sirius.bilibiligame.net/prod/en_fixture";
     let valid = global_snapshot_config(Region::En, root);
     assert!(valid.validate().is_ok());
@@ -292,11 +294,14 @@ fn resource_snapshot_authorization_is_explicit_and_jp_keeps_schema_2() {
     let mut jp = config();
     jp.resource_snapshot = valid.resource_snapshot.clone();
     assert!(jp.validate().is_err());
-    let parsed: crate::config::ResourceSnapshotConfig =
+    let parsed: crate::game_settings::ResourceSnapshotConfig =
         yaml_serde::from_str("cdn_authorization: none\n").unwrap();
     assert_eq!(parsed.cdn_authorization, CdnAuthorization::None);
     assert_eq!(parsed.catalog_hash_ttl_seconds, 60);
-    assert!(yaml_serde::from_str::<crate::config::ResourceSnapshotConfig>("layout: x\n").is_err());
+    assert!(
+        yaml_serde::from_str::<crate::game_settings::ResourceSnapshotConfig>("layout: x\n")
+            .is_err()
+    );
 }
 
 #[test]
@@ -343,32 +348,23 @@ fn retention_config_bounds() {
         registry_owner_config("http://127.0.0.1:9".into(), directory.path().join("owner"))
             .owner
             .unwrap();
+    let build = |owner: &crate::registry_owner::Config| {
+        crate::registry_owner::Worker::new(crate::registry_owner::Settings {
+            policy: owner.clone(),
+            scope: registry_scope(),
+            directory: directory.path().join("owner"),
+            database: None,
+            source_token: Some("owner-read".into()),
+        })
+    };
     owner.retention = keep(2);
-    assert!(crate::registry_owner::Worker::new(
-        &owner,
-        registry_scope(),
-        directory.path().join("owner"),
-        None
-    )
-    .is_ok());
+    assert!(build(&owner).is_ok());
     owner.retention = keep(1);
-    assert!(crate::registry_owner::Worker::new(
-        &owner,
-        registry_scope(),
-        directory.path().join("owner"),
-        None
-    )
-    .is_err());
+    assert!(build(&owner).is_err());
     owner.retention = keep(2);
     owner.source = None;
     owner.local_interval_seconds = Some(300);
-    assert!(crate::registry_owner::Worker::new(
-        &owner,
-        registry_scope(),
-        directory.path().join("owner"),
-        None
-    )
-    .is_err());
+    assert!(build(&owner).is_err());
     let parsed: crate::registry_owner::Config =
         yaml_serde::from_str("internal_token_env: X\nretention:\n  keep_snapshots: 5\n").unwrap();
     assert_eq!(parsed.retention.unwrap().keep_snapshots, 5);
