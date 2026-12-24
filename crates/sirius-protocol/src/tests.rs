@@ -2,5 +2,6 @@
 
 mod bundle;
 mod codec;
+mod contract;
 mod errors;
 mod servers;

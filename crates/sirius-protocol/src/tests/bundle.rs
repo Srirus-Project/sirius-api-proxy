@@ -1,15 +1,15 @@
 //! Compilation, fingerprints and contents of the shipped protocol bundles.
 
-use crate::{compatible, contract::method, ProtocolBundle};
+use crate::{compatible, contract::method, native, ProtocolBundle};
 use prost::Message;
 use prost_reflect::DynamicMessage;
-use serde_json::json;
+use serde_json::{json, Value};
 use sirius_core::{
     family::Family,
     rpc::{ROUTES, VERSION},
 };
 use sirius_testkit::{
-    paths::protocol_directory,
+    paths::{protocol_directory, workspace_root},
     protocol::{copy_protocol_bundle, edit_version_proto, message, pool},
 };
 
@@ -57,6 +57,25 @@ fn proto_sources_compile_against_independent_proxy_descriptor_baseline() {
             json!({"playerProfileId":"9007199254740993"})
         )
     );
+}
+
+/// A changed fingerprint would silently select the slower dynamic codec and separate peers. An
+/// independent script beside the vectors computed the values.
+#[test]
+fn shipped_bundles_and_their_codecs_have_the_independent_fingerprints() {
+    let vectors = workspace_root().join("tests/fixtures/contracts/vectors.json");
+    let vectors: Value = serde_json::from_slice(&std::fs::read(vectors).unwrap()).unwrap();
+    for family in [Family::Jp, Family::Global] {
+        let bundles = vectors["protocol_bundles"].as_array().unwrap();
+        let expected = bundles.iter().find(|b| b["family"] == family.name());
+        let expected = expected.unwrap()["sha256"].as_str();
+        let status = ProtocolBundle::load(&protocol_directory(family.name()))
+            .unwrap()
+            .status;
+        assert_eq!(Some(status.sha256.as_str()), expected);
+        assert_eq!(native::fingerprint(family), expected);
+        assert_eq!(status.codec, "native");
+    }
 }
 
 #[test]
