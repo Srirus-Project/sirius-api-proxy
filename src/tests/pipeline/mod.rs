@@ -2,6 +2,4 @@
 
 mod git_config;
 mod git_worker;
-mod notify_delivery;
-mod notify_worker;
 mod update;

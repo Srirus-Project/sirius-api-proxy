@@ -1,15 +1,15 @@
 //! Delivery of one update hint to one target.
 
+use crate::notify::Target;
 use serde_json::Value;
+use sirius_core::{
+    region::{Platform, Region},
+    scope::Scope,
+};
 use std::sync::Arc;
 
 #[tokio::test]
 async fn master_notification_delivery_retries_only_unaccepted_content() {
-    use crate::{
-        master_notify::Target,
-        master_registry::Scope,
-        region::{Platform, Region},
-    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     let count = Arc::new(AtomicUsize::new(0));
     let seen = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
@@ -100,11 +100,6 @@ async fn master_notification_delivery_retries_only_unaccepted_content() {
 
 #[tokio::test]
 async fn master_notification_rejects_redirects_unbounded_and_stalled_replies() {
-    use crate::{
-        master_notify::Target,
-        master_registry::Scope,
-        region::{Platform, Region},
-    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mode = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));

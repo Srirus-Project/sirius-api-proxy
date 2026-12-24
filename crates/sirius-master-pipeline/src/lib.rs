@@ -4,6 +4,7 @@
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 pub mod hub;
+pub mod notify;
 pub mod sync;
 pub mod target;
 #[cfg(test)]

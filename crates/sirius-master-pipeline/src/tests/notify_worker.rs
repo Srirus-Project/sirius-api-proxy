@@ -1,10 +1,24 @@
-//! The notification worker of a region.
+//! The worker that announces the installed snapshot.
 
-use crate::tests::support::{
-    config, notification_policy, peer_http_server, publication_hub, region_notifier,
-    registry_fixture,
-};
-use std::{sync::Arc, time::Duration};
+use super::support::hub;
+use crate::notify::{Config, Settings, Worker};
+use sirius_master::fixtures::{registry_fixture, registry_scope};
+use sirius_testkit::{env::TempEnv, http::peer_http_server};
+use std::{path::Path, sync::Arc, time::Duration};
+
+fn notification_policy(origin: String) -> Config {
+    let token = TempEnv::new("SIRIUS_NOTIFY_TEST", "consumer-admin").keep();
+    crate::fixtures::notification_policy(origin, token)
+}
+fn worker(policy: &Config, snapshots: &Path) -> Worker {
+    let settings = Settings {
+        tokens: policy.tokens().unwrap(),
+        policy: policy.clone(),
+        scope: registry_scope(),
+        directory: snapshots.into(),
+    };
+    Worker::new(settings, hub()).unwrap()
+}
 
 #[tokio::test]
 async fn master_notification_worker_retries_failed_targets_without_rolling_back_or_resending_success(
@@ -49,27 +63,24 @@ async fn master_notification_worker_retries_failed_targets_without_rolling_back_
         }
     }))
     .await;
-    let mut cfg = config();
-    cfg.master_directory = Some(output.clone());
     let mut policy = notification_policy(origin);
     let mut good = policy.targets[0].clone();
     good.name = "healthy".into();
     good.origin = good_origin;
     policy.targets.push(good);
-    cfg.master_notify = Some(policy);
-    let mut worker = region_notifier(&cfg, publication_hub(&cfg));
-    assert!(worker.reconcile().await.is_err());
+    let mut notifier = worker(&policy, &output);
+    assert!(notifier.reconcile().await.is_err());
     assert_eq!(good_calls.load(Ordering::SeqCst), 1);
     failures.store(false, Ordering::SeqCst);
-    assert_eq!(worker.reconcile().await.unwrap(), 1);
+    assert_eq!(notifier.reconcile().await.unwrap(), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(good_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(worker.reconcile().await.unwrap(), 0);
+    assert_eq!(notifier.reconcile().await.unwrap(), 0);
     assert_eq!(std::fs::read(output.join("CURRENT")).unwrap(), before);
     // Startup reconciliation and timed retry work without an in-memory signal.
     failures.store(true, Ordering::SeqCst);
-    cfg.master_notify.as_mut().unwrap().interval_seconds = 10;
-    let fresh = region_notifier(&cfg, publication_hub(&cfg));
+    policy.interval_seconds = 10;
+    let fresh = worker(&policy, &output);
     let (stop, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(fresh.run(rx));
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -113,12 +124,9 @@ async fn master_notification_shutdown_cancels_active_delivery_without_publicatio
         }
     });
     let (origin, server) = peer_http_server(app).await;
-    let mut cfg = config();
-    cfg.master_directory = Some(output.clone());
     let mut policy = notification_policy(origin);
     policy.request_timeout_ms = 30_000;
-    cfg.master_notify = Some(policy);
-    let worker = region_notifier(&cfg, publication_hub(&cfg));
+    let worker = worker(&policy, &output);
     let (stop, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(rx));
     tokio::time::timeout(Duration::from_secs(2), entered.notified())

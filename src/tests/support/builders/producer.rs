@@ -94,17 +94,8 @@ pub(crate) fn master_sync_settings(origin: String) -> crate::master_sync::Config
 }
 
 pub(crate) fn notification_policy(origin: String) -> crate::master_notify::Config {
-    crate::master_notify::Config {
-        targets: vec![crate::master_notify::TargetConfig {
-            name: "consumer".into(),
-            origin,
-            token_env: TempEnv::new("SIRIUS_NOTIFY_TEST", "consumer-admin").keep(),
-            regional_paths: false,
-            allow_http: true,
-        }],
-        interval_seconds: 3600,
-        request_timeout_ms: 1000,
-    }
+    let token = TempEnv::new("SIRIUS_NOTIFY_TEST", "consumer-admin").keep();
+    fixtures::notification_policy(origin, token)
 }
 
 #[cfg(unix)]
