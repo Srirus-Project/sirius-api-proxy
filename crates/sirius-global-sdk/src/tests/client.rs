@@ -1,13 +1,17 @@
 //! Request signing, envelopes and transport rules of the SDK client.
 
 use crate::{
-    global_sdk::{self, OriginPolicy},
-    tests::support::{
-        peer_http_server,
-        sdk::{device, ACCESS_KEY, APP_KEY, UID},
-    },
+    client::interpret,
+    sign,
+    signing::{form_encode, prepare},
+    Device, OriginPolicy, SdkAccount, SdkClient, SdkError, CACHE_LOGIN, DEFAULT_SDK_ORIGIN,
+    TOURIST_LOGIN,
 };
 use serde_json::json;
+use sirius_testkit::{
+    http::peer_http_server,
+    sdk::{device, ACCESS_KEY, APP_KEY, UID},
+};
 use std::time::Duration;
 
 #[test]
@@ -43,9 +47,9 @@ fn sdk_signing_and_form_encoding_match_python_vectors() {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect::<Vec<_>>();
-        assert_eq!(global_sdk::sign(&parameters, key), expected);
+        assert_eq!(sign(&parameters, key), expected);
     }
-    let device: global_sdk::Device = serde_json::from_value(json!({
+    let device: Device = serde_json::from_value(json!({
         "udid": "fixture-udid-0001", "model": "Model + 1%", "pf_ver": "12", "dp": "3840*2160",
         "net": "4", "operators": "5", "adid": "", "lang": "en", "time_zone": "Asia/Hong_Kong",
         "isRoot": "0", "unity_device_model": "m", "unity_operating_system": "o",
@@ -53,7 +57,7 @@ fn sdk_signing_and_form_encoding_match_python_vectors() {
     .unwrap();
     let common = "game_id=17703&server_id=16841&merchant_id=1045&app_ver=1.0.1&sdk_ver=4.2.12&channel_id=100&platform=google&platform_type=3&sdk_log_type=1&ad_ext=&web_code=6&udid=fixture-udid-0001&model=Model+%2B+1%25&pf_ver=12&dp=3840%2A2160&net=4&operators=5&adid=&lang=en&time_zone=Asia%2FHong_Kong&isRoot=0&timestamp=1700000000123";
     assert_eq!(
-        global_sdk::form_encode(&global_sdk::prepare(
+        form_encode(&prepare(
             &device,
             "1.0.1",
             "synthetic-secret",
@@ -62,14 +66,14 @@ fn sdk_signing_and_form_encoding_match_python_vectors() {
         )),
         format!("{common}&sign=e9c703bd07fdfdd0bc3c7f025a028f25")
     );
-    let cached = global_sdk::SdkAccount {
+    let cached = SdkAccount {
         uid: "4242".into(),
         access_key: "ak~x y*z".into(),
         id_token: String::new(),
         mid: None,
     };
     assert_eq!(
-        global_sdk::form_encode(&global_sdk::prepare(
+        form_encode(&prepare(
             &device,
             "1.0.1",
             "synthetic-secret",
@@ -82,7 +86,6 @@ fn sdk_signing_and_form_encoding_match_python_vectors() {
 
 #[test]
 fn sdk_envelopes_stop_on_captcha_refusal_and_identity_change() {
-    use global_sdk::{interpret, SdkError};
     let tourist = interpret(
         &json!({"code":0,"data":{"uid":42,"access_key":"k","id_token":"t","mid":7}}),
         None,
@@ -144,7 +147,7 @@ fn sdk_envelopes_stop_on_captcha_refusal_and_identity_change() {
 #[test]
 fn loopback_origins_need_the_policy_of_test_constructors() {
     let new = |origin: &str, origins| {
-        global_sdk::SdkClient::new(
+        SdkClient::new(
             origin,
             APP_KEY.into(),
             "1.0.3",
@@ -157,7 +160,7 @@ fn loopback_origins_need_the_policy_of_test_constructors() {
     assert!(!OriginPolicy::Official.allows(mock));
     assert_eq!(
         new(mock, OriginPolicy::Official).err(),
-        Some(global_sdk::SdkError::Config)
+        Some(SdkError::Config)
     );
     assert!(OriginPolicy::Loopback.allows(mock));
     assert!(new(mock, OriginPolicy::Loopback).is_ok());
@@ -168,24 +171,24 @@ fn loopback_origins_need_the_policy_of_test_constructors() {
     ] {
         assert!(!OriginPolicy::Loopback.allows(other), "{other}");
     }
-    assert!(new(global_sdk::DEFAULT_SDK_ORIGIN, OriginPolicy::Official).is_ok());
+    assert!(new(DEFAULT_SDK_ORIGIN, OriginPolicy::Official).is_ok());
 }
 
 #[tokio::test]
 async fn sdk_client_never_follows_redirects_or_reads_unbounded_bodies() {
     let app = axum::Router::new()
         .route(
-            global_sdk::TOURIST_LOGIN,
+            TOURIST_LOGIN,
             axum::routing::post(|| async {
                 axum::response::Redirect::temporary("https://example.com/")
             }),
         )
         .route(
-            global_sdk::CACHE_LOGIN,
+            CACHE_LOGIN,
             axum::routing::post(|| async { "x".repeat(1024 * 1024 + 1) }),
         );
     let (url, task) = peer_http_server(app).await;
-    let client = global_sdk::SdkClient::new(
+    let client = SdkClient::new(
         &url,
         APP_KEY.into(),
         "1.0.3",
@@ -194,12 +197,12 @@ async fn sdk_client_never_follows_redirects_or_reads_unbounded_bodies() {
         OriginPolicy::Loopback,
     )
     .unwrap();
-    let device: global_sdk::Device = serde_json::from_value(device()).unwrap();
+    let device: Device = serde_json::from_value(device()).unwrap();
     assert_eq!(
         client.tourist_login(&device).await.err(),
-        Some(global_sdk::SdkError::Protocol)
+        Some(SdkError::Protocol)
     );
-    let account = global_sdk::SdkAccount {
+    let account = SdkAccount {
         uid: UID.into(),
         access_key: ACCESS_KEY.into(),
         id_token: String::new(),
@@ -207,9 +210,9 @@ async fn sdk_client_never_follows_redirects_or_reads_unbounded_bodies() {
     };
     assert_eq!(
         client.cache_login(&device, &account).await.err(),
-        Some(global_sdk::SdkError::Protocol)
+        Some(SdkError::Protocol)
     );
-    assert!(global_sdk::SdkClient::new(
+    assert!(SdkClient::new(
         "https://example.com",
         "k".into(),
         "1.0.3",
@@ -219,8 +222,8 @@ async fn sdk_client_never_follows_redirects_or_reads_unbounded_bodies() {
     )
     .is_err());
     // The SDK app_ver is the client version and must be a version.
-    assert!(global_sdk::SdkClient::new(
-        global_sdk::DEFAULT_SDK_ORIGIN,
+    assert!(SdkClient::new(
+        DEFAULT_SDK_ORIGIN,
         "k".into(),
         "latest",
         Duration::from_secs(5),
