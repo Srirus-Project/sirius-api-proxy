@@ -4,6 +4,7 @@
 //! No identity, device, session or client implements Debug, and nothing here logs identities, tokens,
 //! request or response contents.
 
+mod bootstrap;
 mod client;
 mod device;
 mod error;
@@ -17,10 +18,11 @@ mod signing;
 #[cfg(test)]
 mod tests;
 
+pub use bootstrap::{bootstrap, BootstrapOptions};
 pub use client::SdkClient;
 pub use device::Device;
 pub use error::{SdkError, CAPTCHA_CODE};
-pub use identity::SdkAccount;
+pub use identity::{Identity, SdkAccount};
 pub use origin::{OriginPolicy, DEFAULT_SDK_ORIGIN};
 pub use session::SdkSession;
 pub use session_file::Refusal;

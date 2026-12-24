@@ -1,21 +1,18 @@
 //! Global (HK/EN/KR) accounts: an SDK guest identity file per account and the in-memory game
 //! session obtained from `PlayerLogin`. Identity values and sessions never implement Debug or
 //! Serialize, are never logged and never appear in status, errors or cache keys.
-use crate::{
-    error::AppError,
-    global_sdk::{Device, OriginPolicy, SdkAccount, SdkClient, SdkError},
-    region::Region,
-};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sirius_core::{
-    files::{private_options, read_private_file},
-    secret::secret,
+use sirius_core::{error::AppError, region::Region};
+// The old path of these, until their last user names `sirius-global-sdk` itself.
+pub use sirius_global_sdk::{bootstrap, BootstrapOptions, Identity};
+use sirius_global_sdk::{
+    Device, OriginPolicy, SdkAccount, SdkSession, SdkSessions, DEFAULT_SDK_ORIGIN,
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
-    path::{Path, PathBuf},
+    collections::VecDeque,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -26,8 +23,6 @@ pub const GLOBAL_CHANNEL_ID: u32 = 2001;
 pub const BRAND_ID: u32 = 5;
 pub const AREA_ID: u32 = 6;
 pub const CLIENT_PACKAGE: &str = "com.bilibili.sirius";
-pub const IDENTITY_SCHEMA: u32 = 1;
-const MAX_IDENTITY_BYTES: u64 = 16 * 1024;
 const DAY: Duration = Duration::from_secs(86_400);
 
 /// `global_login` configuration section (HK/EN/KR only).
@@ -49,7 +44,7 @@ pub struct LoginConfig {
     /// `CONCURRENT_DEVICE` signals per rolling 24 hours that disable the account.
     pub concurrent_device_limit: u32,
     /// Directory keeping each SDK identity's revalidated session and refusal across restarts
-    /// (see [`crate::sdk_session`]). Without it they live in memory only. Every region of a
+    /// (see [`SdkSessions`]). Without it they live in memory only. Every region of a
     /// deployment must name the same directory.
     pub state_directory: Option<PathBuf>,
     /// How long an SDK refusal stops logins of the identity in every region, restarts
@@ -63,7 +58,7 @@ pub struct LoginConfig {
 impl Default for LoginConfig {
     fn default() -> Self {
         Self {
-            sdk_origin: crate::global_sdk::DEFAULT_SDK_ORIGIN.into(),
+            sdk_origin: DEFAULT_SDK_ORIGIN.into(),
             sdk_app_key_env: "SIRIUS_GLOBAL_SDK_APP_KEY".into(),
             sdk_timeout_ms: 15_000,
             login_min_interval_seconds: 300,
@@ -104,98 +99,6 @@ impl LoginConfig {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IdentityFile {
-    schema: u32,
-    sdk: SdkSection,
-    device: Device,
-    #[serde(default)]
-    players: BTreeMap<String, PlayerPin>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SdkSection {
-    uid: Value,
-    access_key: String,
-    #[serde(default)]
-    id_token: String,
-    #[serde(default)]
-    mid: Option<Value>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlayerPin {
-    expected_player_id: String,
-}
-
-/// A validated identity file.
-pub struct Identity {
-    pub sdk: SdkAccount,
-    pub device: Device,
-    /// Optional per-region pins: a PlayerLogin answering another player disables the account.
-    pub players: BTreeMap<&'static str, String>,
-}
-fn text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) if n.is_u64() || n.is_i64() => Some(n.to_string()),
-        _ => None,
-    }
-}
-fn header_value(value: &str) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= 4096
-        && value.parse::<hyper::header::HeaderValue>().is_ok()
-}
-impl Identity {
-    pub fn parse(bytes: &[u8]) -> Result<Self, AppError> {
-        let invalid = || AppError::Config("invalid Global identity file");
-        let file: IdentityFile = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-        if file.schema != IDENTITY_SCHEMA {
-            return Err(invalid());
-        }
-        file.device.validate().map_err(|_| invalid())?;
-        let sdk = SdkAccount {
-            uid: text(&file.sdk.uid).ok_or_else(invalid)?,
-            access_key: file.sdk.access_key,
-            id_token: file.sdk.id_token,
-            mid: file.sdk.mid.as_ref().and_then(text),
-        };
-        if !header_value(&sdk.uid)
-            || !header_value(&sdk.access_key)
-            || !(sdk.id_token.is_empty() || header_value(&sdk.id_token))
-        {
-            return Err(invalid());
-        }
-        let mut players = BTreeMap::new();
-        for (name, pin) in file.players {
-            let region = Region::from_config_name(&name)
-                .filter(|r| r.family().logs_in_through_sdk())
-                .ok_or_else(invalid)?;
-            if !header_value(&pin.expected_player_id) {
-                return Err(invalid());
-            }
-            players.insert(region.name(), pin.expected_player_id);
-        }
-        Ok(Self {
-            sdk,
-            device: file.device,
-            players,
-        })
-    }
-    pub fn load(path: &Path) -> Result<Self, AppError> {
-        let bytes = read_private_file(
-            path,
-            MAX_IDENTITY_BYTES,
-            "Global identity file unavailable",
-            "invalid Global identity file",
-            "Global identity file must be private to its owner",
-        )?;
-        Self::parse(&bytes)
-    }
-}
-
 /// The in-memory game session of one Global account in one region.
 pub(crate) struct Session {
     pub player_id: String,
@@ -210,7 +113,7 @@ pub(crate) struct Session {
 pub(crate) struct LoginState {
     pub session: Option<Arc<Session>>,
     /// Generation of the shared SDK session the last PlayerLogin used (see
-    /// [`crate::sdk_session::SdkSession::mark_stale`]).
+    /// [`SdkSession::mark_stale`]).
     pub sdk_generation: u64,
     /// Login attempts (SDK + PlayerLogin) within the last 24 hours.
     pub attempts: VecDeque<Instant>,
@@ -260,15 +163,11 @@ impl LoginState {
 pub(crate) struct GlobalAccount {
     pub identity: Identity,
     pub expected_player_id: Option<String>,
-    pub sdk: Arc<crate::sdk_session::SdkSession>,
+    pub sdk: Arc<SdkSession>,
     pub state: std::sync::Mutex<LoginState>,
 }
 impl GlobalAccount {
-    pub fn new(
-        identity: Identity,
-        region: Region,
-        sessions: &crate::sdk_session::SdkSessions,
-    ) -> Self {
+    pub fn new(identity: Identity, region: Region, sessions: &SdkSessions) -> Self {
         Self {
             expected_player_id: identity.players.get(region.name()).cloned(),
             sdk: sessions.session(&identity.sdk),
@@ -302,6 +201,12 @@ pub(crate) fn login_request(sdk: &SdkAccount, device: &Device, client_version: &
     request
 }
 
+/// Whether the game can be sent `value` as a header. A blank value is an error too.
+fn header_value(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 4096
+        && value.parse::<hyper::header::HeaderValue>().is_ok()
+}
 /// Result of a login as parsed from the PlayerLogin response.
 pub(crate) fn parse_login(value: &Value) -> Option<Session> {
     let credential = value.get("credential")?;
@@ -321,135 +226,4 @@ pub(crate) fn parse_login(value: &Value) -> Option<Session> {
             .unwrap_or_default()
             .to_owned(),
     })
-}
-
-/// Options of `global-account bootstrap`.
-pub struct BootstrapOptions {
-    pub device_file: PathBuf,
-    pub identity_file: PathBuf,
-    pub sdk_origin: String,
-    pub app_key_env: String,
-    /// The client version sent as the SDK `app_ver` (the current Global APK version name).
-    pub client_version: String,
-    /// Without it the command is an offline plan and sends nothing.
-    pub create_sdk_guest: bool,
-}
-
-fn write_private(path: &Path, value: &Value) -> Result<(), &'static str> {
-    use std::io::Write;
-    let mut file = private_options()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|_| "cannot create the private output file")?;
-    let bytes = serde_json::to_vec_pretty(value).map_err(|_| "cannot encode output")?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|_| "cannot write the private output file")
-}
-pub(crate) fn attempt_marker(identity: &Path) -> PathBuf {
-    let mut name = identity.as_os_str().to_owned();
-    name.push(".attempt.json");
-    PathBuf::from(name)
-}
-
-/// One-shot SDK guest creation. Without `create_sdk_guest` it only validates the device file
-/// and reports the plan. With it, it sends exactly one `tourist.login` and writes a schema-1
-/// identity file (created exclusively, mode 0600, in a directory private to its owner). An
-/// attempt marker is created before the request; an existing marker or identity file refuses,
-/// so an uncertain outcome is never repeated automatically. The command passes
-/// [`OriginPolicy::Official`].
-pub async fn bootstrap(
-    options: &BootstrapOptions,
-    origins: OriginPolicy,
-) -> Result<Value, &'static str> {
-    let device_bytes = read_private_file(
-        &options.device_file,
-        MAX_IDENTITY_BYTES,
-        "device file unavailable",
-        "invalid device file",
-        "device file must be private to its owner",
-    )
-    .map_err(|_| "device file must be a private regular file of at most 16 KiB")?;
-    let device: Device =
-        serde_json::from_slice(&device_bytes).map_err(|_| "invalid device file")?;
-    device.validate()?;
-    if semver::Version::parse(&options.client_version).is_err() {
-        return Err("the client version must be a version such as 1.0.3");
-    }
-    if !origins.allows(&options.sdk_origin) {
-        return Err("the SDK origin must be one of the official SDK HTTPS origins");
-    }
-    let marker = attempt_marker(&options.identity_file);
-    if options.identity_file.exists() || marker.exists() {
-        return Err(
-            "the identity file or a previous attempt marker exists; inspect it, nothing was sent",
-        );
-    }
-    let parent = options
-        .identity_file
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let metadata = std::fs::metadata(parent).map_err(|_| "identity directory unavailable")?;
-    if !metadata.is_dir() {
-        return Err("identity directory unavailable");
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err("the identity directory must be private to its owner (mode 0700)");
-        }
-    }
-    if !options.create_sdk_guest {
-        return Ok(json!({
-            "mode": "offline-plan",
-            "network_requests": 0,
-            "planned_requests": [{"operation": "tourist.login", "origin": options.sdk_origin}],
-            "device_valid": true,
-            "note": "pass --create-sdk-guest to create one SDK guest identity; it is not repeated",
-        }));
-    }
-    let app_key = secret(&options.app_key_env)
-        .map_err(|_| "the SDK app key environment variable is missing or invalid")?;
-    let client = SdkClient::new(
-        &options.sdk_origin,
-        app_key,
-        &options.client_version,
-        Duration::from_secs(25),
-        None,
-        origins,
-    )
-    .map_err(|_| "invalid SDK client configuration")?;
-    write_private(
-        &marker,
-        &json!({"operation": "tourist.login", "origin": options.sdk_origin, "at": Utc::now(), "retries": 0}),
-    )?;
-    let account = match client.tourist_login(&device).await {
-        Ok(account) => account,
-        Err(SdkError::Captcha) => {
-            return Err("SDK requires CAPTCHA; finish verification in the official client")
-        }
-        Err(SdkError::Refused(_)) => return Err("SDK refused tourist.login"),
-        Err(SdkError::Transport) => {
-            return Err("SDK transport failed; the outcome is unknown; do not repeat automatically")
-        }
-        Err(_) => return Err("SDK response is invalid; the outcome is unknown"),
-    };
-    let mut sdk =
-        json!({"uid": account.uid, "access_key": account.access_key, "id_token": account.id_token});
-    if let Some(mid) = &account.mid {
-        sdk["mid"] = json!(mid);
-    }
-    write_private(
-        &options.identity_file,
-        &json!({"schema": IDENTITY_SCHEMA, "sdk": sdk, "device": device, "players": {}}),
-    )?;
-    Ok(json!({
-        "sdk_guest_created": true,
-        "identity_file": options.identity_file,
-        "game_login_verified": false,
-        "next": "reference the identity file from a hk/en/kr account and run global-account verify",
-    }))
 }

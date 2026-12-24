@@ -1,16 +1,16 @@
 //! Creation of a guest identity file.
 
 use crate::{
-    global_sdk::{self, OriginPolicy},
-    tests::support::{
-        sdk::{app_key_env, device, sdk_mock, ACCESS_KEY, ID_TOKEN, UDID, UID},
-        write_private,
-    },
+    bootstrap, bootstrap::attempt_marker, BootstrapOptions, Identity, OriginPolicy, CAPTCHA_CODE,
+    TOURIST_LOGIN,
+};
+use sirius_testkit::{
+    files::write_private,
+    sdk::{app_key_env, device, sdk_mock, ACCESS_KEY, ID_TOKEN, UDID, UID},
 };
 
 #[tokio::test]
 async fn bootstrap_plans_offline_and_creates_exactly_one_guest_with_the_flag() {
-    use crate::global_account::{bootstrap, BootstrapOptions};
     let sdk = sdk_mock().await;
     let dir = tempfile::tempdir().unwrap();
     #[cfg(unix)]
@@ -40,17 +40,17 @@ async fn bootstrap_plans_offline_and_creates_exactly_one_guest_with_the_flag() {
         .unwrap_err();
     assert!(refused.contains("official"), "{refused}");
     assert!(sdk.requests.lock().unwrap().is_empty());
-    assert!(!crate::global_account::attempt_marker(&identity).exists());
+    assert!(!attempt_marker(&identity).exists());
     // An invalid client version fails before anything is sent or marked.
     options.client_version = "latest".into();
     assert!(bootstrap(&options, OriginPolicy::Loopback).await.is_err());
     assert!(sdk.requests.lock().unwrap().is_empty());
-    assert!(!crate::global_account::attempt_marker(&identity).exists());
+    assert!(!attempt_marker(&identity).exists());
     options.client_version = "1.0.3".into();
     let created = bootstrap(&options, OriginPolicy::Loopback).await.unwrap();
     assert_eq!(created["sdk_guest_created"], true);
     assert!(!created.to_string().contains(ACCESS_KEY));
-    assert_eq!(sdk.count(global_sdk::TOURIST_LOGIN), 1);
+    assert_eq!(sdk.count(TOURIST_LOGIN), 1);
     {
         let requests = sdk.requests.lock().unwrap();
         let (_, headers, form) = &requests[0];
@@ -73,7 +73,7 @@ async fn bootstrap_plans_offline_and_creates_exactly_one_guest_with_the_flag() {
             0o600
         );
     }
-    let loaded = crate::global_account::Identity::load(&identity).unwrap();
+    let loaded = Identity::load(&identity).unwrap();
     assert_eq!(
         (loaded.sdk.uid.as_str(), loaded.sdk.access_key.as_str()),
         (UID, ACCESS_KEY)
@@ -87,10 +87,7 @@ async fn bootstrap_plans_offline_and_creates_exactly_one_guest_with_the_flag() {
     // A CAPTCHA stops without an identity file; the marker keeps the attempt visible.
     let other = dir.path().join("second.json");
     options.identity_file = other.clone();
-    sdk.codes
-        .lock()
-        .unwrap()
-        .push_back(global_sdk::CAPTCHA_CODE);
+    sdk.codes.lock().unwrap().push_back(CAPTCHA_CODE);
     let error = bootstrap(&options, OriginPolicy::Loopback)
         .await
         .unwrap_err();
