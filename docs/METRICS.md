@@ -180,6 +180,27 @@ as `worker` in the [application log](APPLICATION_LOG.md). A worker that is not c
   and `registry_owner`. `resource_version` is empty when the snapshot does not name one. A registry with
   PostgreSQL shows its staged snapshot, which can be newer than the served one.
 
+### Asset dispatch
+
+A region with `asset_dispatch` has these.
+
+| Name | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `sirius_asset_dispatch_runs_total` | Counter | `region`, `result` | Cycles: `completed`, `maintenance` (the game was not observed because of it) or `failed` |
+| `sirius_asset_dispatch_run_duration_seconds` | Histogram | `region` | How long the cycles took |
+| `sirius_asset_dispatch_failures_total` | Counter | `region`, `step`, `code` | What went wrong in the cycles |
+| `sirius_asset_dispatch_last_success_timestamp_seconds` | Gauge | `region` | When the last completed cycle ended, in Unix time |
+| `sirius_asset_dispatch_entries` | Gauge | `region`, `state` | Deliveries in the working ledger: `pending`, `sending`, `submitted`, `completed` or `failed` |
+| `sirius_asset_dispatch_failed_entries` | Gauge | `region`, `code` | The failed ones by their reason, as `failed_by_code` in the [status](ASSET_DISPATCH.md#worker-status) |
+
+- `step` is `observe` with `unavailable`, `rejected`, `capacity_exhausted` or `storage_failed`; `submit` or
+  `poll` with `asset_dispatch_transport`; or `reconcile` with `storage_failed`. An updater that is busy is
+  not a failure.
+- A delivery that is given up does not make a cycle fail. It is a failed entry until an operator has
+  resolved it. The reason [`superseded`](ASSET_DISPATCH.md#outdated-deliveries) needs nobody. Reasons of
+  another release are `other`.
+- Archived deliveries are not counted.
+
 ### Callers of this service
 
 | Name | Type | Labels | Meaning |
@@ -196,6 +217,7 @@ The access log has it.
 | Histograms | Upper bounds in seconds |
 | --- | --- |
 | `sirius_master_run_duration_seconds` | 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800 |
+| `sirius_asset_dispatch_run_duration_seconds` | 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300 |
 | All others | 0.001, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30 |
 
 ## Alerts
@@ -213,6 +235,8 @@ workers.
 | `sirius_game_lock_waiters > 10` | Calls queue up |
 | `time() - sirius_master_last_success_timestamp_seconds > 3600` | A Master worker has not got through for an hour, or the game has been under maintenance for that long |
 | `sirius_master_consecutive_failures > 3` | A Master worker keeps failing; `sirius_master_failures_total` and the log tell why |
+| `sum by (region) (sirius_asset_dispatch_failed_entries{code!="superseded"}) > 0` | An operator has to look at a delivery |
+| `time() - sirius_asset_dispatch_last_success_timestamp_seconds > 3600` | The asset dispatcher cannot observe the game, also because of maintenance, or cannot reach an updater |
 
 ## Going back to an older version
 

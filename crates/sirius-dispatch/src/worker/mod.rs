@@ -15,6 +15,7 @@ use crate::{
     },
     failure::FailureCode,
     jobs,
+    metrics::{Cycle, Meter},
     outbox::{self, Entry, Identity, Outbox},
     source::SnapshotSource,
 };
@@ -22,7 +23,10 @@ use observe::Observed;
 use sirius_core::{error::AppError, scope::Scope};
 use sirius_internal::snapshot::ResourceSnapshot;
 use std::{collections::HashMap, ops::ControlFlow, sync::Arc, time::Duration};
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
 
 /// A configured target with its credential.
 struct Remote {
@@ -41,6 +45,14 @@ fn label(destination: &str) -> &str {
     &destination[..destination.len().min(12)]
 }
 
+/// The observations that are no failure.
+const RECORDED: &str = "recorded";
+const MAINTENANCE: &str = "maintenance";
+/// The ledger could not be written.
+const STORAGE_FAILED: &str = "storage_failed";
+/// The request to an updater got no usable answer.
+const TRANSPORT: &str = "asset_dispatch_transport";
+
 /// The one owner of the ledger of a region.
 pub struct Worker {
     source: Box<dyn SnapshotSource>,
@@ -58,6 +70,7 @@ pub struct Worker {
     /// Whether the game was under maintenance when it answered last.
     maintenance: bool,
     status: watch::Sender<DispatchStatus>,
+    meter: Meter,
     /// Transport failures in the current reconciliation pass.
     transport_errors: usize,
 }
@@ -102,8 +115,10 @@ impl Worker {
             )
             .into());
         }
-        let (control, commands, status) =
-            channel(DispatchStatus::pending(&outbox, policy.history_capacity));
+        let pending = DispatchStatus::pending(&outbox, policy.history_capacity);
+        let meter = Meter::new(scope.region);
+        meter.ledger(&pending.entries, &pending.failed_by_code);
+        let (control, commands, status) = channel(pending);
         Ok(Self {
             source,
             scope,
@@ -117,6 +132,7 @@ impl Worker {
             observed: Observed::default(),
             maintenance: false,
             status,
+            meter,
             transport_errors: 0,
         })
     }
@@ -146,19 +162,21 @@ impl Worker {
     /// A request without a usable answer. The entry stays as it is for the next pass.
     fn transport_warning(&mut self, entry: &Entry, stage: &'static str, status: Option<u16>) {
         self.transport_errors += 1;
+        self.meter.failure(stage, TRANSPORT);
         tracing::warn!(
             region = self.scope.region.name(),
             profile = entry.identity.request.profile.as_str(),
             target = label(&entry.identity.destination_sha256),
             stage,
             status,
-            error_code = "asset_dispatch_transport",
+            error_code = TRANSPORT,
             "Asset job request failed; persisted state retained"
         );
     }
     /// Applies `change` and refreshes the timestamp and working-ledger counts.
     fn publish(&self, change: impl FnOnce(&mut DispatchStatus)) {
         let (entries, failed_by_code) = summarize(&self.outbox, self.capacity, &self.refusals);
+        self.meter.ledger(&entries, &failed_by_code);
         self.status.send_modify(|s| {
             change(s);
             s.updated_at = chrono::Utc::now();
@@ -176,6 +194,7 @@ impl Worker {
             if *stop.borrow() {
                 return "shutdown";
             }
+            let began = Instant::now();
             self.publish(|s| {
                 s.status = "observing";
                 s.cycle_started_at = Some(chrono::Utc::now());
@@ -184,12 +203,16 @@ impl Worker {
             let snapshot =
                 tokio::select! {r=self.source.refresh()=>r,_=stop.changed()=>return "shutdown"};
             let observation = self.record(snapshot);
+            let observed = observation.result;
             self.publish(|s| {
                 s.status = "reconciling";
                 s.last_observation = Some(observation);
             });
             let result = tokio::select! {r=self.reconcile()=>r,_=stop.changed()=>return "shutdown"};
+            let outcome = self.outcome(observed, result.is_ok());
+            self.meter.run(outcome, began.elapsed());
             if result.is_err() {
+                self.meter.failure("reconcile", STORAGE_FAILED);
                 tracing::error!(
                     error_code = "asset_outbox_storage",
                     "Asset dispatch stopped after persistence failure"
@@ -209,6 +232,15 @@ impl Worker {
             }
         }
     }
+    /// What the metrics call a cycle with this observation, whose reconciliation has ended.
+    fn outcome(&self, observed: &'static str, reconciled: bool) -> Cycle {
+        match observed {
+            _ if !reconciled || self.transport_errors > 0 => Cycle::Failed,
+            RECORDED => Cycle::Completed,
+            MAINTENANCE => Cycle::Maintenance,
+            _ => Cycle::Failed,
+        }
+    }
     /// Writes what the game answered into the ledger.
     fn record(&mut self, snapshot: Result<ResourceSnapshot, AppError>) -> ObservationStatus {
         match &snapshot {
@@ -218,7 +250,7 @@ impl Worker {
         }
         let (result, resource_version) = match snapshot {
             Ok(snapshot) => match self.observe(&snapshot) {
-                Ok(()) => ("recorded", Some(snapshot.resource_version)),
+                Ok(()) => (RECORDED, Some(snapshot.resource_version)),
                 Err(error) => {
                     tracing::error!(
                         error_code = "asset_outbox_observe",
@@ -227,12 +259,12 @@ impl Worker {
                     let result = match error {
                         outbox::Error::Full => "capacity_exhausted",
                         outbox::Error::Invalid => "rejected",
-                        outbox::Error::Storage | outbox::Error::Locked => "storage_failed",
+                        outbox::Error::Storage | outbox::Error::Locked => STORAGE_FAILED,
                     };
                     (result, None)
                 }
             },
-            Err(AppError::Maintenance(_)) => ("maintenance", None),
+            Err(AppError::Maintenance(_)) => (MAINTENANCE, None),
             Err(_) => {
                 tracing::warn!(
                     error_code = "asset_observation_failed",
@@ -241,6 +273,9 @@ impl Worker {
                 ("unavailable", None)
             }
         };
+        if !matches!(result, RECORDED | MAINTENANCE) {
+            self.meter.failure("observe", result);
+        }
         ObservationStatus {
             at: chrono::Utc::now(),
             result,

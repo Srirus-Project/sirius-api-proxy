@@ -1,6 +1,6 @@
 //! The document of `GET .../asset-dispatch/status`.
 use crate::{
-    failure::FailureCode,
+    failure::{FailureCode, OTHER},
     outbox::{Outbox, State},
 };
 use chrono::{DateTime, Utc};
@@ -102,7 +102,7 @@ pub(crate) fn summarize(
             State::Completed { .. } => counts.completed += 1,
             State::Failed { code, .. } => {
                 counts.failed += 1;
-                let code = FailureCode::from_name(code).map_or("other", FailureCode::name);
+                let code = FailureCode::from_name(code).map_or(OTHER, FailureCode::name);
                 *failed.entry(code).or_default() += 1;
             }
         }

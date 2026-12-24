@@ -20,7 +20,7 @@ sirius-core.workspace = true
 sirius-net.workspace = true
 sirius-internal.workspace = true
 chrono = { workspace = true, features = ["serde"] }
-metrics.workspace = true # declared ahead
+metrics.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

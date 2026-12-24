@@ -19,6 +19,8 @@ macro_rules! failure_codes {
         }
     };
 }
+/// Stands for the codes of another release, where they are counted.
+pub(crate) const OTHER: &str = "other";
 failure_codes! {
     /// The configuration no longer has a target with this destination and profile.
     TargetRemoved = "target_removed",

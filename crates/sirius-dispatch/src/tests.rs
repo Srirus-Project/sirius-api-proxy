@@ -7,19 +7,32 @@ mod failure;
 mod jobs;
 mod ledger;
 mod log;
+mod metrics;
 mod outbox;
 mod polling;
 mod submission;
 mod supersede;
 
-use crate::config::{Config, Settings, Target};
+use crate::{
+    config::{Config, Settings, Target},
+    failure::FailureCode,
+    outbox::Outbox,
+    source::SnapshotSource,
+};
 use serde_json::{json, Value};
 use sirius_core::{
+    error::AppError,
+    future::BoxFuture,
     region::{Platform, Region},
     scope::Scope,
 };
 use sirius_internal::snapshot::ResourceSnapshot;
-use std::path::Path;
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::Notify;
 
 /// The JP release for iOS with one target at each origin. Everything about the full profile is
 /// required except a publication.
@@ -71,6 +84,41 @@ fn snapshot(resource_version: &str) -> ResourceSnapshot {
         catalog_url: None,
         bundle_base_url: None,
         cdn_authorization: None,
+    }
+}
+/// The first target has failed to deliver this version, so no cycle has anything to send for it.
+fn with_failed_delivery(settings: &Settings, resource_version: &str) {
+    let policy = &settings.policy;
+    let known = policy.targets[0].identity(&snapshot(resource_version));
+    let mut store = Outbox::open(&policy.state_directory, policy.history_capacity).unwrap();
+    let known = store.observe(known.unwrap()).unwrap();
+    store.fail(&known, FailureCode::JobFailed).unwrap();
+}
+/// Answers in this order. Then the game says nothing any more, and whoever waits for the end is told.
+struct Script(
+    Mutex<VecDeque<Result<ResourceSnapshot, AppError>>>,
+    Arc<Notify>,
+);
+impl Script {
+    fn answering<const N: usize>(
+        answers: [Result<ResourceSnapshot, AppError>; N],
+    ) -> (Self, Arc<Notify>) {
+        let end = Arc::new(Notify::new());
+        (Self(Mutex::new(answers.into()), end.clone()), end)
+    }
+}
+impl SnapshotSource for Script {
+    fn refresh(&self) -> BoxFuture<'_, Result<ResourceSnapshot, AppError>> {
+        let answer = self.0.lock().unwrap().pop_front();
+        Box::pin(async {
+            match answer {
+                Some(answer) => answer,
+                None => {
+                    self.1.notify_one();
+                    std::future::pending().await
+                }
+            }
+        })
     }
 }
 /// The outcome of a job that did everything for this version.

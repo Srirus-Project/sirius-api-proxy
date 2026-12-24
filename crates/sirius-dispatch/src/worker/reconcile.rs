@@ -1,5 +1,5 @@
 //! One pass over the deliveries that are not finished.
-use super::{label, Remote, Worker};
+use super::{label, Remote, Worker, STORAGE_FAILED};
 use crate::{
     control::ReconcileStatus,
     failure::FailureCode,
@@ -21,7 +21,7 @@ impl Worker {
                 result: if result.is_ok() {
                     "completed"
                 } else {
-                    "storage_failed"
+                    STORAGE_FAILED
                 },
                 batch,
                 transport_errors,

@@ -1,20 +1,12 @@
 //! What the worker logs: fixed codes and the hash of an address, never the address, a credential or
 //! an answer.
 
-use super::{outcome, settings, snapshot};
-use crate::{
-    failure::FailureCode, fixtures::NoSnapshots, outbox::Outbox, source::SnapshotSource,
-    worker::Worker,
-};
+use super::{outcome, settings, snapshot, with_failed_delivery, Script};
+use crate::{fixtures::NoSnapshots, worker::Worker};
 use axum::{http::StatusCode, routing::get, Router};
-use sirius_core::{digest::digest, error::AppError, future::BoxFuture};
-use sirius_internal::snapshot::ResourceSnapshot;
+use sirius_core::{digest::digest, error::AppError};
 use sirius_testkit::{capture::lines, http::peer_http_server, updater::Updater};
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-};
-use tokio::sync::{watch, Notify};
+use tokio::sync::watch;
 
 /// The log of a worker with these destinations.
 async fn log(origins: &[&str]) -> Vec<String> {
@@ -148,37 +140,11 @@ async fn outdated_deliveries_are_logged_apart_from_failures() {
     }
 }
 
-/// Answers in this order. Then the game says nothing any more.
-struct Script(
-    Mutex<VecDeque<Result<ResourceSnapshot, AppError>>>,
-    Arc<Notify>,
-);
-impl SnapshotSource for Script {
-    fn refresh(&self) -> BoxFuture<'_, Result<ResourceSnapshot, AppError>> {
-        let answer = self.0.lock().unwrap().pop_front();
-        Box::pin(async {
-            match answer {
-                Some(answer) => answer,
-                None => {
-                    self.1.notify_one();
-                    std::future::pending().await
-                }
-            }
-        })
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_maintenance_is_logged_once_at_its_begin_and_once_at_its_end() {
     let directory = tempfile::tempdir().unwrap();
     let settings = settings(directory.path(), &["https://updater.example"]);
-    // Known already, so that no cycle has anything to send.
-    let known = settings.policy.targets[0].identity(&snapshot("r1"));
-    let mut store = Outbox::open(directory.path(), 100).unwrap();
-    let known = store.observe(known.unwrap()).unwrap();
-    store.fail(&known, FailureCode::JobFailed).unwrap();
-    drop(store);
-    let end = Arc::new(Notify::new());
+    with_failed_delivery(&settings, "r1");
     let answers = [
         Ok(snapshot("r1")),
         Err(AppError::Maintenance(2)),
@@ -189,7 +155,7 @@ async fn a_maintenance_is_logged_once_at_its_begin_and_once_at_its_end() {
         Ok(snapshot("r1")),
         Ok(snapshot("r1")),
     ];
-    let source = Script(Mutex::new(answers.into()), end.clone());
+    let (source, end) = Script::answering(answers);
     let worker = Worker::new(settings, Box::new(source)).unwrap();
     let (stop, stopped) = watch::channel(false);
     let stopping = async {
