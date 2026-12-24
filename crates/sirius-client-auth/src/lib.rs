@@ -8,6 +8,9 @@
 
 mod authenticator;
 mod config;
+/// For the tests of every crate that checks tokens.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
 mod store;
 mod token;
 

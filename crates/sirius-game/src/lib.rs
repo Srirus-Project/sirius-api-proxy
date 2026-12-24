@@ -20,6 +20,8 @@ mod cache_keys;
 mod calls;
 mod catalog;
 mod client;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
 pub mod keepalive;
 mod login;
 mod path;

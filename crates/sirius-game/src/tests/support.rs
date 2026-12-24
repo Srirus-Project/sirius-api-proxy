@@ -2,13 +2,11 @@
 
 pub(super) mod global;
 
-use crate::{AccountConfig, GameClient, GameSettings, ResourceSnapshotConfig, UpstreamConfig};
-use serde_json::{json, Value};
-use sirius_core::{
-    error::AppError,
-    region::{Platform, Region},
-    rpc::PROFILE,
+use crate::{
+    fixtures, AccountConfig, GameClient, GameSettings, ResourceSnapshotConfig, UpstreamConfig,
 };
+use serde_json::{json, Value};
+use sirius_core::{error::AppError, region::Region, rpc::PROFILE};
 use sirius_internal::{executor::LocalExecutor, peer::Operation};
 use sirius_net::authorization::CdnAuthorization;
 use sirius_testkit::{env::TempEnv, paths::protocol_directory};
@@ -22,40 +20,12 @@ pub(super) use sirius_testkit::{
 /// JP without an account.
 pub(super) fn config() -> GameSettings {
     let key = TempEnv::new("SIRIUS_TEST_CDN", "fixture-cdn-secret").keep();
-    GameSettings {
-        region: Region::Jp,
-        platform: Platform::Ios,
-        protocol_directory: protocol_directory("jp"),
-        environment: "release".into(),
-        endpoint: "https://api.bang-dream-on.jp".into(),
-        client_version: "1.0.3".into(),
-        session_lock: true,
-        upstream: Default::default(),
-        response_cache: Default::default(),
-        accounts: Vec::new(),
-        account_pool: Default::default(),
-        global_login: None,
-        player_id_env: None,
-        player_credential_env: None,
-        resource_snapshot: None,
-        default_cdn_root: "https://static.bang-dream-on.jp".into(),
-        cdn_credential_env: BTreeMap::from([("https://static.bang-dream-on.jp".into(), key)]),
-        user_agent: concat!("sirius-api-proxy/", env!("CARGO_PKG_VERSION")),
-    }
+    fixtures::jp(protocol_directory("jp"), key)
 }
 
 /// A Global region without an account, with the platform and the bundle that it has by default.
 pub(super) fn global_region_config(region: Region) -> GameSettings {
-    let mut c = config();
-    c.region = region;
-    c.platform = region.default_platform();
-    c.protocol_directory = protocol_directory("global");
-    c.endpoint = "https://api.example".into();
-    c.default_cdn_root = "https://cdn.example".into();
-    c.cdn_credential_env =
-        BTreeMap::from([("https://cdn.example".into(), "UNSET_FIXTURE_CDN".into())]);
-    c.client_version = "1.0.1".into();
-    c
+    fixtures::global(region, protocol_directory("global"))
 }
 
 pub(super) fn client(f: &Fixture, mut cfg: GameSettings) -> Arc<GameClient> {
