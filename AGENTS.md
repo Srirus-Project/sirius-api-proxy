@@ -29,9 +29,9 @@ must not appear in public rankings.
 
 Tests live in `src/tests/<area>/`; `src/tests.rs` lists the areas and explains how tests are sorted. Put a test into the
 highest area it needs, and never mix tests that need the regional `Config` or a `GameClient` with tests that do not in one
-file. Shared fixtures belong in `src/tests/support/`: `fakes` must not use types of this crate, `builders` may. Tests that
-need the built program or a process of their own belong in `tests/`. Keep test files below 1,500 lines and test names
-unique across the repository.
+file. Shared fakes belong in `crates/sirius-testkit`, which must not depend on another crate of this workspace; builders
+of configurations, clients and stores belong in `src/tests/support/`. Tests that need the built program or a process of
+their own belong in `tests/`. Keep test files below 1,500 lines and test names unique across the repository.
 
 Write README.md, AGENTS.md, release notes and user-facing documentation in English.
 Use Sirius names and SIRIUS_* environment variables. The game is BanG Dream! Our Notes.

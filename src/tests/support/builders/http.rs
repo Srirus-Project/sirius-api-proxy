@@ -1,28 +1,13 @@
 //! Listener, access log, compression and client token settings.
 
 use serde_json::Value;
+use sirius_testkit::{env::TempEnv, postgres};
 
 pub(crate) fn listener_tls_config(root: &std::path::Path) -> crate::server::TlsConfig {
-    let cert = root.join("cert.pem");
-    let key = root.join("key.pem");
-    std::fs::write(
-        &cert,
-        include_bytes!("../../../../tests/fixtures/listener-cert.pem"),
-    )
-    .unwrap();
-    std::fs::write(
-        &key,
-        include_bytes!("../../../../tests/fixtures/listener-key.pem"),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    let (certificate_file, private_key_file) = sirius_testkit::tls::listener_files(root);
     crate::server::TlsConfig {
-        certificate_file: cert,
-        private_key_file: key,
+        certificate_file,
+        private_key_file,
         handshake_timeout_ms: 100,
     }
 }
@@ -59,23 +44,18 @@ pub(crate) fn client_token(key: &[u8], header: Value, claims: Value) -> String {
 pub(crate) const CLIENT_KEY: &str = "client-signing-key-0123456789abcdef";
 
 pub(crate) fn client_auth_config(port: u16) -> crate::client_auth::Config {
-    let key = format!("SIRIUS_CLIENT_KEY_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&key, CLIENT_KEY);
-    let password = format!("SIRIUS_CLIENT_DB_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(
-        &password,
-        std::env::var("SIRIUS_TEST_POSTGRES_PASSWORD").unwrap_or_else(|_| "unused-db-pass".into()),
-    );
+    let password =
+        std::env::var(postgres::PASSWORD_ENV).unwrap_or_else(|_| "unused-db-pass".into());
     crate::client_auth::Config {
-        signing_key_env: key,
+        signing_key_env: TempEnv::new("SIRIUS_CLIENT_KEY", CLIENT_KEY).keep(),
         cache_seconds: 60,
         cache_entries: 16,
         database: crate::client_auth::Database {
-            host: "127.0.0.1".into(),
+            host: postgres::HOST.into(),
             port,
-            database: "sirius_test".into(),
-            username: "postgres".into(),
-            password_env: password,
+            database: postgres::DATABASE.into(),
+            username: postgres::USER.into(),
+            password_env: TempEnv::new("SIRIUS_CLIENT_DB", password).keep(),
             root_certificate: None,
             plaintext_loopback: true,
             timeout_seconds: 2,

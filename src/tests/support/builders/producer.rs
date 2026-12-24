@@ -4,10 +4,14 @@
 use crate::client::GameClient;
 use crate::{
     config::Config,
-    tests::support::{config, master_key_env, regional_config, Fixture},
+    tests::support::{config, regional_config, Fixture},
 };
 #[cfg(unix)]
 use serde_json::Value;
+use sirius_testkit::{
+    env::{master_key_env, TempEnv},
+    postgres,
+};
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::time::Duration;
@@ -22,22 +26,13 @@ pub(crate) fn remote_master_config_at(root: &str, directory: &std::path::Path) -
     cfg.default_cdn_root = root.into();
     cfg.cdn_credential_env = BTreeMap::from([(root.into(), reference)]);
     cfg.master_directory = Some(directory.into());
-    let name = format!("SIRIUS_UPDATE_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(format!("{name}_USER"), "fixture-user");
-    std::env::set_var(
-        format!("{name}_KEY"),
-        (0..32).map(|i| format!("{i:02x}")).collect::<String>(),
-    );
-    std::env::set_var(
-        format!("{name}_IV"),
-        (32..64).map(|i| format!("{i:02x}")).collect::<String>(),
-    );
+    let (key_hex_env, iv_hex_env) = master_key_env();
     cfg.master_update = Some(crate::config::MasterUpdateConfig {
         network: Default::default(),
         cdn_authorization: Default::default(),
-        username_env: Some(format!("{name}_USER")),
-        key_hex_env: format!("{name}_KEY"),
-        iv_hex_env: format!("{name}_IV"),
+        username_env: Some(TempEnv::new("SIRIUS_UPDATE_USER", "fixture-user").keep()),
+        key_hex_env,
+        iv_hex_env,
         interval_seconds: 60,
     });
     cfg
@@ -50,11 +45,9 @@ pub(crate) fn master_sync_config(origin: String, output: std::path::PathBuf) -> 
     cfg
 }
 pub(crate) fn master_sync_settings(origin: String) -> crate::master_sync::Config {
-    let token_env = format!("SIRIUS_MASTER_SYNC_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&token_env, "owner-read");
     crate::master_sync::Config {
         origin,
-        token_env,
+        token_env: TempEnv::new("SIRIUS_MASTER_SYNC_TEST", "owner-read").keep(),
         regional_paths: false,
         allow_http: true,
         interval_seconds: 60,
@@ -64,13 +57,11 @@ pub(crate) fn master_sync_settings(origin: String) -> crate::master_sync::Config
 }
 
 pub(crate) fn notification_policy(origin: String) -> crate::master_notify::Config {
-    let token_env = format!("SIRIUS_NOTIFY_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&token_env, "consumer-admin");
     crate::master_notify::Config {
         targets: vec![crate::master_notify::TargetConfig {
             name: "consumer".into(),
             origin,
-            token_env,
+            token_env: TempEnv::new("SIRIUS_NOTIFY_TEST", "consumer-admin").keep(),
             regional_paths: false,
             allow_http: true,
         }],
@@ -106,11 +97,11 @@ pub(crate) async fn wait_git_status(
 
 pub(crate) fn master_database_config() -> crate::master_database::Config {
     crate::master_database::Config {
-        host: "127.0.0.1".into(),
+        host: postgres::HOST.into(),
         port: 5432,
-        database: "sirius_test".into(),
-        username: "postgres".into(),
-        password_env: "SIRIUS_TEST_POSTGRES_PASSWORD".into(),
+        database: postgres::DATABASE.into(),
+        username: postgres::USER.into(),
+        password_env: postgres::PASSWORD_ENV.into(),
         root_certificate: None,
         plaintext_loopback: true,
         timeout_seconds: 10,

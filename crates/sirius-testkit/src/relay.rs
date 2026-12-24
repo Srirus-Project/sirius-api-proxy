@@ -1,64 +1,11 @@
-//! A CONNECT proxy and a relay whose connections can be frozen.
+//! A relay whose connections can be frozen.
 
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-
-pub(crate) struct TunnelProxy {
-    pub(crate) url: String,
-    pub(crate) seen: Arc<Mutex<Vec<String>>>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for TunnelProxy {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-pub(crate) async fn tunnel_proxy(response: Vec<u8>, forward: bool, delay: Duration) -> TunnelProxy {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let requests = seen.clone();
-    let task = tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let response = response.clone();
-            let requests = requests.clone();
-            tokio::spawn(async move {
-                let mut bytes = vec![];
-                while bytes.len() < 16384 && !bytes.ends_with(b"\r\n\r\n") {
-                    let Ok(byte) = stream.read_u8().await else {
-                        return;
-                    };
-                    bytes.push(byte);
-                }
-                let header = String::from_utf8(bytes).unwrap();
-                requests.lock().unwrap().push(header.clone());
-                tokio::time::sleep(delay).await;
-                if stream.write_all(&response).await.is_err() {
-                    return;
-                }
-                if forward {
-                    let address: std::net::SocketAddr =
-                        header.split_whitespace().nth(1).unwrap().parse().unwrap();
-                    assert!(address.ip().is_loopback());
-                    let mut upstream = tokio::net::TcpStream::connect(address).await.unwrap();
-                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
-                }
-            });
-        }
-    });
-    TunnelProxy { url, seen, task }
-}
+use std::sync::{Arc, Mutex};
 
 /// A plain TCP relay whose open connections can be blackholed: `freeze` makes every connection
 /// open at that moment drop bytes both ways without closing; later connections forward normally.
-pub(crate) struct BlackholeRelay {
-    pub(crate) url: String,
+pub struct BlackholeRelay {
+    pub url: String,
     accepts: Arc<std::sync::atomic::AtomicUsize>,
     /// Client-to-server bytes read, forwarded or not.
     sent: Arc<std::sync::atomic::AtomicUsize>,
@@ -73,20 +20,20 @@ impl Drop for BlackholeRelay {
 }
 
 impl BlackholeRelay {
-    pub(crate) fn freeze(&self) {
+    pub fn freeze(&self) {
         for frozen in self.open.lock().unwrap().iter() {
             frozen.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
-    pub(crate) fn accepts(&self) -> usize {
+    pub fn accepts(&self) -> usize {
         self.accepts.load(std::sync::atomic::Ordering::SeqCst)
     }
-    pub(crate) fn sent(&self) -> usize {
+    pub fn sent(&self) -> usize {
         self.sent.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
-pub(crate) async fn blackhole_relay(target: &str) -> BlackholeRelay {
+pub async fn blackhole_relay(target: &str) -> BlackholeRelay {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
     async fn pump(

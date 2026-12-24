@@ -1,10 +1,14 @@
 //! A CDN that answers from a script.
 
-use crate::tests::support::{Fixture, ReceivedRequests, Reply};
+use crate::{
+    game_server::{Fixture, ReceivedRequests, Reply},
+    http::peer_http_server,
+};
 use http_body_util::BodyExt;
 use std::sync::{Arc, Mutex};
 
-pub(crate) async fn cdn_fixture(replies: Vec<Reply>) -> Fixture {
+/// Answers the requests with `replies`, in order. One more request is a failure.
+pub async fn cdn_fixture(replies: Vec<Reply>) -> Fixture {
     use axum::{extract::State, routing::any, Router};
     type CdnState = (
         Arc<Mutex<std::collections::VecDeque<Reply>>>,
@@ -32,15 +36,11 @@ pub(crate) async fn cdn_fixture(replies: Vec<Reply>) -> Fixture {
         response.headers_mut().extend(reply.headers);
         response
     }
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
     let received = Arc::new(Mutex::new(Vec::new()));
     let app = Router::new()
         .fallback(any(serve))
         .with_state((Arc::new(Mutex::new(replies.into())), received.clone()));
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let (url, task) = peer_http_server(app).await;
     Fixture {
         url,
         received,
@@ -48,7 +48,7 @@ pub(crate) async fn cdn_fixture(replies: Vec<Reply>) -> Fixture {
     }
 }
 
-pub(crate) fn cdn_reply(bytes: Vec<u8>) -> Reply {
+pub fn cdn_reply(bytes: Vec<u8>) -> Reply {
     let mut reply = Reply::version();
     reply.bytes = bytes;
     reply

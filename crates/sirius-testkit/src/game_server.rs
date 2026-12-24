@@ -1,5 +1,6 @@
-//! An h2c game server that answers from a script.
+//! A gRPC game server over HTTP/2 without TLS that answers from a script.
 
+use crate::protocol::message;
 use bytes::Bytes;
 use futures::stream;
 use http_body_util::{BodyExt, StreamBody};
@@ -9,29 +10,15 @@ use hyper::{
     Request, Response,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use prost::Message;
-use prost_reflect::{DescriptorPool, DynamicMessage};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
+    collections::VecDeque,
     convert::Infallible,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-pub(crate) fn pool() -> DescriptorPool {
-    DescriptorPool::decode(
-        include_bytes!("../../../../tests/fixtures/proxy-descriptors.pb").as_slice(),
-    )
-    .unwrap()
-}
-
-pub(crate) fn message(name: &str, value: Value) -> Vec<u8> {
-    DynamicMessage::deserialize(pool().get_message_by_name(name).unwrap(), value)
-        .unwrap()
-        .encode_to_vec()
-}
-
-pub(crate) fn framed(bytes: Vec<u8>) -> Vec<u8> {
+pub fn framed(bytes: Vec<u8>) -> Vec<u8> {
     let mut b = vec![0];
     b.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     b.extend(bytes);
@@ -39,17 +26,17 @@ pub(crate) fn framed(bytes: Vec<u8>) -> Vec<u8> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Reply {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) headers: HeaderMap,
-    pub(crate) trailers: HeaderMap,
-    pub(crate) http_status: u16,
-    pub(crate) delay: Duration,
-    pub(crate) gate: Option<Arc<tokio::sync::Semaphore>>,
+pub struct Reply {
+    pub bytes: Vec<u8>,
+    pub headers: HeaderMap,
+    pub trailers: HeaderMap,
+    pub http_status: u16,
+    pub delay: Duration,
+    pub gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Reply {
-    pub(crate) fn version() -> Self {
+    pub fn version() -> Self {
         Self {
             bytes: framed(message(
                 "app.masterdata.VersionResponse",
@@ -65,18 +52,20 @@ impl Reply {
             gate: None,
         }
     }
-    pub(crate) fn header(mut self, key: &'static str, value: &str) -> Self {
+    pub fn header(mut self, key: &'static str, value: &str) -> Self {
         self.headers.insert(key, value.parse().unwrap());
         self
     }
 }
 
-pub(crate) type ReceivedRequests = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
+/// Path, headers and body of each request.
+pub type ReceivedRequests = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
 
-pub(crate) struct Fixture {
-    pub(crate) url: String,
-    pub(crate) received: ReceivedRequests,
-    pub(crate) task: tokio::task::JoinHandle<()>,
+/// A running server with what it received. It ends with this value.
+pub struct Fixture {
+    pub url: String,
+    pub received: ReceivedRequests,
+    pub task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Fixture {
@@ -85,21 +74,29 @@ impl Drop for Fixture {
     }
 }
 
-pub(crate) async fn fixture(replies: Vec<Reply>) -> Fixture {
+/// Answers the requests with `replies`, in order. One more request is a failure.
+pub async fn fixture(replies: Vec<Reply>) -> Fixture {
+    let replies = Mutex::new(VecDeque::from(replies));
+    serve(move |_| replies.lock().unwrap().pop_front().expect("unexpected RPC")).await
+}
+
+/// Answers every request with what `answer` returns for its path. A request gets its answer before
+/// its body is read, so parallel requests are answered in the order of their arrival.
+pub(crate) async fn serve(answer: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let received = Arc::new(Mutex::new(Vec::new()));
     let seen = received.clone();
-    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(replies)));
+    let answer = Arc::new(answer);
     let task = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await.unwrap();
             let seen = seen.clone();
-            let replies = replies.clone();
+            let answer = answer.clone();
             tokio::spawn(async move {
                 let service = hyper::service::service_fn(move |request: Request<Incoming>| {
                     let seen = seen.clone();
-                    let reply = replies.lock().unwrap().pop_front().expect("unexpected RPC");
+                    let reply = answer(request.uri().path());
                     async move {
                         let (parts, body) = request.into_parts();
                         let body = body.collect().await.unwrap().to_bytes();
@@ -143,7 +140,7 @@ pub(crate) async fn fixture(replies: Vec<Reply>) -> Fixture {
     }
 }
 
-pub(crate) async fn wait_for_requests(f: &Fixture, count: usize) {
+pub async fn wait_for_requests(f: &Fixture, count: usize) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while f.received.lock().unwrap().len() < count {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -153,7 +150,7 @@ pub(crate) async fn wait_for_requests(f: &Fixture, count: usize) {
     .unwrap();
 }
 
-pub(crate) fn paths(f: &Fixture) -> Vec<String> {
+pub fn paths(f: &Fixture) -> Vec<String> {
     f.received
         .lock()
         .unwrap()
@@ -162,12 +159,12 @@ pub(crate) fn paths(f: &Fixture) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn count(f: &Fixture, path: &str) -> usize {
+pub fn count(f: &Fixture, path: &str) -> usize {
     paths(f).iter().filter(|p| *p == path).count()
 }
 
 /// (route, x-master-version) of every request the fixture received.
-pub(crate) fn sent_versions(f: &Fixture) -> Vec<(String, Option<String>)> {
+pub fn sent_versions(f: &Fixture) -> Vec<(String, Option<String>)> {
     f.received
         .lock()
         .unwrap()
@@ -183,6 +180,6 @@ pub(crate) fn sent_versions(f: &Fixture) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-pub(crate) fn sent(route: &str, version: Option<&str>) -> (String, Option<String>) {
+pub fn sent(route: &str, version: Option<&str>) -> (String, Option<String>) {
     (route.to_owned(), version.map(str::to_owned))
 }

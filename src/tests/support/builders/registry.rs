@@ -2,15 +2,14 @@
 
 use crate::tests::support::{master_sync_settings, registry_scope};
 use serde_json::Value;
+use sirius_testkit::env::TempEnv;
 
 pub(crate) fn standalone_registry_config(
     directory: std::path::PathBuf,
 ) -> crate::registry_service::Config {
-    let token_env = format!("SIRIUS_REGISTRY_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&token_env, "owner-read");
     crate::registry_service::Config {
         listen: "127.0.0.1:0".parse().unwrap(),
-        token_env,
+        token_env: TempEnv::new("SIRIUS_REGISTRY_TEST", "owner-read").keep(),
         scope: registry_scope(),
         regional_paths: false,
         backend: crate::registry_service::Backend::Files { directory },
@@ -29,12 +28,10 @@ pub(crate) fn registry_owner_config(
 ) -> crate::registry_service::Config {
     let mut cfg = standalone_registry_config(directory);
     std::env::set_var(&cfg.token_env, "registry-read");
-    let internal = format!("SIRIUS_REGISTRY_ADMIN_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&internal, "registry-admin");
     cfg.owner = Some(crate::registry_owner::Config {
         source: Some(master_sync_settings(origin)),
         local_interval_seconds: None,
-        internal_token_env: internal,
+        internal_token_env: TempEnv::new("SIRIUS_REGISTRY_ADMIN", "registry-admin").keep(),
         staging_directory: None,
         retention: None,
     });

@@ -1,21 +1,24 @@
 //! Scripted game answers.
 
-use crate::tests::support::{framed, message, Reply};
+use crate::{
+    game_server::{framed, Reply},
+    protocol::message,
+};
 use serde_json::json;
 
-pub(crate) fn whoami_reply(id: &str) -> Reply {
+pub fn whoami_reply(id: &str) -> Reply {
     let mut reply = Reply::version();
     reply.bytes = framed(message("app.player.WhoamiResponse", json!({"playerId":id})));
     reply
 }
 
-pub(crate) fn empty_profile_reply() -> Reply {
+pub fn empty_profile_reply() -> Reply {
     let mut reply = Reply::version();
     reply.bytes = framed(message("app.friend.FindByProfileIDResponse", json!({})));
     reply
 }
 
-pub(crate) fn maintenance_reply(grpc_status: &str) -> Reply {
+pub fn maintenance_reply(grpc_status: &str) -> Reply {
     let mut reply = Reply::version();
     reply.bytes.clear();
     reply
@@ -31,7 +34,7 @@ pub(crate) fn maintenance_reply(grpc_status: &str) -> Reply {
 }
 
 /// A trailers-only JP error with an application code and a grpc-message that must not leak.
-pub(crate) fn application_error_reply(grpc_status: &str, code: &str) -> Reply {
+pub fn application_error_reply(grpc_status: &str, code: &str) -> Reply {
     let mut reply = Reply::version();
     reply.bytes.clear();
     reply
@@ -48,7 +51,7 @@ pub(crate) fn application_error_reply(grpc_status: &str, code: &str) -> Reply {
     reply
 }
 
-pub(crate) fn grpc_reply(status: &str) -> Reply {
+pub fn grpc_reply(status: &str) -> Reply {
     let mut reply = empty_profile_reply();
     reply
         .trailers
@@ -56,25 +59,25 @@ pub(crate) fn grpc_reply(status: &str) -> Reply {
     reply
 }
 
-pub(crate) fn protocol_failure_reply() -> Reply {
+pub fn protocol_failure_reply() -> Reply {
     let mut reply = Reply::version();
     reply.http_status = 502;
     reply
 }
 
-pub(crate) fn announcements_reply() -> Reply {
+pub fn announcements_reply() -> Reply {
     let mut reply = Reply::version();
     reply.bytes = framed(message("app.announcement.GetListResponse", json!({})));
     reply
 }
 
-pub(crate) fn unavailable_reply() -> Reply {
+pub fn unavailable_reply() -> Reply {
     let mut reply = Reply::version();
     reply.trailers.insert("grpc-status", "14".parse().unwrap());
     reply
 }
 
-pub(crate) fn ranking_reply(score: i32) -> Reply {
+pub fn ranking_reply(score: i32) -> Reply {
     let mut reply = Reply::version();
     reply.bytes = framed(message(
         "app.livemusic.GetRankingResponse",
@@ -84,7 +87,7 @@ pub(crate) fn ranking_reply(score: i32) -> Reply {
 }
 
 /// Global VersionResponse: #1 master version, #2 resource (asset) version in the body.
-pub(crate) fn global_version_reply(version: &str, resource: &str) -> Reply {
+pub fn global_version_reply(version: &str, resource: &str) -> Reply {
     let mut body = Vec::new();
     for (tag, value) in [(0x0a, version), (0x12, resource)] {
         body.push(tag);
@@ -96,7 +99,7 @@ pub(crate) fn global_version_reply(version: &str, resource: &str) -> Reply {
     reply
 }
 
-pub(crate) fn master_version_reply(version: &str) -> Reply {
+pub fn master_version_reply(version: &str) -> Reply {
     let mut reply = Reply::version();
     reply.bytes = framed(message(
         "app.masterdata.VersionResponse",
@@ -106,7 +109,7 @@ pub(crate) fn master_version_reply(version: &str) -> Reply {
 }
 
 /// A failed answer carrying an application code and a `grpc-message` that must never escape.
-pub(crate) fn signal_reply(grpc_status: &str, code: &str) -> Reply {
+pub fn signal_reply(grpc_status: &str, code: &str) -> Reply {
     let mut reply = grpc_reply(grpc_status);
     reply.bytes.clear();
     reply

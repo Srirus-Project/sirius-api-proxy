@@ -5,31 +5,12 @@ use hyper::Request;
 use serde_json::Value;
 use tower::ServiceExt;
 
-pub(crate) async fn body(response: axum::response::Response) -> Value {
+pub async fn body(response: axum::response::Response) -> Value {
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 
-pub(crate) async fn peer_send(
-    app: axum::Router,
-    token: &str,
-    payload: Value,
-) -> axum::response::Response {
-    app.oneshot(
-        Request::builder()
-            .method("POST")
-            .uri("/internal/v1/peer/query")
-            .header("authorization", format!("Bearer {token}"))
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                serde_json::to_vec(&payload).unwrap(),
-            ))
-            .unwrap(),
-    )
-    .await
-    .unwrap()
-}
-
-pub(crate) async fn peer_http_server(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+/// Serves `app` until the task is aborted.
+pub async fn peer_http_server(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -37,7 +18,7 @@ pub(crate) async fn peer_http_server(app: axum::Router) -> (String, tokio::task:
 }
 
 /// GET with an optional If-None-Match; answers (status, headers, body bytes).
-pub(crate) async fn conditional_get(
+pub async fn conditional_get(
     app: &axum::Router,
     path: &str,
     token: &str,
@@ -58,7 +39,7 @@ pub(crate) async fn conditional_get(
     (status, headers, bytes.to_vec())
 }
 
-pub(crate) fn unpack_master_bundle(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+pub fn unpack_master_bundle(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
     use std::io::Read;
     let mut archive = tar::Archive::new(bytes);
     let mut files = std::collections::BTreeMap::new();
@@ -75,7 +56,7 @@ pub(crate) fn unpack_master_bundle(bytes: &[u8]) -> std::collections::BTreeMap<S
     files
 }
 
-pub(crate) fn table_admission_get(
+pub fn table_admission_get(
     path: &str,
     token: &str,
     etag: Option<&str>,
@@ -87,7 +68,7 @@ pub(crate) fn table_admission_get(
     request.body(axum::body::Body::empty()).unwrap()
 }
 
-pub(crate) async fn get_json(app: &axum::Router, path: &str, token: &str) -> (u16, Value) {
+pub async fn get_json(app: &axum::Router, path: &str, token: &str) -> (u16, Value) {
     let response = app
         .clone()
         .oneshot(
@@ -107,7 +88,7 @@ pub(crate) async fn get_json(app: &axum::Router, path: &str, token: &str) -> (u1
 }
 
 /// Sends `method path` with `headers`; answers (status, headers, raw body bytes).
-pub(crate) async fn negotiated(
+pub async fn negotiated(
     app: &axum::Router,
     method: &str,
     path: &str,
@@ -129,7 +110,7 @@ pub(crate) async fn negotiated(
 }
 
 /// The representation bytes: decodes gzip/zstd, identity otherwise.
-pub(crate) fn decoded(headers: &axum::http::HeaderMap, bytes: &[u8]) -> Vec<u8> {
+pub fn decoded(headers: &axum::http::HeaderMap, bytes: &[u8]) -> Vec<u8> {
     use std::io::Read;
     match headers.get("content-encoding").map(|v| v.to_str().unwrap()) {
         None => bytes.to_vec(),
@@ -145,7 +126,7 @@ pub(crate) fn decoded(headers: &axum::http::HeaderMap, bytes: &[u8]) -> Vec<u8> 
     }
 }
 
-pub(crate) fn varies_on_encoding(headers: &axum::http::HeaderMap) -> bool {
+pub fn varies_on_encoding(headers: &axum::http::HeaderMap) -> bool {
     let vary = headers.get_all("vary").iter().collect::<Vec<_>>();
     assert!(vary.len() <= 1, "duplicate Vary: {vary:?}");
     vary.first()

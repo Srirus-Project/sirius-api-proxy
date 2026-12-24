@@ -19,13 +19,17 @@ futures.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http2", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
+md-5.workspace = true
 prost.workspace = true
-prost-reflect.workspace = true
+prost-reflect = { workspace = true, features = ["serde"] }
+protox.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
 tar.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
 tokio-rustls.workspace = true
 tower.workspace = true
+url.workspace = true
 uuid.workspace = true
 zstd.workspace = true
