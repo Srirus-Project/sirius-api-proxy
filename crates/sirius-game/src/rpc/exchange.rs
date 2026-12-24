@@ -1,14 +1,22 @@
 //! Sending a call and receiving its answer, with the repetitions that anonymous reads may have.
-use super::classify::{self, application_code, UNDER_MAINTENANCE};
+use super::{
+    classify::{classify, RawAnswer},
+    kind::RpcKind,
+    request::Caller,
+};
 use crate::{
-    accounts::Auth, client::GameClient, path::UpstreamAttempt, transport, version::Announcement,
+    client::GameClient,
+    path::UpstreamAttempt,
+    state::{Observed, Report},
+    transport,
+    version::Announcement,
 };
 use http_body_util::BodyExt;
-use hyper::{body::Incoming, header::HeaderMap};
+use hyper::{body::Incoming, header::HeaderMap, Response};
 use serde_json::Value;
 use sirius_core::{
     error::AppError,
-    rpc::{version_signal, ANNOUNCEMENT, ANNOUNCEMENTS, SERVER_LIST, VERSION, WHOAMI},
+    rpc::{version_signal, SERVER_LIST, VERSION, WHOAMI},
 };
 use sirius_protocol::{normalize_servers, ProtocolBundle};
 use std::time::Duration;
@@ -22,34 +30,28 @@ pub(crate) struct Exchange {
     pub(crate) announcement: Option<Announcement>,
 }
 impl GameClient {
-    /// A call that may be repeated: anonymous reads up to `upstream.anonymous_attempts` times.
+    /// A call without an account. It may be repeated, up to `upstream.anonymous_attempts` times.
     pub(crate) async fn execute(
         &self,
         protocol: &ProtocolBundle,
         route: &str,
         input: Value,
-        auth: Option<&Auth>,
         deadline: tokio::time::Instant,
     ) -> Exchange {
-        let attempts = if matches!(route, VERSION | ANNOUNCEMENTS | ANNOUNCEMENT | SERVER_LIST) {
-            self.settings.upstream.anonymous_attempts
-        } else {
-            1
-        };
         let mut attempt = 0;
         loop {
             let answered = self
-                .execute_once(protocol, route, input.clone(), auth, deadline)
+                .execute_once(protocol, route, input.clone(), Caller::Anyone, deadline)
                 .await;
             attempt += 1;
             // A version signal would repeat with the same headers; the next call refreshes.
-            if attempt >= attempts
+            if attempt >= self.settings.upstream.anonymous_attempts
                 || !matches!(
                     answered.result,
                     Err(AppError::Transport | AppError::Grpc(14))
                 )
                 || version_signal(answered.code.as_deref())
-                || self.state.lock().await.observation.maintenance
+                || self.state.lock().await.maintenance()
             {
                 return answered;
             }
@@ -62,119 +64,146 @@ impl GameClient {
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
     }
-    /// One unary call.
+    /// One unary call: sent, classified, observed and, when it succeeded, decoded.
     pub(crate) async fn execute_once(
         &self,
         protocol: &ProtocolBundle,
         route: &str,
         input: Value,
-        auth: Option<&Auth>,
+        caller: Caller<'_>,
         deadline: tokio::time::Instant,
     ) -> Exchange {
-        let mut attempt = UpstreamAttempt {
-            client: self,
-            sdk: false,
-            source: auth.map(|a| a.account.clone()),
-            deadline,
-            sent: false,
-            outcome: None,
-            code: None,
-            announcement: None,
-        };
-        let result = self
-            .execute_once_inner(protocol, route, input, auth, deadline, &mut attempt)
+        // Counts for the path when it is dropped, so also when this call is abandoned.
+        let mut attempt = UpstreamAttempt::game(self, caller.account(), deadline);
+        let sent = self
+            .send(protocol, route, input, caller, deadline, &mut attempt)
             .await;
+        let (answer, sent_version) = match sent {
+            Ok(sent) => sent,
+            Err(error) => {
+                return Exchange {
+                    result: Err(error),
+                    code: None,
+                    announcement: None,
+                }
+            }
+        };
+        let class = classify(&answer);
+        attempt.over(Some(class.path));
+        let observed = self
+            .observe(&Report {
+                metadata: &answer.metadata,
+                grpc_status: class.grpc_status,
+                code: class.code.as_deref(),
+                sent_version: sent_version.as_deref(),
+            })
+            .await;
+        let accepted = match class.message {
+            Ok(message) => {
+                self.accept(protocol, route, caller, message, &answer.metadata, observed)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        let (result, announcement) = match accepted {
+            Ok((value, announcement)) => (Ok(value), announcement),
+            Err(error) => (Err(error), None),
+        };
         Exchange {
             result,
-            code: attempt.code.take(),
-            announcement: attempt.announcement.take(),
+            code: class.code,
+            announcement,
         }
     }
-    async fn execute_once_inner(
+    /// Sends the request and waits for the whole answer. Beside it, the Master version that the
+    /// request stated.
+    async fn send(
         &self,
         protocol: &ProtocolBundle,
         route: &str,
         input: Value,
-        auth: Option<&Auth>,
+        caller: Caller<'_>,
         deadline: tokio::time::Instant,
         attempt: &mut UpstreamAttempt<'_>,
-    ) -> Result<Value, AppError> {
+    ) -> Result<(RawAnswer, Option<String>), AppError> {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(AppError::Timeout);
         }
         let encoded = protocol.encode(route, input)?;
-        let versions = self.version_headers(route).await;
-        let request = self.request(route, &encoded, remaining, &versions, auth)?;
-        attempt.sent = true;
-        let response = match self.http.request(request).await {
-            Ok(response) => response,
-            Err(error) => {
-                let error = transport::classify(error);
-                attempt.fault(&error);
-                return Err(error);
-            }
-        };
-        let grpc = classify::is_grpc(&response);
-        let mut metadata = response.headers().clone();
-        let bytes = self
-            .receive(response.into_body(), &mut metadata, attempt)
-            .await?;
-        let status = classify::grpc_status(&metadata);
-        attempt.code = application_code(&metadata);
-        let code = attempt.code.as_deref();
-        attempt.outcome = Some(Some(classify::path_outcome(grpc, status, code)));
-        let cdn = self
-            .observe(&metadata, status, versions.master.as_deref())
-            .await;
-        let message = classify::message(grpc, status, code, &metadata, &bytes)?;
-        let mut value = protocol.decode(route, message)?;
-        if route == WHOAMI
-            && value.get("playerId").and_then(Value::as_str) != auth.map(|a| a.player_id.as_str())
-        {
-            return Err(AppError::Protocol);
-        }
-        if route == SERVER_LIST {
-            normalize_servers(&protocol.pool, &mut value);
-        }
-        if route == VERSION {
-            let maintenance = code == Some(UNDER_MAINTENANCE);
-            let announcement = self
-                .adopt_version(&value, &metadata, cdn, maintenance)
-                .await?;
-            attempt.announcement = Some(announcement);
-        }
-        self.promote_snapshot(&metadata, &protocol.status.version)
-            .await;
-        Ok(value)
+        let kind = RpcKind::of(route);
+        let versions = self.state.lock().await.version().headers(kind);
+        let request = self.request(route, &encoded, remaining, &versions, caller)?;
+        attempt.sent();
+        let response = self.http.request(request).await.map_err(|error| {
+            let error = transport::classify(error);
+            attempt.fault(&error);
+            error
+        })?;
+        let answer = self.receive(response, attempt).await?;
+        Ok((answer, versions.master))
     }
-    /// The body of an answer. Its trailers are added to `metadata`.
     async fn receive(
         &self,
-        mut body: Incoming,
-        metadata: &mut HeaderMap,
+        response: Response<Incoming>,
         attempt: &mut UpstreamAttempt<'_>,
-    ) -> Result<Vec<u8>, AppError> {
-        let mut bytes = Vec::new();
+    ) -> Result<RawAnswer, AppError> {
+        let (head, mut body) = response.into_parts();
+        let mut answer = RawAnswer {
+            http_status: head.status,
+            content_type: head.headers.get("content-type").cloned(),
+            metadata: head.headers,
+            body: Vec::new(),
+        };
         while let Some(frame) = body.frame().await {
             let Ok(frame) = frame else {
                 attempt.fault(&AppError::Transport);
                 return Err(AppError::Transport);
             };
             if let Some(data) = frame.data_ref() {
-                if bytes.len().saturating_add(data.len())
+                if answer.body.len().saturating_add(data.len())
                     > self.settings.upstream.max_response_bytes
                 {
                     // The route's own limit, not a path fault.
-                    attempt.outcome = Some(None);
+                    attempt.over(None);
                     return Err(AppError::Protocol);
                 }
-                bytes.extend_from_slice(data);
+                answer.body.extend_from_slice(data);
             }
             if let Some(trailers) = frame.trailers_ref() {
-                metadata.extend(trailers.clone());
+                answer.metadata.extend(trailers.clone());
             }
         }
-        Ok(bytes)
+        Ok(answer)
+    }
+    /// Decodes a successful answer, checks it and takes over the versions and the snapshot that it
+    /// announces.
+    async fn accept(
+        &self,
+        protocol: &ProtocolBundle,
+        route: &str,
+        caller: Caller<'_>,
+        message: &[u8],
+        metadata: &HeaderMap,
+        observed: Observed,
+    ) -> Result<(Value, Option<Announcement>), AppError> {
+        let mut value = protocol.decode(route, message)?;
+        if route == WHOAMI
+            && value.get("playerId").and_then(Value::as_str)
+                != caller.player().map(|auth| auth.player_id.as_str())
+        {
+            return Err(AppError::Protocol);
+        }
+        if route == SERVER_LIST {
+            normalize_servers(&protocol.pool, &mut value);
+        }
+        let announcement = if route == VERSION {
+            Some(self.adopt_version(&value, metadata, observed).await?)
+        } else {
+            None
+        };
+        self.promote_snapshot(metadata, &protocol.status.version)
+            .await;
+        Ok((value, announcement))
     }
 }

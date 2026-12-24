@@ -40,10 +40,10 @@ impl GameClient {
             return Ok(None);
         };
         let state = self.state.lock().await;
-        if state.observation.maintenance {
+        if state.maintenance() {
             return Ok(None);
         }
-        let master = state.observation.master_version.clone();
+        let master = state.version().master().map(str::to_owned);
         drop(state);
         let generation = self
             .accounts

@@ -15,7 +15,7 @@ impl GameClient {
             .clone())
     }
     pub async fn observation(&self) -> Observation {
-        self.state.lock().await.observation.clone()
+        self.state.lock().await.observation()
     }
     pub fn account_status(&self) -> Result<Value, AppError> {
         let mut status = {

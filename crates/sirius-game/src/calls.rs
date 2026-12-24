@@ -1,15 +1,19 @@
 //! One logical call from its entry to its answer: the shared execution, admission, the version, the
 //! cache, the session and the RPC, all within one deadline.
-use crate::{client::GameClient, precheck::Precheck, rpc::Exchange, version::Announcement};
+use crate::{
+    client::GameClient,
+    precheck::Precheck,
+    rpc::{Caller, Exchange, RpcKind},
+    version::Announcement,
+};
 use chrono::Utc;
 use serde_json::{json, Value};
 use sirius_core::{
     error::AppError,
     future::BoxFuture,
     rpc::{
-        authenticated, strip_account_fields, target_not_found, ANNOUNCEMENT, ANNOUNCEMENTS,
-        CHALLENGE_RANKING, EVENT_RANKING, MUSIC_RANKING, PLAYER_DATA, ROUTES, SERVER_LIST, VERSION,
-        WHOAMI,
+        strip_account_fields, target_not_found, ANNOUNCEMENT, ANNOUNCEMENTS, CHALLENGE_RANKING,
+        EVENT_RANKING, MUSIC_RANKING, PLAYER_DATA, ROUTES, SERVER_LIST, VERSION, WHOAMI,
     },
 };
 use std::sync::Arc;
@@ -148,6 +152,7 @@ impl GameClient {
         deadline: tokio::time::Instant,
     ) -> Result<Answer, AppError> {
         let family = self.settings.region.family();
+        let kind = RpcKind::of(route);
         let identity_only = family.logs_in_through_sdk() && route == WHOAMI;
         let result = async {
             let _permit = tokio::time::timeout_at(deadline, self.inflight.acquire())
@@ -163,7 +168,7 @@ impl GameClient {
             }) {
                 return Err(AppError::PeerIdentityMismatch);
             }
-            let lease = if authenticated(route) {
+            let lease = if kind == RpcKind::Authenticated {
                 Some(
                     self.accounts
                         .lock()
@@ -193,7 +198,7 @@ impl GameClient {
                     .map_err(|_| AppError::ProtocolDefinition)?
                     .clone();
                 if !identity_only {
-                    self.ensure_version(&protocol, route, &mut path_ticket, deadline)
+                    self.ensure_version(&protocol, kind, &mut path_ticket, deadline)
                         .await?;
                 }
                 let cache_key = self
@@ -274,21 +279,20 @@ impl GameClient {
                     self.admit_path(&mut path_ticket)?;
                 }
                 let auth = match account {
-                    Some(a) if authenticated(route) => {
-                        Some(self.account_auth(&protocol, a, deadline).await?)
-                    }
-                    _ => None,
+                    Some(a) => Some(self.account_auth(&protocol, a, deadline).await?),
+                    None => None,
                 };
                 if identity_only {
                     let auth = auth.ok_or(AppError::AccountUnavailable)?;
                     return Ok(json!({ "playerId": auth.player_id }).into());
                 }
-                account_attempted = authenticated(route);
+                let caller = auth.as_ref().map_or(Caller::Anyone, Caller::Player);
+                account_attempted = lease.is_some();
                 if route == PLAYER_DATA && family.answers_whoami() {
                     // The identity check reports its own application code, so a version signal
                     // on it does not count against the account.
                     let Exchange { result, code, .. } = self
-                        .execute_once(&protocol, WHOAMI, json!({}), auth.as_ref(), deadline)
+                        .execute_once(&protocol, WHOAMI, json!({}), caller, deadline)
                         .await;
                     if let Err(error) = result {
                         if let Some(lease) = &lease {
@@ -298,10 +302,10 @@ impl GameClient {
                         return Err(error);
                     }
                 }
-                let answered = if authenticated(route) {
+                let answered = if kind == RpcKind::Authenticated {
                     // Authenticated reads are never replayed.
                     let mut answered = self
-                        .execute_once(&protocol, route, input, auth.as_ref(), deadline)
+                        .execute_once(&protocol, route, input, caller, deadline)
                         .await;
                     let code = answered.code.as_deref();
                     if target_not_found(family, route, &answered.result, code) {
@@ -312,7 +316,7 @@ impl GameClient {
                     }
                     answered
                 } else {
-                    self.execute(&protocol, route, input, None, deadline).await
+                    self.execute(&protocol, route, input, deadline).await
                 };
                 if account_attempted {
                     if let Some(lease) = &lease {
@@ -356,10 +360,7 @@ impl GameClient {
             result,
             Err(AppError::Timeout | AppError::Transport | AppError::Protocol)
         ) {
-            let mut s = self.state.lock().await;
-            s.snapshot_stale = true;
-            s.observation.grpc_status = None;
-            s.observation.observed_at = Some(Utc::now());
+            self.state.lock().await.unanswered(Utc::now());
         }
         result
     }

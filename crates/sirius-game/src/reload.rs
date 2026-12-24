@@ -4,7 +4,6 @@ use crate::{accounts::Pool, client::GameClient};
 use chrono::Utc;
 use serde_json::Value;
 use sirius_core::error::AppError;
-use sirius_internal::observation::Observation;
 use sirius_protocol::{compatible, ProtocolBundle, ProtocolStatus};
 use std::sync::Arc;
 
@@ -40,12 +39,7 @@ impl GameClient {
             .protocol
             .write()
             .map_err(|_| AppError::ProtocolDefinition)? = Arc::new(candidate);
-        state.observation = Observation::default();
-        state.global_version = None;
-        state.version_fresh_until = None;
-        state.version_suspect = false;
-        state.version_retry_at = None;
-        state.snapshot_stale = true;
+        state.protocol_replaced();
         Ok(status)
     }
     pub async fn reload_accounts(&self) -> Result<Value, AppError> {

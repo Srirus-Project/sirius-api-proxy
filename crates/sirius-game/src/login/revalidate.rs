@@ -91,21 +91,12 @@ impl GameClient {
             .ok_or(AppError::UpstreamUnavailable)?;
         g.state().attempts.push_back(now);
         let base = g.sdk.base().unwrap_or_else(|| g.identity.sdk.clone());
-        let mut attempt = UpstreamAttempt {
-            client: self,
-            sdk: true,
-            source: None,
-            deadline,
-            sent: true,
-            outcome: None,
-            code: None,
-            announcement: None,
-        };
+        let mut attempt = UpstreamAttempt::sdk(self, deadline);
         let outcome = tokio::time::timeout_at(deadline, sdk.cache_login(&g.identity.device, &base))
             .await
             .unwrap_or(Err(SdkError::Transport));
         g.sdk.completed();
-        attempt.outcome = Some(match &outcome {
+        attempt.over(match &outcome {
             Err(error) if error.transient() => Some(Outcome::Fault(error.code())),
             Err(SdkError::Config) => None,
             _ => Some(Outcome::Healthy),

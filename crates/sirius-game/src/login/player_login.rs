@@ -3,7 +3,7 @@ use super::{revalidate::sdk_refused, state::Session};
 use crate::{
     accounts::{Account, Auth},
     client::GameClient,
-    rpc::{header_value, Exchange},
+    rpc::{header_value, Caller, Exchange},
 };
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -102,14 +102,12 @@ impl GameClient {
             &g.identity.device,
             &self.settings.client_version,
         );
-        let login_auth = Auth {
-            account: account.name.clone(),
-            player_id: String::new(),
-            credential: String::new(),
-            bid: Some(sdk_account.uid.clone()),
+        let caller = Caller::Login {
+            account: &account.name,
+            bid: &sdk_account.uid,
         };
         let Exchange { result, code, .. } = self
-            .execute_once(protocol, PLAYER_LOGIN, request, Some(&login_auth), deadline)
+            .execute_once(protocol, PLAYER_LOGIN, request, caller, deadline)
             .await;
         let session = match &result {
             Ok(value) => parse_login(value),

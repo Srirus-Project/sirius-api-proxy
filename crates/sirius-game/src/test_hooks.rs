@@ -39,21 +39,12 @@ impl GameClient {
     #[cfg(test)]
     pub(crate) async fn age_version_for_test(&self, by: Duration) {
         let mut state = self.state.lock().await;
-        let back = |at: tokio::time::Instant| at.checked_sub(by).expect("monotonic clock");
-        state.version_fresh_until = state.version_fresh_until.map(back);
-        state.version_retry_at = state.version_retry_at.map(back);
+        state.version_for_test().age_for_test(by);
     }
     /// (time until the version is due for a refresh, suspect, retry window active).
     pub async fn version_state_for_test(&self) -> (Option<Duration>, bool, bool) {
         let state = self.state.lock().await;
-        let now = tokio::time::Instant::now();
-        (
-            state
-                .version_fresh_until
-                .map(|at| at.saturating_duration_since(now)),
-            state.version_suspect,
-            state.version_retry_at.is_some_and(|at| at > now),
-        )
+        state.version().for_test(tokio::time::Instant::now())
     }
     #[cfg(test)]
     pub(crate) fn cool_down_accounts_for_test(&self, duration: Duration) {

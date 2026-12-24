@@ -1,8 +1,8 @@
 //! The response cache in front of admission, and what a call reads from it later.
-use crate::{accounts::Account, client::GameClient, version::VersionNeed};
+use crate::{accounts::Account, client::GameClient, rpc::RpcKind, version::VersionNeed};
 use serde_json::Value;
 use sirius_cache::Cached;
-use sirius_core::rpc::{authenticated, strip_account_fields};
+use sirius_core::rpc::strip_account_fields;
 use sirius_protocol::ProtocolBundle;
 use std::sync::Arc;
 
@@ -41,14 +41,15 @@ impl GameClient {
             if expected_protocol.is_some_and(|expected| protocol.status.sha256 != expected) {
                 return Precheck::Skipped;
             }
+            let kind = RpcKind::of(route);
             // An age-only refresh keeps the current key, as for callers that do not wait for it.
             if !matches!(
-                self.version_need(route).await,
+                self.version_need(kind).await,
                 VersionNeed::Fresh | VersionNeed::Refresh { wait: false }
             ) {
                 return Precheck::Skipped;
             }
-            let (account, quarantined) = if authenticated(route) {
+            let (account, quarantined) = if kind == RpcKind::Authenticated {
                 let Ok(pool) = self.accounts.lock() else {
                     return Precheck::Skipped;
                 };

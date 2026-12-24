@@ -4,7 +4,6 @@ use crate::{
     accounts::{Account, Charge, Lease},
     client::GameClient,
     path_health::{Outcome, Ticket, Transition},
-    version::Announcement,
 };
 use serde_json::Value;
 use sirius_core::error::AppError;
@@ -14,38 +13,68 @@ use sirius_global_sdk::SdkError;
 /// abandoned at the logical deadline still counts as a timeout; one cancelled earlier, or never
 /// sent, counts for nothing.
 pub(crate) struct UpstreamAttempt<'a> {
-    pub(crate) client: &'a GameClient,
-    pub(crate) sdk: bool,
-    pub(crate) source: Option<String>,
-    pub(crate) deadline: tokio::time::Instant,
-    pub(crate) sent: bool,
-    /// Explicit outcome; `Some(None)` is neutral.
-    pub(crate) outcome: Option<Option<Outcome>>,
-    /// The response's `x-sirius-error-code` (only `[A-Z0-9_]`).
-    pub(crate) code: Option<String>,
-    pub(crate) announcement: Option<Announcement>,
+    client: &'a GameClient,
+    sdk: bool,
+    source: Option<&'a str>,
+    deadline: tokio::time::Instant,
+    progress: Progress,
 }
-impl UpstreamAttempt<'_> {
+enum Progress {
+    Unsent,
+    Sent,
+    /// Nothing more will happen. Without an outcome it says nothing about the path.
+    Over(Option<Outcome>),
+}
+impl<'a> UpstreamAttempt<'a> {
+    /// A call to the game. `source` is the account that makes it, if it needs one.
+    pub(crate) fn game(
+        client: &'a GameClient,
+        source: Option<&'a str>,
+        deadline: tokio::time::Instant,
+    ) -> Self {
+        Self {
+            client,
+            sdk: false,
+            source,
+            deadline,
+            progress: Progress::Unsent,
+        }
+    }
+    /// An SDK request that is sent right now.
+    pub(crate) fn sdk(client: &'a GameClient, deadline: tokio::time::Instant) -> Self {
+        Self {
+            client,
+            sdk: true,
+            source: None,
+            deadline,
+            progress: Progress::Sent,
+        }
+    }
+    pub(crate) fn sent(&mut self) {
+        self.progress = Progress::Sent;
+    }
     pub(crate) fn fault(&mut self, error: &AppError) {
-        self.outcome = Some(Some(Outcome::Fault(error.code())));
+        self.over(Some(Outcome::Fault(error.code())));
+    }
+    pub(crate) fn over(&mut self, outcome: Option<Outcome>) {
+        self.progress = Progress::Over(outcome);
     }
 }
 impl Drop for UpstreamAttempt<'_> {
     fn drop(&mut self) {
-        let outcome = match self.outcome.take() {
-            Some(outcome) => outcome,
-            None if self.sent && tokio::time::Instant::now() >= self.deadline => {
+        let outcome = match self.progress {
+            Progress::Over(outcome) => outcome,
+            Progress::Sent if tokio::time::Instant::now() >= self.deadline => {
                 Some(Outcome::Fault(if self.sdk {
                     SdkError::Transport.code()
                 } else {
                     AppError::Timeout.code()
                 }))
             }
-            None => None,
+            Progress::Sent | Progress::Unsent => None,
         };
         if let Some(outcome) = outcome {
-            self.client
-                .record_path(self.sdk, self.source.as_deref(), outcome);
+            self.client.record_path(self.sdk, self.source, outcome);
         }
     }
 }

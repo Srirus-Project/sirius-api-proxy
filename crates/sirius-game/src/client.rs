@@ -20,7 +20,7 @@ use crate::{
     login::sdk_client,
     path_health::PathHealth,
     settings::GameSettings,
-    state::State,
+    state::{Cdn, State},
     transport::{http_client, HttpClient},
 };
 use sirius_cache::Cache;
@@ -110,10 +110,12 @@ impl GameClient {
             .iter()
             .filter_map(|(root, name)| secret(name).ok().map(|s| (root.clone(), s)))
             .collect::<BTreeMap<_, _>>();
-        let state = State::new(
-            settings.default_cdn_root.clone(),
-            cdn_secrets.contains_key(&settings.default_cdn_root),
-        );
+        let cdn = Cdn {
+            root: settings.default_cdn_root.clone(),
+            credential_valid: cdn_secrets.contains_key(&settings.default_cdn_root),
+        };
+        let max_age = Duration::from_secs(settings.upstream.version_max_age_seconds);
+        let state = State::new(settings.region.family(), max_age, cdn);
         let snapshot_http = settings
             .resource_snapshot
             .as_ref()
