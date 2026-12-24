@@ -13,3 +13,4 @@ mod packaging;
 mod performance;
 mod region_config;
 mod regions;
+mod services;
