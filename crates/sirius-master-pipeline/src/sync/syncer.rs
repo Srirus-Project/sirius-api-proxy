@@ -1,7 +1,7 @@
 //! One pass of the synchronization: pin, compare, load, verify, ask again, install.
 use super::{error::Fault, owner::Owner, Error, Settings};
 use crate::{
-    hub::PublicationHub,
+    hub::{self, PublicationHub},
     metrics::{Installed, Meter, Sink},
     status::{Cause, Failure, Outcome, Position, Progress, Step},
 };
@@ -71,7 +71,7 @@ impl Syncer {
             return Err(AppError::Config("invalid Master sync scope or output"));
         }
         let progress = match &hub {
-            Some(_) => Progress::of(Meter::new(scope.region, "master_sync")),
+            Some(_) => Progress::of(Meter::new(scope.region, hub::Worker::Sync.name())),
             None => Progress::default(),
         };
         Ok(Arc::new(Self {

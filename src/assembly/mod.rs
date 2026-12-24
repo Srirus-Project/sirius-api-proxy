@@ -28,6 +28,7 @@ use sirius_http::{
     listener::{LoadedTls, TlsConfig},
     metrics::router as metrics_router,
 };
+use sirius_internal::health::Probes;
 use sirius_master::admission::Gate;
 use sirius_registry::Program;
 use sirius_telemetry::metrics::Recorder;
@@ -99,7 +100,8 @@ impl DeploymentConfig {
         }
         if let Some(health) = process.region_health {
             // The answer is about all regions, and each of their operators may have it.
-            health.open(&mut routes, probes, internal);
+            let probes = Probes::from_iter(probes);
+            health.open(&mut routes, move || probes.clone().document(), internal);
         }
         if let Some((token, reader)) = metrics {
             let scrape = metrics::scrape(reader, refreshes);

@@ -17,7 +17,7 @@ use sirius_http::{
     listener::LoadedTls,
     metrics::{self, Scrape},
 };
-use sirius_internal::paths;
+use sirius_internal::{health::Probes, paths};
 use sirius_master::admission::Gate;
 use std::{net::SocketAddr, sync::Arc};
 
@@ -79,13 +79,10 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
     };
     if let Some(health) = config.region_health {
         let probe = region_health::probe(owner.clone());
+        let probes = Probes::from_iter([(config.scope.region.name(), probe)]);
         let tokens = secrets.internal.iter();
         let tokens = tokens.map(|tokens| tokens.full().to_owned()).collect();
-        health.open(
-            &mut routes,
-            vec![(config.scope.region.name(), probe)],
-            tokens,
-        );
+        health.open(&mut routes, move || probes.clone().document(), tokens);
     }
     if let Some(owner) = &owner {
         let tokens = secrets.internal.ok_or_else(invalid)?;

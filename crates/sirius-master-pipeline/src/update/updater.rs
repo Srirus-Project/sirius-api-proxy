@@ -1,7 +1,7 @@
 //! One pass of the update: ask, compare, load, verify, ask again, install.
 use super::{backoff::Backoff, download::Cdn, Settings, UpdateError};
 use crate::{
-    hub::PublicationHub,
+    hub::{self, PublicationHub},
     metrics::{Installed, Meter, Sink},
     status::{Cause, Failure, Outcome, Position, Progress, Step},
     target::{MasterTarget, MasterTargetSource},
@@ -64,7 +64,7 @@ impl MasterUpdater {
             output: directory,
             region,
             interval: Duration::from_secs(policy.interval_seconds),
-            progress: Mutex::new(Progress::of(Meter::new(region, "master_update"))),
+            progress: Mutex::new(Progress::of(Meter::new(region, hub::Worker::Update.name()))),
             files: Sink::files(region),
             deadline: Duration::from_secs(policy.network.update_timeout_seconds),
             retention,

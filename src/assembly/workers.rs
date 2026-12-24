@@ -7,7 +7,11 @@ use sirius_core::region::Region;
 use sirius_dispatch::worker as dispatch;
 use sirius_game::{keepalive, GameClient};
 use sirius_master_pipeline::{
-    database_stage, git_stage, hub::PublicationHub, notify, sync::Syncer, update::MasterUpdater,
+    database_stage, git_stage,
+    hub::{self, PublicationHub},
+    notify,
+    sync::Syncer,
+    update::MasterUpdater,
 };
 use sirius_registry::{Notifier, Owner};
 use std::{error::Error, future::Future, sync::Arc};
@@ -103,10 +107,10 @@ impl WorkerSet {
             database_publishers,
         } = self;
         let mut tasks = Vec::new();
-        tasks.extend(spawn_all("master_update", updaters, |w| {
+        tasks.extend(spawn_all(hub::Worker::Update.name(), updaters, |w| {
             w.run(stopping.clone())
         }));
-        tasks.extend(spawn_all("master_sync", syncers, |w| {
+        tasks.extend(spawn_all(hub::Worker::Sync.name(), syncers, |w| {
             w.run(stopping.clone())
         }));
         tasks.extend(spawn_all("asset_dispatch", asset_dispatchers, |w| {
@@ -115,15 +119,17 @@ impl WorkerSet {
         tasks.extend(spawn_all("master_notify", notifiers, |w| {
             w.run(stopping.clone())
         }));
-        tasks.extend(spawn_all("master_git", git_publishers, |w| {
+        tasks.extend(spawn_all(hub::Worker::Git.name(), git_publishers, |w| {
             w.run(stopping.clone())
         }));
         tasks.extend(spawn_all("sdk_keepalive", sdk_keepalives, |w| {
             w.run(stopping.clone())
         }));
-        tasks.extend(spawn_all("master_database", database_publishers, |w| {
-            w.run(stopping.clone())
-        }));
+        tasks.extend(spawn_all(
+            hub::Worker::Database.name(),
+            database_publishers,
+            |w| w.run(stopping.clone()),
+        ));
         tasks
     }
 }

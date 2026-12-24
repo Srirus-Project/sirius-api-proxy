@@ -1,7 +1,7 @@
 //! Publishes the installed snapshot to Git: the section `master_git` and its worker. A failure never
 //! changes the installed snapshot.
 use crate::{
-    hub::PublicationHub,
+    hub::{self, PublicationHub},
     metrics::{Meter, Sink},
     reconciler::{reconcile, PublicationStage},
     section::{needs_directory, NO_MASTER},
@@ -107,7 +107,7 @@ impl Worker {
             directory,
         } = settings;
         policy.validate(scope.region, Some(&directory))?;
-        let meter = Meter::new(scope.region, "master_git");
+        let meter = Meter::new(scope.region, hub::Worker::Git.name());
         let sink = Sink::git(scope.region);
         Ok(Self {
             config: policy,

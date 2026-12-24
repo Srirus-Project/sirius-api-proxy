@@ -24,6 +24,18 @@ pub enum Worker {
     Git,
     Database,
 }
+impl Worker {
+    /// As the log, the metrics and the documents about the health call it: the name of its section in
+    /// the configuration.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Update => "master_update",
+            Self::Sync => "master_sync",
+            Self::Git => "master_git",
+            Self::Database => "master_database",
+        }
+    }
+}
 
 /// What is known about a worker before it reports.
 fn unreported(present: bool) -> StatusDocument {

@@ -2,7 +2,7 @@
 //! the part that does the work; here is only which reason it gives.
 use crate::RegionState;
 use sirius_dispatch::control::Control;
-use sirius_http::health::regions::{Passes, Reason, Region};
+use sirius_internal::health::{Passes, Reason, Region};
 use sirius_master_pipeline::hub::Worker;
 
 impl RegionState {
@@ -11,17 +11,16 @@ impl RegionState {
         let mut region = Region::default();
         self.game(&mut region).await;
         for (worker, tally) in self.hub.tallies() {
-            let (name, reason) = match worker {
-                Worker::Update => ("master_update", Reason::MasterUpdateFailing),
-                Worker::Sync => ("master_sync", Reason::MasterSyncFailing),
-                Worker::Git => ("master_git", Reason::MasterPublicationFailing),
-                Worker::Database => ("master_database", Reason::MasterPublicationFailing),
+            let reason = match worker {
+                Worker::Update => Reason::MasterUpdateFailing,
+                Worker::Sync => Reason::MasterSyncFailing,
+                Worker::Git | Worker::Database => Reason::MasterPublicationFailing,
             };
             let passes = Passes {
                 consecutive_failures: tally.consecutive_failures,
                 last_success_at: tally.last_success_at,
             };
-            region.worker(name, passes, reason);
+            region.worker(worker.name(), passes, reason);
         }
         if let Some(dispatcher) = dispatcher {
             dispatch(&mut region, dispatcher);

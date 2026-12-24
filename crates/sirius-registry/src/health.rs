@@ -2,8 +2,8 @@
 //! source goes, and how the publication. A registry without an owner only serves what is there, so
 //! nothing is observed.
 use crate::owner::Owner;
-use sirius_http::health::regions::{Passes, Probe, Reason, Region};
-use sirius_master_pipeline::status::Tally;
+use sirius_internal::health::{Passes, Probe, Reason, Region};
+use sirius_master_pipeline::{hub::Worker, status::Tally};
 use std::sync::Arc;
 
 pub(crate) fn probe(owner: Option<Arc<Owner>>) -> Probe {
@@ -20,7 +20,7 @@ fn region(owner: &Owner) -> Region {
     region.succeeded(publication.last_success_at);
     if owner.has_source() {
         let sync = passes(tallies.sync);
-        region.worker("master_sync", sync, Reason::MasterSyncFailing);
+        region.worker(Worker::Sync.name(), sync, Reason::MasterSyncFailing);
     }
     let reason = Reason::MasterPublicationFailing;
     region.worker("master_publication", publication, reason);

@@ -1,7 +1,7 @@
 //! Publishes the installed snapshot to PostgreSQL: the section `master_database` and its worker. A
 //! failure never changes the installed snapshot and never stops another publisher.
 use crate::{
-    hub::PublicationHub,
+    hub::{self, PublicationHub},
     metrics::{Meter, Sink},
     reconciler::{reconcile, PublicationStage},
     section::{needs_directory, NO_MASTER},
@@ -65,7 +65,7 @@ impl Worker {
             directory,
         } = settings;
         policy.validate(scope.region, Some(&directory))?;
-        let meter = Meter::new(scope.region, "master_database");
+        let meter = Meter::new(scope.region, hub::Worker::Database.name());
         let sink = Sink::database(scope.region);
         Ok(Self {
             config: policy,

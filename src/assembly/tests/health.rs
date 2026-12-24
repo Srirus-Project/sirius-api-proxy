@@ -14,6 +14,7 @@ use axum::Router;
 use serde_json::json;
 use sirius_core::region::Region;
 use sirius_http::health::regions::{self, Access};
+use sirius_internal::health::{Probe, Probes};
 use sirius_master::fixtures::{master_fixture, remote_master_manifest};
 use sirius_testkit::{
     cdn::{cdn_fixture, cdn_reply},
@@ -151,11 +152,12 @@ async fn updates_that_keep_failing_degrade_a_region_until_one_succeeds() {
     let region = api_region(&game, cfg.clone());
     let updater = master_updater(&cfg, &region).unwrap();
     let state = Arc::new(region.state);
-    let probe: regions::Probe = Arc::new(move || {
+    let probe: Probe = Arc::new(move || {
         let state = state.clone();
         Box::pin(async move { state.health(None).await })
     });
-    let app = regions::router(vec![("jp", probe)], None);
+    let probes = Probes::from_iter([("jp", probe)]);
+    let app = regions::router(move || probes.clone().document(), None);
     for (failures, status) in [(1, "ok"), (2, "ok"), (3, "degraded"), (0, "ok")] {
         assert_eq!(updater.update_once().await.is_ok(), failures == 0);
         let (_, document) = get_json(&app, PATH, "").await;

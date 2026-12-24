@@ -12,8 +12,8 @@ use sirius_core::{
 };
 use sirius_game::{GameClient, GameSettings};
 use sirius_global_sdk::SdkSessions;
-use sirius_http::{endpoints::Routes, health::regions::Probe};
-use sirius_internal::paths;
+use sirius_http::endpoints::Routes;
+use sirius_internal::{health::Probe, paths};
 use sirius_master::admission::Gate;
 use sirius_master_pipeline::hub::PublicationHub;
 use std::{error::Error, fmt, sync::Arc};

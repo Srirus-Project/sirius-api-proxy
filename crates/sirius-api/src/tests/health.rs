@@ -11,6 +11,7 @@ use sirius_dispatch::{
     outbox::Outbox,
 };
 use sirius_http::health::regions;
+use sirius_internal::health::{Probe, Probes};
 use sirius_master::admission::Gate;
 use sirius_master_pipeline::hub::Workers;
 use sirius_testkit::http::get_json;
@@ -21,11 +22,12 @@ const NOON: &str = "2026-12-25T12:00:00Z";
 /// The answer for a service that has only this region.
 async fn shown(region: &ServedRegion, dispatcher: Option<&Control>) -> Value {
     let health = region.state.health(dispatcher).await;
-    let probe: regions::Probe = Arc::new(move || {
+    let probe: Probe = Arc::new(move || {
         let health = health.clone();
         Box::pin(async move { health })
     });
-    let app = regions::router(vec![("jp", probe)], None);
+    let probes = Probes::from_iter([("jp", probe)]);
+    let app = regions::router(move || probes.clone().document(), None);
     let (status, document) = get_json(&app, "/health/regions", "").await;
     assert_eq!(status, 200);
     document["regions"]["jp"].clone()
