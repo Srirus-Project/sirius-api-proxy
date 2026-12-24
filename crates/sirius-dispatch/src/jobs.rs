@@ -204,7 +204,7 @@ impl Client {
             })?;
         let job: Job = serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
         if job.request != *request
-            || uuid::Uuid::parse_str(&job.id).is_err()
+            || !canonical_uuid(&job.id)
             || (job.status != Status::Completed && job.outcome.is_some())
         {
             return Err(Error::Protocol);
@@ -221,7 +221,7 @@ impl Client {
                 || outcome
                     .publication_id
                     .as_ref()
-                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+                    .is_some_and(|id| !canonical_uuid(id))
                 || (outcome.publication_id.is_some() && outcome.export.is_none())
             {
                 return Err(Error::Protocol);

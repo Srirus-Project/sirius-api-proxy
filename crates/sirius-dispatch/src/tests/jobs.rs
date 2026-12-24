@@ -125,6 +125,13 @@ async fn asset_job_transport_validates_identity_auth_and_bounded_responses() {
         client.submit(&request, "key-1").await,
         Err(Error::Protocol)
     ));
+    // The ledger could not hold this form of an ID.
+    state.lock().unwrap().1 = queued.clone();
+    state.lock().unwrap().1["id"] = "{00000000-0000-4000-8000-0000000000AA}".into();
+    assert!(matches!(
+        client.submit(&request, "key-1").await,
+        Err(Error::Protocol)
+    ));
     for status in [302, 401, 404, 409, 429, 503] {
         *state.lock().unwrap() = (
             axum::http::StatusCode::from_u16(status).unwrap(),

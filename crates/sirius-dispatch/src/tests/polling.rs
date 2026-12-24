@@ -134,6 +134,26 @@ async fn an_accepted_job_completes_or_waits_for_the_next_pass() {
     }
 }
 
+/// The ledger holds IDs in one form only. Another form ends the delivery, not the worker.
+#[tokio::test]
+async fn an_id_in_another_form_makes_the_answer_invalid() {
+    let publication = "00000000-0000-4000-8000-0000000000aa";
+    for (id, expected) in [
+        (publication.to_owned(), None),
+        (publication.to_uppercase(), Some("invalid_job_response")),
+        (publication.replace('-', ""), Some("invalid_job_response")),
+    ] {
+        let mut outcome = outcome();
+        outcome["publication_id"] = id.as_str().into();
+        let (state, _) = poll(200, |key| completed(key, outcome)).await;
+        let code = match &state {
+            State::Failed { code, .. } => Some(code.as_str()),
+            _ => None,
+        };
+        assert_eq!(code, expected, "{id}");
+    }
+}
+
 /// Nothing is sent for a target that the configuration no longer has, whatever the state is.
 #[tokio::test]
 async fn a_delivery_without_its_target_is_given_up() {
