@@ -1,6 +1,9 @@
 //! Publishes the installed snapshot to Git: the section `master_git` and its worker. A failure never
 //! changes the installed snapshot.
-use crate::hub::PublicationHub;
+use crate::{
+    hub::PublicationHub,
+    reconciler::{reconcile, PublicationStage},
+};
 use serde::Deserialize;
 use serde_json::json;
 use sirius_core::{error::AppError, region::Region, scope::Scope};
@@ -10,6 +13,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tokio::sync::watch;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -161,14 +165,20 @@ impl Worker {
         }
         result
     }
-    pub async fn run(mut self, mut stop: tokio::sync::watch::Receiver<bool>) {
-        loop {
-            if *stop.borrow() {
-                break;
-            }
-            tokio::select! { biased; _=stop.changed()=>break, _=self.update_once()=>{} }
-            tokio::select! { biased; _=stop.changed()=>break, _=self.hub.installed_for_git()=>{}, _=tokio::time::sleep(Duration::from_secs(self.config.interval_seconds))=>{} }
-        }
+    pub async fn run(self, stop: watch::Receiver<bool>) {
+        let interval = Duration::from_secs(self.config.interval_seconds);
+        reconcile(self, interval, stop).await;
+    }
+}
+impl PublicationStage for Worker {
+    async fn pass(&mut self) {
+        // The status and the log have the result already.
+        let _ = self.update_once().await;
+    }
+    async fn woken(&self) {
+        self.hub.installed_for_git().await;
+    }
+    fn stopped(&mut self) {
         self.hub
             .record_git(json!({"status":"stopped","last_success":self.last_success}));
     }

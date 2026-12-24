@@ -40,6 +40,6 @@ sirius-testkit.workspace = true
 axum.workspace = true
 bytes.workspace = true
 futures.workspace = true
-tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 url.workspace = true
 yaml_serde.workspace = true

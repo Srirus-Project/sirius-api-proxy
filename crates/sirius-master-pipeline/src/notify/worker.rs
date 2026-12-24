@@ -1,9 +1,13 @@
 //! Announces the installed snapshot at the start, after every installation and in its interval.
 use super::{Error, Settings, Targets};
-use crate::hub::PublicationHub;
+use crate::{
+    hub::PublicationHub,
+    reconciler::{reconcile, PublicationStage},
+};
 use sirius_core::{error::AppError, scope::Scope};
 use sirius_master::published::{manifest, PublishedManifest};
 use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::watch;
 
 pub struct Worker {
     targets: Targets,
@@ -43,24 +47,20 @@ impl Worker {
         .map_err(|_| Error::Delivery)??;
         self.targets.deliver(&hash).await
     }
-    pub async fn run(mut self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
-        loop {
-            if *shutdown.borrow() {
-                break;
-            }
-            tokio::select! {
-                biased;
-                _ = shutdown.changed() => break,
-                result = self.reconcile() => {
-                    if result.is_err() { tracing::warn!("Master notification reconciliation incomplete; retrying on next interval"); }
-                }
-            }
-            tokio::select! {
-                biased;
-                _ = shutdown.changed() => break,
-                _ = self.hub.installed_for_notices() => {},
-                _ = tokio::time::sleep(self.interval) => {},
-            }
+    pub async fn run(self, shutdown: watch::Receiver<bool>) {
+        let interval = self.interval;
+        reconcile(self, interval, shutdown).await;
+    }
+}
+impl PublicationStage for Worker {
+    async fn pass(&mut self) {
+        if self.reconcile().await.is_err() {
+            tracing::warn!(
+                "Master notification reconciliation incomplete; retrying on next interval"
+            );
         }
+    }
+    async fn woken(&self) {
+        self.hub.installed_for_notices().await;
     }
 }
