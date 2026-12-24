@@ -462,7 +462,7 @@ fn multi_region_master_publishers_validate_with_distinct_state() {
     for (name, c) in &multi.regions {
         let update = c.master_update.as_ref().unwrap();
         let git = c.master_git.as_ref().unwrap();
-        assert_eq!(git.layout, crate::master_git::Layout::IndentedRoot);
+        assert_eq!(git.layout, sirius_master_git::Layout::IndentedRoot);
         assert_eq!(git.branch, "main");
         let repository = name.as_str();
         assert_eq!(

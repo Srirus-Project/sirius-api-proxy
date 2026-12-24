@@ -7,8 +7,8 @@ pub(crate) use builders::{
     config::*, dispatch::*, global, http::*, master::*, peer::*, producer::*, registry::*,
 };
 pub(crate) use sirius_testkit::{
-    cdn::*, files::*, game_server::*, git::*, http::*, locks::*, peer::*, protocol::*, proxy::*,
-    replies::*, sdk, tls::*,
+    cdn::*, files::*, game_server::*, git::*, http::*, locks::*, peer::*, protocol::*, replies::*,
+    sdk,
 };
 
 /// The testkit cannot ask the program for its defaults, so it repeats them.

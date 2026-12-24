@@ -1,7 +1,8 @@
 //! The resource snapshot that the asset updater reads. It rejects unknown fields.
 
 use super::samples;
-use crate::{region::Region, resources::ResourceSnapshot};
+use crate::region::Region;
+use sirius_internal::snapshot::ResourceSnapshot;
 
 /// The updater compares `client_version` and `protocol_version` with its own configuration, so
 /// their names and places are pinned like every other field.

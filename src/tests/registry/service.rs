@@ -16,7 +16,7 @@ async fn registry_service_table_admission() {
     let _guard = BUNDLE_TEST_LOCK.lock().await;
     use crate::master_registry as registry;
     let (_root, _input, source, _) = registry_fixture();
-    let gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
+    let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
     let cfg = standalone_registry_config(source.clone());
     let app = prepare_registry_with(&cfg, gate.clone()).router;
     let manifest: registry::PublishedManifest = serde_json::from_slice(

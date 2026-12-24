@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 /// A proxy router over `registry_fixture()` whose table reads use `gate`.
 async fn table_admission_proxy(
-    gate: crate::master_admission::Gate,
+    gate: sirius_master::admission::Gate,
 ) -> (
     tempfile::TempDir,
     std::path::PathBuf,
@@ -44,7 +44,7 @@ const TABLE_ADMISSION_CURRENT: &str = "/api/v1/master-data/tables/MasterFixture"
 
 #[tokio::test]
 async fn master_table_admission_saturation_rejects_tables_but_serves_manifests() {
-    let gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
+    let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
     let (_root, snapshot, pinned, app, f) = table_admission_proxy(gate.clone()).await;
     let held = app
         .clone()
@@ -93,7 +93,7 @@ async fn master_table_admission_saturation_rejects_tables_but_serves_manifests()
 
 #[tokio::test]
 async fn master_table_admission_releases_on_304_error_and_disconnect() {
-    let gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
+    let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
     let (_root, snapshot, pinned, app, _f) = table_admission_proxy(gate.clone()).await;
     for path in [TABLE_ADMISSION_CURRENT, pinned.as_str()] {
         let (status, headers, _) = conditional_get(&app, path, "api", None).await;
@@ -143,7 +143,7 @@ async fn master_table_admission_releases_on_304_error_and_disconnect() {
 #[tokio::test]
 async fn master_table_admission_keeps_content_length() {
     use axum::body::HttpBody;
-    let gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
+    let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
     let (_root, _snapshot, pinned, app, _f) = table_admission_proxy(gate.clone()).await;
     let fixture = include_bytes!("../../../tests/fixtures/master-synthetic.json");
     for path in [TABLE_ADMISSION_CURRENT, pinned.as_str()] {
@@ -166,7 +166,7 @@ async fn master_table_admission_keeps_content_length() {
 
 #[tokio::test]
 async fn master_table_admission_waits_fifo_before_rejecting() {
-    let gate = crate::master_admission::Gate::new(1, Duration::from_secs(2));
+    let gate = sirius_master::admission::Gate::new(1, Duration::from_secs(2));
     let (_root, _snapshot, _pinned, app, _f) = table_admission_proxy(gate.clone()).await;
     let held = app
         .clone()
@@ -195,9 +195,9 @@ async fn master_table_admission_waits_fifo_before_rejecting() {
 
 #[tokio::test]
 async fn master_table_admission_cancelled_request_releases_permit() {
-    let gate = crate::master_admission::Gate::new(1, Duration::from_secs(2));
+    let gate = sirius_master::admission::Gate::new(1, Duration::from_secs(2));
     let (_root, _snapshot, pinned, app, _f) = table_admission_proxy(gate.clone()).await;
-    let released = |gate: crate::master_admission::Gate| async move {
+    let released = |gate: sirius_master::admission::Gate| async move {
         tokio::time::timeout(Duration::from_secs(2), async {
             while gate.available() != 1 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -243,7 +243,7 @@ async fn master_table_admission_cancelled_request_releases_permit() {
 /// connection stands in for the database, and records the free permits at each attempt.
 #[tokio::test]
 async fn master_database_table_admission_precedes_the_read() {
-    let gate = crate::master_admission::Gate::new(1, Duration::from_millis(200));
+    let gate = sirius_master::admission::Gate::new(1, Duration::from_millis(200));
     let database = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut connection = master_database_config();
     connection.port = database.local_addr().unwrap().port();

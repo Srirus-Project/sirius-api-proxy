@@ -2,14 +2,14 @@
 //! and as a token. The four callers have rules of their own, so each is asked separately.
 
 use crate::{
-    asset_jobs, master_notify,
+    master_notify,
     master_registry::Scope,
     master_sync, master_update, peer,
     peer_transport::{self, Policy},
     region::{Platform, Region},
-    resources,
     tests::support::standalone_syncer,
 };
+use sirius_dispatch::jobs;
 use sirius_testkit::env::TempEnv;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -74,11 +74,11 @@ fn query() -> peer::Request {
         operation: peer::Operation::Announcements { tab: 2 },
     }
 }
-fn job() -> asset_jobs::Request {
-    asset_jobs::Request {
+fn job() -> jobs::Request {
+    jobs::Request {
         region: Region::Jp,
         profile: "full".into(),
-        operation: asset_jobs::Operation::Update,
+        operation: jobs::Operation::Update,
     }
 }
 fn sync_policy(origin: &str, token_env: &str, regional_paths: bool) -> master_sync::Config {
@@ -215,7 +215,7 @@ async fn master_notifications_keep_their_bytes() {
 #[tokio::test]
 async fn asset_job_requests_keep_their_bytes() {
     let client = |origin: &str, agent| {
-        asset_jobs::Client::new(origin, "updater-token", true, 2_000)
+        jobs::Client::new(origin, "updater-token", true, 2_000)
             .unwrap()
             .with_user_agent(agent)
             .unwrap()
@@ -269,7 +269,7 @@ async fn cdn_downloads_keep_their_bytes() {
     ] {
         let (origin, request) = record().await;
         let url = format!("{origin}/asset/iOS/catalog_1.0.0.104.hash");
-        let hash = resources::fetch_catalog_hash(&http, &network, &url, basic).await;
+        let hash = sirius_game::fetch_catalog_hash(&http, &network, &url, basic).await;
         assert!(hash.is_err());
         let head: Vec<_> = ["GET /asset/iOS/catalog_1.0.0.104.hash HTTP/1.1"]
             .into_iter()
@@ -316,7 +316,7 @@ async fn errors(lengths: fn(usize) -> (Option<usize>, usize)) -> [String; 4] {
     let notify = target.unwrap().deliver(&"b".repeat(64)).await;
 
     let (origin, _) = answer(reply(202, 64 * 1024)).await;
-    let client = asset_jobs::Client::new(&origin, "token", true, 2_000);
+    let client = jobs::Client::new(&origin, "token", true, 2_000);
     let updater = client.unwrap().submit(&job(), "key-1").await;
     [
         peer.err().unwrap().to_string(),
@@ -372,7 +372,7 @@ fn accepted_origin(origin: &str, allow_http: bool) -> [bool; 4] {
         sync.validate().is_ok(),
         master_notify::Target::new(origin, "token", scope(Region::Jp), false, allow_http, 2_000)
             .is_ok(),
-        asset_jobs::Client::new(origin, "token", allow_http, 2_000).is_ok(),
+        jobs::Client::new(origin, "token", allow_http, 2_000).is_ok(),
     ]
 }
 
@@ -447,7 +447,7 @@ fn every_caller_accepts_the_same_tokens() {
             syncer.is_ok(),
             master_notify::Target::new(origin, token, scope(Region::Jp), false, false, 2_000)
                 .is_ok(),
-            asset_jobs::Client::new(origin, token, false, 2_000).is_ok(),
+            jobs::Client::new(origin, token, false, 2_000).is_ok(),
         ];
         assert_eq!(accepted, [expected; 4], "{token:?}");
     }

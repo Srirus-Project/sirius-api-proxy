@@ -7,7 +7,6 @@
 use super::{assert_recorded, contract_scope, master_store};
 use crate::{
     api,
-    master_admission::Gate,
     region_runtime::RegionRuntime,
     tests::support::{
         api_region, conditional_get, config, fixture, master_database_config,
@@ -15,6 +14,7 @@ use crate::{
     },
 };
 use serde_json::{json, Map, Value};
+use sirius_master::admission::Gate;
 use std::time::Duration;
 
 const RECORD: &str = "master-routes.json";

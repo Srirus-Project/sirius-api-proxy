@@ -3,11 +3,11 @@ use crate::{
     client::GameClient,
     client_auth::{self, Authenticator},
     error::AppError,
-    master_admission::Gate,
     master_database::{self, Reader},
     node_routing::{self, QueryService},
 };
 use sirius_core::scope::Scope;
+use sirius_master::admission::Gate;
 use sirius_master_pipeline::hub::{PublicationHub, Workers};
 use std::{
     path::{Path, PathBuf},

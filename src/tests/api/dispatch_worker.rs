@@ -83,8 +83,8 @@ fn dispatch_status_admin(worker: &crate::asset_dispatch::Worker) -> axum::Router
     )
 }
 
-fn dispatch_status_snapshot(resource_version: &str) -> crate::resources::ResourceSnapshot {
-    crate::resources::ResourceSnapshot {
+fn dispatch_status_snapshot(resource_version: &str) -> sirius_internal::snapshot::ResourceSnapshot {
+    sirius_internal::snapshot::ResourceSnapshot {
         schema_version: 2,
         region: crate::region::Region::Jp,
         environment: "release".into(),
@@ -303,10 +303,10 @@ async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
             key = store
                 .observe(crate::asset_outbox::Identity {
                     destination_sha256: "a".repeat(64),
-                    request: crate::asset_jobs::Request {
+                    request: sirius_dispatch::jobs::Request {
                         region: crate::region::Region::Jp,
                         profile: "full".into(),
-                        operation: crate::asset_jobs::Operation::Update,
+                        operation: sirius_dispatch::jobs::Operation::Update,
                     },
                     profile_revision: "1".into(),
                     environment: "release".into(),
@@ -477,7 +477,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     );
     assert_eq!(updater.submissions().len(), 1);
     // A delayed job that processed an older catalog must not complete the new identity.
-    let newer = crate::resources::ResourceSnapshot {
+    let newer = sirius_internal::snapshot::ResourceSnapshot {
         schema_version: 2,
         region: crate::region::Region::Jp,
         environment: "release".into(),

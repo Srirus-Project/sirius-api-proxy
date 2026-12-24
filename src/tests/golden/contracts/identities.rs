@@ -85,7 +85,7 @@ fn sdk_session_file_name_matches_the_independent_vector() {
     let vector = vector("sdk_session");
     let text = |name: &str| vector[name].as_str().unwrap().to_owned();
     let directory = tempfile::tempdir().unwrap();
-    let sessions = crate::sdk_session::SdkSessions::open(Some(directory.path())).unwrap();
+    let sessions = sirius_global_sdk::SdkSessions::open(Some(directory.path())).unwrap();
     let account = SdkAccount {
         uid: text("uid"),
         access_key: text("access_key"),

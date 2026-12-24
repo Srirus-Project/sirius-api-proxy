@@ -585,13 +585,13 @@ async fn master_sync_propagates_owner_asset_version_without_redownloading_tables
     assert_eq!(sync.update_once().await.unwrap()["action"], "unchanged");
     // A consumer can publish the indented layout from the propagated provenance.
     let state = consumer.path().join("git");
-    crate::master_git::commit_with_options(
+    sirius_master_git::commit_with_options(
         &consumer_root,
         &state,
         registry_scope(),
         &Default::default(),
-        &crate::master_git::Options {
-            layout: crate::master_git::Layout::IndentedRoot,
+        &sirius_master_git::Options {
+            layout: sirius_master_git::Layout::IndentedRoot,
             branch: "main".into(),
             ..Default::default()
         },

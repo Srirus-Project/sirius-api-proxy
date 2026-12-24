@@ -255,7 +255,7 @@ fn update(c: &crate::master_update::MasterUpdateConfig) -> Value {
     })
 }
 fn git(c: &crate::master_git_worker::Config) -> Value {
-    use crate::master_git::{CommitPolicy, Identity, Layout, Remote, Signing, SigningFormat};
+    use sirius_master_git::{CommitPolicy, Identity, Layout, Remote, Signing, SigningFormat};
     let identity = |c: &Identity| fields!(c, Identity { name, email });
     fields!(c, crate::master_git_worker::Config {
         commit = fields!(commit, CommitPolicy {

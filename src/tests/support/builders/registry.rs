@@ -1,11 +1,11 @@
 //! The standalone registry and what it serves.
 
 use crate::{
-    master_admission::Gate,
     registry_service::Prepared,
     tests::support::{master_sync_settings, registry_scope},
 };
 use serde_json::Value;
+use sirius_master::admission::Gate;
 use sirius_testkit::env::TempEnv;
 
 /// As `registry-serve` does it.

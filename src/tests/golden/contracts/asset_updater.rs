@@ -5,10 +5,10 @@ use super::{
     with_unknown_fields,
 };
 use crate::{
-    asset_jobs::{Client, Job, Operation, Request, Status},
     asset_outbox::{Outbox, State},
     tests::support::copy_tree,
 };
+use sirius_dispatch::jobs::{Client, Job, Operation, Request, Status};
 use std::collections::BTreeSet;
 
 const REQUESTS: &str = "asset-updater/requests.jsonl";

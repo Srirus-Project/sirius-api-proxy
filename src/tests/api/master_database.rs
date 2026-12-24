@@ -244,7 +244,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
                 .content_sha256,
         );
     }
-    let table_gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
+    let table_gate = sirius_master::admission::Gate::new(1, Duration::from_millis(50));
     let mut region = idle_region(&cfg);
     RegionRuntime::set_test_table_gate(&mut region, table_gate.clone());
     let app = api::router(region, "read".into(), "admin".into());

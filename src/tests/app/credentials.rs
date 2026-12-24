@@ -33,12 +33,12 @@ fn master_git_worker_rejects_credential_scope_reuse_and_invalid_configuration() 
     cfg.master_directory = Some(source);
     cfg.master_git = Some(crate::master_git_worker::Config {
         layout: Default::default(),
-        branch: crate::master_git::DEFAULT_BRANCH.into(),
+        branch: sirius_master_git::DEFAULT_BRANCH.into(),
         commit: Default::default(),
         state_directory: root.path().join("git"),
         interval_seconds: 10,
         timeout_seconds: 120,
-        remote: Some(crate::master_git::Remote {
+        remote: Some(sirius_master_git::Remote {
             proxy_url_env: None,
             url: "https://git.example/repo.git".into(),
             authorization_env: Some(name.clone()),
@@ -281,12 +281,12 @@ fn every_credential(root: &std::path::Path) -> (Vec<Config>, Vec<Credential>) {
         });
         c.master_git = Some(crate::master_git_worker::Config {
             layout: Default::default(),
-            branch: crate::master_git::DEFAULT_BRANCH.into(),
+            branch: sirius_master_git::DEFAULT_BRANCH.into(),
             commit: Default::default(),
             state_directory: root.join(region.name()).join("git"),
             interval_seconds: 10,
             timeout_seconds: 120,
-            remote: Some(crate::master_git::Remote {
+            remote: Some(sirius_master_git::Remote {
                 url: format!("https://git.example.invalid/{}.git", region.name()),
                 authorization_env: Some(variable("git", Form::Header)),
                 proxy_url_env: Some(variable("git proxy", Form::Url("http://git:"))),

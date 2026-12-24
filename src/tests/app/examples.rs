@@ -93,7 +93,7 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
         );
         assert_eq!(
             c.master_git.as_ref().unwrap().layout,
-            crate::master_git::Layout::IndentedRoot
+            sirius_master_git::Layout::IndentedRoot
         );
         assert!(c.accounts[0].global_identity_file.is_some() && c.global_login.is_some());
     }

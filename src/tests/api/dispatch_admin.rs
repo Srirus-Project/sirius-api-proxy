@@ -10,10 +10,10 @@ use tower::ServiceExt;
 #[tokio::test]
 async fn asset_dispatch_admin_pages_and_adopts_with_auth_and_durable_transitions() {
     use crate::{
-        asset_jobs::{Operation, Request as JobRequest},
         asset_outbox::{Identity, Outbox},
         region::Region,
     };
+    use sirius_dispatch::jobs::{Operation, Request as JobRequest};
     let dir = tempfile::tempdir().unwrap();
     let mut store = Outbox::open(dir.path(), 10).unwrap();
     let identity = Identity {
@@ -182,10 +182,10 @@ async fn asset_dispatch_admin_abandoned_commands_do_not_mutate_after_timeout() {
     let mut store = crate::asset_outbox::Outbox::open(dir.path(), 1).unwrap();
     let identity = crate::asset_outbox::Identity {
         destination_sha256: "a".repeat(64),
-        request: crate::asset_jobs::Request {
+        request: sirius_dispatch::jobs::Request {
             region: crate::region::Region::Jp,
             profile: "full".into(),
-            operation: crate::asset_jobs::Operation::Update,
+            operation: sirius_dispatch::jobs::Operation::Update,
         },
         profile_revision: "1".into(),
         environment: "release".into(),

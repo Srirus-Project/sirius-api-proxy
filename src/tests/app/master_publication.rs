@@ -33,7 +33,7 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
     cfg.master_directory = Some(source.clone());
     cfg.master_git = Some(crate::master_git_worker::Config {
         layout: Default::default(),
-        branch: crate::master_git::DEFAULT_BRANCH.into(),
+        branch: sirius_master_git::DEFAULT_BRANCH.into(),
         commit: Default::default(),
         state_directory: root.path().join("git"),
         interval_seconds: 86400,
@@ -231,7 +231,8 @@ async fn registry_notifications_wake_real_consumer_after_local_publication() {
 
 #[tokio::test]
 async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region() {
-    use crate::{master, master_git, master_registry as registry, master_sync, region::Region};
+    use crate::{master, master_registry as registry, master_sync, region::Region};
+    use sirius_master_git as master_git;
     for (index, region) in [Region::Hk, Region::En, Region::Kr].into_iter().enumerate() {
         let n = region.name();
         let root = tempfile::tempdir().unwrap();
