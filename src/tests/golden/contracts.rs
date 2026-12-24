@@ -15,6 +15,7 @@ mod master_documents;
 mod master_notification;
 mod master_postgres;
 mod master_routes;
+mod outbound;
 mod peer_executor;
 mod peer_wire;
 mod recorder;
