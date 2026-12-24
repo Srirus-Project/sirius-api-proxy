@@ -239,6 +239,7 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
             cache_hits = 3_u64,
             completed = 4_u64,
             cooldown_ms = 5_u64,
+            definition = "Synthetic",
             error_code = "synthetic_failure",
             event = "synthetic",
             failed = 6_u64,
@@ -247,6 +248,7 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
             listen = ?std::net::Ipv4Addr::LOCALHOST,
             new_player = false,
             node = "peer-1",
+            number = 9_i32,
             operation = Some("read"),
             profile = "default",
             region = "jp",
@@ -257,6 +259,7 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
             status = 503_u16,
             target = "a1b2",
             total = 8_usize,
+            wire_type = "varint",
             worker = "sdk_keepalive",
             "one {}", "event"
         );
@@ -271,11 +274,11 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
     };
     let fields = concat!(
         r#"{"account":"guest","attempt":1,"bytes":2,"cache_hits":3,"completed":4,"cooldown_ms":5,"#,
-        r#""error_code":"synthetic_failure","event":"synthetic","failed":6,"failover":true,"#,
-        r#""job_id":"job-1","listen":"127.0.0.1","message":"one event","new_player":false,"#,
-        r#""node":"peer-1","operation":"read","profile":"default","region":"jp","request_id":"id-1","#,
-        r#""route":"/servers","sdk_code":-7,"stage":"verify","status":503,"target":"a1b2","total":8,"#,
-        r#""worker":"sdk_keepalive"}"#,
+        r#""definition":"Synthetic","error_code":"synthetic_failure","event":"synthetic","failed":6,"#,
+        r#""failover":true,"job_id":"job-1","listen":"127.0.0.1","message":"one event","#,
+        r#""new_player":false,"node":"peer-1","number":9,"operation":"read","profile":"default","region":"jp","#,
+        r#""request_id":"id-1","route":"/servers","sdk_code":-7,"stage":"verify","status":503,"target":"a1b2","#,
+        r#""total":8,"wire_type":"varint","worker":"sdk_keepalive"}"#,
     );
     assert_eq!(
         logged(&config, events),

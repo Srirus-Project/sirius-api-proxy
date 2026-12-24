@@ -33,6 +33,7 @@ pub const FIELDS: &[&str] = &[
     "cache_hits",
     "completed",
     "cooldown_ms",
+    "definition",
     "error_code",
     "event",
     "failed",
@@ -42,6 +43,7 @@ pub const FIELDS: &[&str] = &[
     "message",
     "new_player",
     "node",
+    "number",
     "operation",
     "profile",
     "region",
@@ -52,6 +54,7 @@ pub const FIELDS: &[&str] = &[
     "status",
     "target",
     "total",
+    "wire_type",
     "worker",
 ];
 fn permitted(name: &str) -> bool {

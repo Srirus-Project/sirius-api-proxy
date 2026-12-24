@@ -18,7 +18,7 @@ use sirius_core::{
     error::AppError,
     rpc::{version_signal, SERVER_LIST, VERSION, WHOAMI},
 };
-use sirius_protocol::{normalize_servers, ProtocolBundle};
+use sirius_protocol::{normalize_servers, Decoded, ProtocolBundle};
 use std::time::Duration;
 
 /// The end of one attempt.
@@ -192,7 +192,8 @@ impl GameClient {
         metadata: &HeaderMap,
         observed: Observed,
     ) -> Result<(Value, Option<Announcement>), AppError> {
-        let mut value = protocol.decode(route, message)?;
+        let Decoded { mut value, unknown } = protocol.decode_answer(route, message)?;
+        self.note_unknown(protocol, route, message, unknown).await;
         if route == WHOAMI
             && value.get("playerId").and_then(Value::as_str)
                 != caller.player().map(|auth| auth.player_id.as_str())

@@ -64,6 +64,9 @@ the fields `event` and `error_code`, or match every target that begins with `sir
 | `cooldown_ms` | How long a node or a path to the game is left alone |
 | `failover` | Whether the next node is asked after a failure |
 | `status` | An HTTP status, for example that of a peer, as a number |
+| `definition` | The message or enum type of the game that has something unknown |
+| `number` | The number of the unknown field or enum value |
+| `wire_type` | How an unknown field was encoded, for example `length_delimited` |
 | `profile` | The profile of an asset dispatch |
 | `target` | The start of the digest of a dispatch destination, or the name of a notification target |
 | `stage` | The step of an asset dispatch |
@@ -88,6 +91,10 @@ credentials, raw decoder errors and resource names are not recorded by applicati
 This is a field/target policy, not a sanitizer for arbitrary secrets embedded in allowed fields;
 keep future event messages static and use sanitized error codes. CLI error diagnostics and
 per-resource export reports retain their existing, separate behavior.
+
+What the game answers although the protocol bundle does not define it (`protocol_unknown_*`, see
+[PROTO_RELOAD.md](PROTO_RELOAD.md#answers-newer-than-the-bundle)) is named with `definition` (a message
+or enum type), `number` and `wire_type`, and never with a value.
 
 A field that is not in the table would be left out without a trace. `tests/log_fields.rs` therefore
 fails when an event or a span of the program uses another name, and when a field is missing here.

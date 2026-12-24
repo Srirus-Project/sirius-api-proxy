@@ -65,7 +65,8 @@ curl --fail-with-body -X POST -H "Authorization: Bearer $SIRIUS_INTERNAL_TOKEN" 
   http://127.0.0.1:9999/internal/v1/protocol/reload
 ```
 
-Responses expose version, sha256, generation, loaded_at, files, source, codec and native_sha256.
+Responses expose version, sha256, generation, loaded_at, files, source, codec, native_sha256 and
+[unknown_definitions](#answers-newer-than-the-bundle).
 Unchanged content retains its generation. Compilation/compatibility failures return 422.
 The public API token cannot reload definitions. Compilation runs off the asynchronous executor;
 activation waits for current logical requests, keeping Version/Whoami/business calls on one
@@ -76,6 +77,30 @@ symlink before reload. The root link is resolved once; internal symlinks are rej
 The compiler operates on captured source bytes, with limits of 512 proto files, 4 MiB per file,
 32 MiB total and depth 16. Changing a YAML path requires restart; switching the configured
 root link does not. Docker deployments can mount an external bundle at the configured path.
+
+## Answers newer than the bundle
+
+After an update the game may send fields and enum numbers that the active bundle does not define. A
+response then lacks the field and shows the bare number, and nothing fails. `unknown_definitions`
+names what has been seen of that since the active bundle was loaded:
+
+```json
+[
+  {"kind": "field", "definition": "entity.PlayerData", "number": 63, "wire_type": "length_delimited"},
+  {"kind": "enum_value", "definition": "entity.ResourceType", "number": 21}
+]
+```
+
+`wire_type` is `varint`, `fixed64`, `length_delimited`, `fixed32` or `group`. Each entry is also logged
+once as `protocol_unknown_field` or `protocol_unknown_enum_value`. Values are neither kept nor logged,
+because they may be data of a player. The list holds at most 64 entries, belongs to this node and
+starts anew when another bundle becomes active; unchanged content keeps it.
+
+An empty list means that **nothing has been seen**, not that the bundle is up to date. With
+`codec: native` a service decodes the first answer of each route for this a second time, and then one
+answer of that route an hour, so what only some answers contain can be missed. With `codec: dynamic`
+every answer is looked through. Routes that nobody calls tell nothing. A response never changes or
+fails because of the search.
 
 ## Compatibility and rollback
 

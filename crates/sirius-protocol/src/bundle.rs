@@ -4,10 +4,11 @@ use crate::{
     error::ProtocolError,
     native,
     source::{self, SourceError},
+    unknown::Unknowns,
 };
 use chrono::{DateTime, Utc};
 use prost::Message;
-use prost_reflect::DescriptorPool;
+use prost_reflect::{DescriptorPool, DynamicMessage};
 use serde::Serialize;
 use sirius_core::family::Family;
 use std::path::Path;
@@ -28,6 +29,13 @@ pub struct ProtocolBundle {
     pub pool: DescriptorPool,
     pub status: ProtocolStatus,
 }
+/// An answer in JSON.
+pub struct Decoded {
+    pub value: serde_json::Value,
+    /// What the bundle does not define in it. None after the generated codec, which leaves it out and
+    /// does not tell: see [`ProtocolBundle::unknown`].
+    pub unknown: Option<Unknowns>,
+}
 impl ProtocolBundle {
     pub fn encode(&self, route: &str, value: serde_json::Value) -> Result<Vec<u8>, ProtocolError> {
         if self.status.codec == "native" {
@@ -36,20 +44,35 @@ impl ProtocolBundle {
             }
         }
         let method = method(&self.pool, route)?;
-        let message = prost_reflect::DynamicMessage::deserialize(method.input(), value)
+        let message = DynamicMessage::deserialize(method.input(), value)
             .map_err(|_| ProtocolError::Request)?;
         Ok(message.encode_to_vec())
     }
-    pub fn decode(&self, route: &str, bytes: &[u8]) -> Result<serde_json::Value, ProtocolError> {
+    pub fn decode_answer(&self, route: &str, bytes: &[u8]) -> Result<Decoded, ProtocolError> {
         if self.status.codec == "native" {
-            if let Some(decoded) = native::decode(self.status.family, route, bytes)? {
-                return Ok(decoded);
+            if let Some(value) = native::decode(self.status.family, route, bytes)? {
+                let unknown = None;
+                return Ok(Decoded { value, unknown });
             }
         }
+        let message = self.reflect(route, bytes)?;
+        let unknown = Some(Unknowns::of(&message));
+        let value = serde_json::to_value(message).map_err(|_| ProtocolError::Response)?;
+        Ok(Decoded { value, unknown })
+    }
+    /// The JSON of [`Self::decode_answer`] alone.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn decode(&self, route: &str, bytes: &[u8]) -> Result<serde_json::Value, ProtocolError> {
+        self.decode_answer(route, bytes).map(|answer| answer.value)
+    }
+    /// What the bundle does not define in an answer, at the price of decoding it with reflection.
+    pub fn unknown(&self, route: &str, bytes: &[u8]) -> Result<Unknowns, ProtocolError> {
+        let message = self.reflect(route, bytes)?;
+        Ok(Unknowns::of(&message))
+    }
+    fn reflect(&self, route: &str, bytes: &[u8]) -> Result<DynamicMessage, ProtocolError> {
         let method = method(&self.pool, route)?;
-        let message = prost_reflect::DynamicMessage::decode(method.output(), bytes)
-            .map_err(|_| ProtocolError::Response)?;
-        serde_json::to_value(message).map_err(|_| ProtocolError::Response)
+        DynamicMessage::decode(method.output(), bytes).map_err(|_| ProtocolError::Response)
     }
 
     pub fn load(directory: &Path) -> Result<Self, ProtocolError> {

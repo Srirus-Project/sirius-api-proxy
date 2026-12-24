@@ -7,12 +7,14 @@
 use crate::{
     catalog::resource_version_component,
     rpc::{header, UNDER_MAINTENANCE},
+    unknown::Findings,
     version::{Renewal, Signal, VersionState},
 };
 use chrono::{DateTime, Utc};
 use hyper::header::HeaderMap;
 use sirius_core::family::Family;
 use sirius_internal::{observation::Observation, snapshot::ResourceSnapshot};
+use sirius_protocol::{Unknown, Unknowns};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::time::Instant;
 
@@ -61,6 +63,7 @@ pub(crate) struct State {
     /// Global only: last catalog `.hash` attempt as (root, resource version, hash or failure,
     /// attempted at). Failures are remembered too, so polling cannot multiply CDN requests.
     pub(crate) catalog_hash: Option<(String, String, Option<String>, Instant)>,
+    findings: Findings,
 }
 impl State {
     /// Before the first answer.
@@ -74,6 +77,7 @@ impl State {
             snapshot_stale: true,
             global_version: None,
             catalog_hash: None,
+            findings: Findings::default(),
         }
     }
     /// The last answer and the versions that the requests state.
@@ -113,6 +117,11 @@ impl State {
     /// was observed. `unknown` or unsafe values are never recorded.
     pub(crate) fn global_version(&self) -> Option<&(String, DateTime<Utc>)> {
         self.global_version.as_ref()
+    }
+
+    /// What the answers contained and the active protocol bundle does not define.
+    pub(crate) fn findings(&self) -> &Findings {
+        &self.findings
     }
 
     /// An answer arrived, whatever it says. `cdn_secrets` are the configured credentials by root.
@@ -194,6 +203,16 @@ impl State {
         self.version.forget();
         self.global_version = None;
         self.snapshot_stale = true;
+        self.findings = Findings::default();
+    }
+    /// An answer of `route` was decoded by a codec that does not tell what it leaves out. Returns
+    /// whether it is to be looked through: see [`Findings::look_due`].
+    pub(crate) fn look_due(&mut self, route: &str, now: Instant) -> bool {
+        self.findings.look_due(route, now)
+    }
+    /// An answer contained what the protocol bundle does not define. Returns what is new.
+    pub(crate) fn unknown_found(&mut self, found: Unknowns) -> Vec<Unknown> {
+        self.findings.add(found)
     }
     /// The game announced another snapshot than the known one, or did so unreadably.
     pub(crate) fn snapshot_outdated(&mut self) {

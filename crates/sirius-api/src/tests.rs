@@ -13,6 +13,7 @@ mod node_routing;
 mod peer;
 mod peer_samples;
 mod players;
+mod protocol;
 mod service;
 mod support;
 mod table_admission;

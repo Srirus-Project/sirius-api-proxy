@@ -109,6 +109,7 @@
         "native_sha256": "b81bb2bbec1a71bf8334fd042d5b11815492d1cc3cc7e7d8067b882bd179e938",
         "sha256": "b81bb2bbec1a71bf8334fd042d5b11815492d1cc3cc7e7d8067b882bd179e938",
         "source": "proto",
+        "unknown_definitions": [],
         "version": "1.0.3"
       },
       "status": 200
@@ -123,6 +124,7 @@
         "native_sha256": "40533a81d6a42bab3cece76de04a7e4e836b3ade6db1c62d72d9e3bfb2fbf120",
         "sha256": "40533a81d6a42bab3cece76de04a7e4e836b3ade6db1c62d72d9e3bfb2fbf120",
         "source": "proto",
+        "unknown_definitions": [],
         "version": "1.0.4"
       },
       "status": 200

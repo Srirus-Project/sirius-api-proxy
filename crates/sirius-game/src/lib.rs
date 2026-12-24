@@ -9,8 +9,8 @@
 //! - `accounts` chooses the account and judges it after the call, `login` obtains its session.
 //! - `rpc` sends the request over `transport` and reads the answer; `path` and `path_health` keep
 //!   account and network faults apart.
-//! - `snapshot` and `catalog` derive the resource snapshot from the answers. `state` keeps what the
-//!   answers said.
+//! - `snapshot` and `catalog` derive the resource snapshot from the answers, and `unknown` finds what
+//!   the protocol bundle does not define in them. `state` keeps what the answers said.
 //!
 //! `reload`, `status` and `keepalive` work beside the calls. No credential, session or identity
 //! implements Debug, and none is logged.
@@ -39,6 +39,7 @@ mod test_hooks;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod unknown;
 mod version;
 
 pub use accounts::{AccountConfig, PoolPolicy};

@@ -20,4 +20,5 @@ mod settings;
 mod snapshot;
 mod support;
 mod transport;
+mod unknown;
 mod version;

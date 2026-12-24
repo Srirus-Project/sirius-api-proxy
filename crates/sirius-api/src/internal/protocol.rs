@@ -4,9 +4,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use serde::Serialize;
 use sirius_game::GameClient;
 use sirius_http::error::ApiError;
-use sirius_protocol::ProtocolStatus;
+use sirius_protocol::{ProtocolStatus, Unknowns};
 use std::sync::Arc;
 
 pub(super) fn routes(client: Arc<GameClient>) -> Router {
@@ -16,9 +17,24 @@ pub(super) fn routes(client: Arc<GameClient>) -> Router {
         .with_state(client)
 }
 
-async fn status(State(client): State<Arc<GameClient>>) -> Result<Json<ProtocolStatus>, ApiError> {
-    Ok(Json(client.protocol_status()?))
+/// The bundle, and what the game has sent since it is active that it does not define.
+#[derive(Serialize)]
+struct Document {
+    #[serde(flatten)]
+    status: ProtocolStatus,
+    unknown_definitions: Unknowns,
 }
-async fn reload(State(client): State<Arc<GameClient>>) -> Result<Json<ProtocolStatus>, ApiError> {
-    Ok(Json(client.reload_protocol().await?))
+async fn document(client: &GameClient, status: ProtocolStatus) -> Json<Document> {
+    Json(Document {
+        status,
+        unknown_definitions: client.unknown_definitions().await,
+    })
+}
+async fn status(State(client): State<Arc<GameClient>>) -> Result<Json<Document>, ApiError> {
+    let status = client.protocol_status()?;
+    Ok(document(&client, status).await)
+}
+async fn reload(State(client): State<Arc<GameClient>>) -> Result<Json<Document>, ApiError> {
+    let status = client.reload_protocol().await?;
+    Ok(document(&client, status).await)
 }
