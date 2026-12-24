@@ -1,23 +1,26 @@
 //! Commits, messages, ownership and recorded state.
 
 #[cfg(unix)]
-use super::{adopt_fixture_commit, adopt_tree_entries};
-use crate::tests::support::{
-    git_output, global_scope, master_fixture, master_git_message, registry_fixture, registry_scope,
-};
+use super::repositories::{adopt_fixture_commit, adopt_tree_entries};
+use crate::{commit, Error};
 use serde_json::{json, Value};
+use sirius_core::{digest::digest, region::Region};
+use sirius_master::{
+    fixtures::{global_scope, master_fixture, registry_fixture, registry_scope},
+    import::{import_directory, import_directory_for_region},
+    published::{manifest, PublishedManifest},
+    store::read_current_in,
+};
+use sirius_testkit::git::{git_output, master_git_message};
 
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn master_git_commits_verified_content_reuses_identical_imports_and_preserves_history() {
-    use crate::{master, master_git, master_registry as registry};
     let (_root, input, source, _) = registry_fixture();
     let destination = tempfile::tempdir().unwrap();
     let state = destination.path().join("git-state");
     let before = std::fs::read(source.join("CURRENT")).unwrap();
-    let first = master_git::commit(&source, &state, registry_scope())
-        .await
-        .unwrap();
+    let first = commit(&source, &state, registry_scope()).await.unwrap();
     assert!(first.changed);
     let repository = state.join("repository.git");
     let git = |args: &[&str]| {
@@ -30,12 +33,12 @@ async fn master_git_commits_verified_content_reuses_identical_imports_and_preser
         assert!(output.status.success());
         output.stdout
     };
-    let document = registry::manifest(&source, None, registry_scope()).unwrap();
-    let manifest: registry::PublishedManifest = serde_json::from_slice(&document.bytes).unwrap();
+    let document = manifest(&source, None, registry_scope()).unwrap();
+    let manifest: PublishedManifest = serde_json::from_slice(&document.bytes).unwrap();
     assert_eq!(first.content_sha256, manifest.content_sha256);
     for file in &manifest.files {
         let bytes = git(&["show", &format!("{}:{}", first.commit, file.name)]);
-        assert_eq!(registry::digest(&bytes), file.sha256);
+        assert_eq!(digest(&bytes), file.sha256);
     }
     let names = String::from_utf8(git(&["ls-tree", "--name-only", "HEAD"])).unwrap();
     assert_eq!(names.lines().count(), manifest.files.len() + 1);
@@ -55,10 +58,8 @@ async fn master_git_commits_verified_content_reuses_identical_imports_and_preser
         )
     );
     let (mut manifest, decoder, _) = master_fixture();
-    master::import_directory(&input, &source, &decoder).unwrap();
-    let repeated = master_git::commit(&source, &state, registry_scope())
-        .await
-        .unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
+    let repeated = commit(&source, &state, registry_scope()).await.unwrap();
     assert!(!repeated.changed);
     assert_eq!(repeated.commit, first.commit);
     assert_eq!(
@@ -73,10 +74,8 @@ async fn master_git_commits_verified_content_reuses_identical_imports_and_preser
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    master::import_directory(&input, &source, &decoder).unwrap();
-    let next = master_git::commit(&source, &state, registry_scope())
-        .await
-        .unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
+    let next = commit(&source, &state, registry_scope()).await.unwrap();
     assert!(next.changed);
     assert_ne!(next.content_sha256, first.content_sha256);
     assert_eq!(
@@ -99,9 +98,7 @@ async fn master_git_commits_verified_content_reuses_identical_imports_and_preser
     assert_ne!(current, before);
     let snapshot = String::from_utf8(current.clone()).unwrap();
     std::fs::write(source.join(snapshot).join("MasterFixture.json"), b"{}").unwrap();
-    assert!(master_git::commit(&source, &state, registry_scope())
-        .await
-        .is_err());
+    assert!(commit(&source, &state, registry_scope()).await.is_err());
     assert_eq!(
         String::from_utf8(git(&["rev-parse", "HEAD"]))
             .unwrap()
@@ -112,29 +109,26 @@ async fn master_git_commits_verified_content_reuses_identical_imports_and_preser
     let mut wrong_scope = registry_scope();
     wrong_scope.environment = "review".into();
     assert!(matches!(
-        master_git::commit(&source, &state, wrong_scope).await,
-        Err(master_git::Error::Ownership)
+        commit(&source, &state, wrong_scope).await,
+        Err(Error::Ownership)
     ));
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn master_git_refuses_unowned_locked_and_linked_destinations() {
-    use crate::master_git;
     let (_root, _, source, _) = registry_fixture();
     let root = tempfile::tempdir().unwrap();
     let occupied = root.path().join("occupied");
     std::fs::create_dir(&occupied).unwrap();
     std::fs::write(occupied.join("keep"), b"user-data").unwrap();
     assert!(matches!(
-        master_git::commit(&source, &occupied, registry_scope()).await,
-        Err(master_git::Error::Ownership)
+        commit(&source, &occupied, registry_scope()).await,
+        Err(Error::Ownership)
     ));
     assert_eq!(std::fs::read(occupied.join("keep")).unwrap(), b"user-data");
     let state = root.path().join("owned");
-    master_git::commit(&source, &state, registry_scope())
-        .await
-        .unwrap();
+    commit(&source, &state, registry_scope()).await.unwrap();
     let owner = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -142,8 +136,8 @@ async fn master_git_refuses_unowned_locked_and_linked_destinations() {
         .unwrap();
     owner.try_lock().unwrap();
     assert!(matches!(
-        master_git::commit(&source, &state, registry_scope()).await,
-        Err(master_git::Error::Locked)
+        commit(&source, &state, registry_scope()).await,
+        Err(Error::Locked)
     ));
     // Unlock explicitly, as `file_lock::Exclusive` does: a concurrent test forking a Git child
     // shares this open file description until exec, and closing alone would leave it locked.
@@ -152,8 +146,8 @@ async fn master_git_refuses_unowned_locked_and_linked_destinations() {
     let linked = root.path().join("linked");
     std::os::unix::fs::symlink(&state, &linked).unwrap();
     assert!(matches!(
-        master_git::commit(&source, &linked, registry_scope()).await,
-        Err(master_git::Error::Ownership)
+        commit(&source, &linked, registry_scope()).await,
+        Err(Error::Ownership)
     ));
     std::fs::rename(
         state.join("repository.git"),
@@ -165,9 +159,9 @@ async fn master_git_refuses_unowned_locked_and_linked_destinations() {
         state.join("repository.git"),
     )
     .unwrap();
-    let result = master_git::commit(&source, &state, registry_scope()).await;
+    let result = commit(&source, &state, registry_scope()).await;
     assert!(
-        matches!(result, Err(master_git::Error::Ownership)),
+        matches!(result, Err(Error::Ownership)),
         "{:?}",
         result.err()
     );
@@ -176,13 +170,10 @@ async fn master_git_refuses_unowned_locked_and_linked_destinations() {
 #[cfg(unix)]
 #[tokio::test]
 async fn master_git_trailer_is_not_added_to_reused_pre_1_3_commits() {
-    use crate::master_git;
     let (root, _, source, _) = registry_fixture();
     let state = root.path().join("git-state");
     let repository = state.join("repository.git");
-    let first = master_git::commit(&source, &state, registry_scope())
-        .await
-        .unwrap();
+    let first = commit(&source, &state, registry_scope()).await.unwrap();
     assert!(first.changed);
     // A 1.2.x publication of the same tree: subject only, no trailer.
     let subject = git_output(&repository, &["log", "-1", "--format=%s", &first.commit]).unwrap();
@@ -198,9 +189,7 @@ async fn master_git_trailer_is_not_added_to_reused_pre_1_3_commits() {
         master_git_message(&repository, &legacy),
         (format!("{}\n", subject.trim()), String::new())
     );
-    let reused = master_git::commit(&source, &state, registry_scope())
-        .await
-        .unwrap();
+    let reused = commit(&source, &state, registry_scope()).await.unwrap();
     assert!(!reused.changed);
     assert_eq!(reused.commit, legacy);
     assert_eq!(reused.content_sha256, first.content_sha256);
@@ -221,24 +210,17 @@ async fn master_git_trailer_is_not_added_to_reused_pre_1_3_commits() {
 
 #[tokio::test]
 async fn legacy_hk_receipts_and_git_state_are_read_as_hk_and_never_written_back() {
-    use crate::{master, master_git, master_registry as registry, region::Region};
     let (_fixture_root, input, _, _) = registry_fixture();
     let (_, decoder, _) = master_fixture();
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("hk");
-    master::import_directory_for_region(
-        &input,
-        &directory,
-        &decoder,
-        Some("1.0.0.104"),
-        Region::Hk,
-    )
-    .unwrap();
+    import_directory_for_region(&input, &directory, &decoder, Some("1.0.0.104"), Region::Hk)
+        .unwrap();
     let state = root.path().join("git");
-    master_git::commit(&directory, &state, global_scope(Region::Hk))
+    commit(&directory, &state, global_scope(Region::Hk))
         .await
         .unwrap();
-    let before = registry::manifest(&directory, None, global_scope(Region::Hk)).unwrap();
+    let before = manifest(&directory, None, global_scope(Region::Hk)).unwrap();
     // Rewrite the receipt and the Git ownership marker as a pre-1.2.1 build recorded them.
     let snapshot = std::fs::read_to_string(directory.join("CURRENT")).unwrap();
     let receipt_path = directory.join(&snapshot).join("receipt.json");
@@ -253,26 +235,21 @@ async fn legacy_hk_receipts_and_git_state_are_read_as_hk_and_never_written_back(
     owner["scope"]["region"] = json!("tw");
     std::fs::write(&marker, serde_json::to_vec(&owner).unwrap()).unwrap();
     // Reads treat the legacy receipt as hk, with an unchanged identity.
-    let after = registry::manifest(&directory, None, global_scope(Region::Hk)).unwrap();
+    let after = manifest(&directory, None, global_scope(Region::Hk)).unwrap();
     assert_eq!(before.bytes, after.bytes);
     assert!(!String::from_utf8(after.bytes).unwrap().contains("\"tw\""));
-    assert!(registry::manifest(&directory, None, registry_scope()).is_err());
-    let status = master::read_current_in(&directory, None, Region::Hk).unwrap();
+    assert!(manifest(&directory, None, registry_scope()).is_err());
+    let status = read_current_in(&directory, None, Region::Hk).unwrap();
     let status: Value = serde_json::from_slice(&status.bytes).unwrap();
     assert_eq!(status["region"], "hk");
-    assert!(master::read_current_in(&directory, None, Region::Jp).is_err());
+    assert!(read_current_in(&directory, None, Region::Jp).is_err());
     // A new installation into the directory records hk; the legacy one is left as it was.
-    let next = master::import_directory_for_region(
-        &input,
-        &directory,
-        &decoder,
-        Some("1.0.0.105"),
-        Region::Hk,
-    )
-    .unwrap();
+    let next =
+        import_directory_for_region(&input, &directory, &decoder, Some("1.0.0.105"), Region::Hk)
+            .unwrap();
     assert_eq!(serde_json::to_value(&next).unwrap()["region"], "hk");
     // Git state recorded with the alias is accepted and its marker rewritten to hk.
-    let published = master_git::commit(&directory, &state, global_scope(Region::Hk))
+    let published = commit(&directory, &state, global_scope(Region::Hk))
         .await
         .unwrap();
     let owner: Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
@@ -295,11 +272,9 @@ async fn legacy_hk_receipts_and_git_state_are_read_as_hk_and_never_written_back(
     );
     // Another region's Git state is still refused.
     owner_marker_region(&marker, "en");
-    assert!(
-        master_git::commit(&directory, &state, global_scope(Region::Hk))
-            .await
-            .is_err()
-    );
+    assert!(commit(&directory, &state, global_scope(Region::Hk))
+        .await
+        .is_err());
 }
 
 fn owner_marker_region(marker: &std::path::Path, region: &str) {

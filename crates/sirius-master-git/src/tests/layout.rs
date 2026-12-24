@@ -1,7 +1,16 @@
 //! The indented root layout and its JSON formatting.
 
-use crate::tests::support::{git_output, install_plain_master, master_git_message, registry_scope};
+use crate::{
+    commit_with_options, layout::reindent, version_document, CommitPolicy, Error, Layout, Options,
+};
+#[cfg(unix)]
+use crate::{publish_with_options, Remote};
 use serde_json::Value;
+use sirius_master::{
+    fixtures::{install_plain_master, registry_scope},
+    published::{manifest, PublishedManifest},
+};
+use sirius_testkit::git::{git_output, master_git_message};
 
 /// Remove insignificant whitespace (outside strings) without interpreting any token.
 fn strip_json_whitespace(input: &[u8]) -> Vec<u8> {
@@ -26,7 +35,7 @@ fn strip_json_whitespace(input: &[u8]) -> Vec<u8> {
 }
 
 fn assert_reindent_preserves_tokens(input: &[u8]) -> Vec<u8> {
-    let output = crate::master_git::reindent(input).unwrap();
+    let output = reindent(input).unwrap();
     assert_eq!(strip_json_whitespace(&output), strip_json_whitespace(input));
     assert_eq!(
         serde_json::from_slice::<Value>(&output).unwrap(),
@@ -34,7 +43,7 @@ fn assert_reindent_preserves_tokens(input: &[u8]) -> Vec<u8> {
     );
     assert!(output.ends_with(b"\n") && !output.ends_with(b"\n\n"));
     // Idempotent: formatting the formatted document changes nothing.
-    assert_eq!(crate::master_git::reindent(&output).unwrap(), output);
+    assert_eq!(reindent(&output).unwrap(), output);
     output
 }
 
@@ -88,7 +97,6 @@ const INDENT_EXPECTED: &str = r#"{
 
 #[test]
 fn master_git_reindent_changes_whitespace_only_with_exact_bytes() {
-    use crate::master_git::reindent;
     let output = assert_reindent_preserves_tokens(INDENT_FIXTURE.as_bytes());
     assert_eq!(std::str::from_utf8(&output).unwrap(), INDENT_EXPECTED);
     for (input, expected) in [
@@ -112,7 +120,7 @@ fn master_git_reindent_changes_whitespace_only_with_exact_bytes() {
         assert!(reindent(invalid.as_bytes()).is_none(), "{invalid:?}");
     }
     assert_eq!(
-        crate::master_git::version_document("1.2.3/0123456789abcdef0123456789abcdef", "a.1_b-2"),
+        version_document("1.2.3/0123456789abcdef0123456789abcdef", "a.1_b-2"),
         b"{\n  \"dataVersion\": \"1.2.3/0123456789abcdef0123456789abcdef\",\n  \"assetVersion\": \"a.1_b-2\"\n}\n"
     );
 }
@@ -228,7 +236,7 @@ fn master_git_reindent_property_preserves_every_token_of_generated_documents() {
         ]
         .concat();
         assert_eq!(
-            crate::master_git::reindent(&serde_json::to_vec(&canonical).unwrap()).unwrap(),
+            reindent(&serde_json::to_vec(&canonical).unwrap()).unwrap(),
             pretty
         );
     }
@@ -237,23 +245,19 @@ fn master_git_reindent_property_preserves_every_token_of_generated_documents() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn master_git_indented_root_publishes_only_tables_and_version_on_configured_branch() {
-    use crate::{master_git, master_registry as registry};
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let state = root.path().join("git");
     let repository = state.join("repository.git");
-    let options = master_git::Options {
-        layout: master_git::Layout::IndentedRoot,
+    let options = Options {
+        layout: Layout::IndentedRoot,
         branch: "main".into(),
         ..Default::default()
     };
-    let policy = master_git::CommitPolicy::default();
-    let commit = |options: master_git::Options| {
+    let policy = CommitPolicy::default();
+    let commit = |options: Options| {
         let (source, state, policy) = (source.clone(), state.clone(), policy.clone());
-        async move {
-            master_git::commit_with_options(&source, &state, registry_scope(), &policy, &options)
-                .await
-        }
+        async move { commit_with_options(&source, &state, registry_scope(), &policy, &options).await }
     };
     let git = |args: &[&str]| git_output(&repository, args).unwrap();
     let alpha = INDENT_FIXTURE.as_bytes();
@@ -295,12 +299,8 @@ async fn master_git_indented_root_publishes_only_tables_and_version_on_configure
         git(&["log", "-1", "--format=%s", "main"]).trim(),
         "Sirius Master jp 1.0.0"
     );
-    let manifest: registry::PublishedManifest = serde_json::from_slice(
-        &registry::manifest(&source, None, registry_scope())
-            .unwrap()
-            .bytes,
-    )
-    .unwrap();
+    let manifest: PublishedManifest =
+        serde_json::from_slice(&manifest(&source, None, registry_scope()).unwrap().bytes).unwrap();
     assert_eq!(first.content_sha256, manifest.content_sha256);
     assert_eq!(
         master_git_message(&repository, &first.commit),
@@ -368,7 +368,7 @@ async fn master_git_indented_root_publishes_only_tables_and_version_on_configure
         "{\n  \"dataVersion\": \"1.0.1\",\n  \"assetVersion\": \"asset-2\"\n}\n"
     );
     // The native layout keeps its 1.2.0 tree: provenance never enters sirius-publication.json.
-    let native = commit(master_git::Options::default()).await.unwrap();
+    let native = commit(Options::default()).await.unwrap();
     assert!(native.changed);
     assert_eq!(
         git(&["ls-tree", "--name-only", "refs/heads/master-data"]),
@@ -388,12 +388,12 @@ async fn master_git_indented_root_publishes_only_tables_and_version_on_configure
     // Identical tables without recorded provenance: the native tree is unchanged, while the
     // indented publication fails before touching any ref.
     install_plain_master(&source, "1.0.1", None, &[("MasterAlpha", alpha)]);
-    let native_again = commit(master_git::Options::default()).await.unwrap();
+    let native_again = commit(Options::default()).await.unwrap();
     assert!(!native_again.changed);
     assert_eq!(native_again.commit, native.commit);
     assert!(matches!(
         commit(options.clone()).await,
-        Err(master_git::Error::AssetVersion)
+        Err(Error::AssetVersion)
     ));
     assert_eq!(git(&["rev-parse", "main"]).trim(), next.commit);
     assert_eq!(
@@ -403,13 +403,13 @@ async fn master_git_indented_root_publishes_only_tables_and_version_on_configure
     for branch in [
         "", "HEAD", "-x", ".x", "a..b", "a/", "/a", "a//b", "x.lock", "a b", "a~1", "é",
     ] {
-        let invalid = master_git::Options {
-            layout: master_git::Layout::IndentedRoot,
+        let invalid = Options {
+            layout: Layout::IndentedRoot,
             branch: branch.into(),
             ..Default::default()
         };
         assert!(
-            matches!(commit(invalid).await, Err(master_git::Error::LayoutConfig)),
+            matches!(commit(invalid).await, Err(Error::LayoutConfig)),
             "{branch:?}"
         );
     }
@@ -418,7 +418,6 @@ async fn master_git_indented_root_publishes_only_tables_and_version_on_configure
 #[cfg(unix)]
 #[tokio::test]
 async fn master_git_indented_root_pushes_configured_branch_to_remote() {
-    use crate::master_git;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let state = root.path().join("git");
@@ -429,7 +428,7 @@ async fn master_git_indented_root_pushes_configured_branch_to_remote() {
         .status()
         .unwrap()
         .success());
-    let remote = master_git::Remote {
+    let remote = Remote {
         proxy_url_env: None,
         url: url::Url::from_directory_path(&remote_path)
             .unwrap()
@@ -438,8 +437,8 @@ async fn master_git_indented_root_pushes_configured_branch_to_remote() {
         allow_http: false,
         allow_file: true,
     };
-    let options = master_git::Options {
-        layout: master_git::Layout::IndentedRoot,
+    let options = Options {
+        layout: Layout::IndentedRoot,
         branch: "release/main".into(),
         ..Default::default()
     };
@@ -449,9 +448,9 @@ async fn master_git_indented_root_pushes_configured_branch_to_remote() {
         Some("r9"),
         &[("MasterOnly", b"{\"a\":{}}")],
     );
-    let policy = master_git::CommitPolicy::default();
+    let policy = CommitPolicy::default();
     let publish = || {
-        master_git::publish_with_options(
+        publish_with_options(
             &source,
             &state,
             registry_scope(),

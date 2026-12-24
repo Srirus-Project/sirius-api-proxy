@@ -1,17 +1,25 @@
 //! Pushes, credentials, proxies and time limits.
 
 #[cfg(unix)]
-use super::{adopt_local_ref, adopt_remote};
+use super::repositories::{adopt_local_ref, adopt_remote};
+use crate::{adopt_with_options, commit_with_options, CommitPolicy, Error, Options, Remote};
 #[cfg(unix)]
-use crate::tests::support::{install_plain_master, master_fixture, peer_http_server};
-use crate::tests::support::{registry_fixture, registry_scope};
+use crate::{commit, publish, publish_with_options};
+use sirius_master::fixtures::{registry_fixture, registry_scope};
+#[cfg(unix)]
+use sirius_master::{
+    fixtures::{install_plain_master, master_fixture},
+    import::import_directory,
+};
+use sirius_testkit::env::TempEnv;
+#[cfg(unix)]
+use sirius_testkit::http::peer_http_server;
 #[cfg(unix)]
 use std::{sync::Arc, time::Duration};
 
 #[cfg(unix)]
 #[tokio::test]
 async fn master_git_push_recovers_rejected_push_and_refuses_remote_ahead_before_commit() {
-    use crate::{master, master_git};
     use std::os::unix::fs::PermissionsExt;
     let (_source_root, input, source, _) = registry_fixture();
     let root = tempfile::tempdir().unwrap();
@@ -23,7 +31,7 @@ async fn master_git_push_recovers_rejected_push_and_refuses_remote_ahead_before_
         .status()
         .unwrap()
         .success());
-    let remote = master_git::Remote {
+    let remote = Remote {
         proxy_url_env: None,
         url: url::Url::from_directory_path(&remote_path)
             .unwrap()
@@ -35,11 +43,9 @@ async fn master_git_push_recovers_rejected_push_and_refuses_remote_ahead_before_
     let hook = remote_path.join("hooks/pre-receive");
     std::fs::write(&hook, b"#!/bin/sh\nexit 1\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(
-        master_git::publish(&source, &state, registry_scope(), &remote)
-            .await
-            .is_err()
-    );
+    assert!(publish(&source, &state, registry_scope(), &remote)
+        .await
+        .is_err());
     let git = |repo: &std::path::Path, args: &[&str]| {
         let output = std::process::Command::new("git")
             .arg("--git-dir")
@@ -53,7 +59,7 @@ async fn master_git_push_recovers_rejected_push_and_refuses_remote_ahead_before_
     let local_repo = state.join("repository.git");
     let pending = git(&local_repo, &["rev-parse", "HEAD"]);
     std::fs::remove_file(hook).unwrap();
-    let published = master_git::publish(&source, &state, registry_scope(), &remote)
+    let published = publish(&source, &state, registry_scope(), &remote)
         .await
         .unwrap();
     assert!(!published.changed && published.remote_verified);
@@ -93,10 +99,10 @@ async fn master_git_push_recovers_rejected_push_and_refuses_remote_ahead_before_
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     assert!(matches!(
-        master_git::publish(&source, &state, registry_scope(), &remote).await,
-        Err(master_git::Error::RemoteChanged)
+        publish(&source, &state, registry_scope(), &remote).await,
+        Err(Error::RemoteChanged)
     ));
     assert_eq!(git(&local_repo, &["rev-parse", "HEAD"]), pending);
     assert_eq!(
@@ -108,10 +114,8 @@ async fn master_git_push_recovers_rejected_push_and_refuses_remote_ahead_before_
         &remote_path,
         &["update-ref", "refs/heads/master-data", &pending, &ahead],
     );
-    let local = master_git::commit(&source, &state, registry_scope())
-        .await
-        .unwrap();
-    let result = master_git::publish(&source, &state, registry_scope(), &remote)
+    let local = commit(&source, &state, registry_scope()).await.unwrap();
+    let result = publish(&source, &state, registry_scope(), &remote)
         .await
         .unwrap();
     assert!(!result.changed && result.remote_verified);
@@ -125,7 +129,6 @@ async fn master_git_push_recovers_rejected_push_and_refuses_remote_ahead_before_
 #[cfg(unix)]
 #[tokio::test]
 async fn master_git_http_auth_is_explicit_and_redirects_are_not_followed() {
-    use crate::master_git;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let hits = Arc::new(AtomicUsize::new(0));
     let app = axum::Router::new().fallback({
@@ -146,16 +149,15 @@ async fn master_git_http_auth_is_explicit_and_redirects_are_not_followed() {
     let (origin, server) = peer_http_server(app).await;
     let (_root, _, source, _) = registry_fixture();
     let state = tempfile::tempdir().unwrap();
-    let token = format!("SIRIUS_GIT_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&token, "Authorization: Bearer git-fixture");
-    let remote = master_git::Remote {
+    let token = TempEnv::new("SIRIUS_GIT_TEST", "Authorization: Bearer git-fixture");
+    let remote = Remote {
         proxy_url_env: None,
         url: format!("{origin}/repository.git"),
-        authorization_env: Some(token.clone()),
+        authorization_env: Some(token.name().into()),
         allow_http: true,
         allow_file: false,
     };
-    assert!(master_git::publish(
+    assert!(publish(
         &source,
         &state.path().join("state"),
         registry_scope(),
@@ -181,7 +183,7 @@ async fn master_git_http_auth_is_explicit_and_redirects_are_not_followed() {
         "Authorization: Bearer x\nInjected: value",
         "Authorization: Bearer ",
     ] {
-        std::env::set_var(&token, value);
+        token.set(value);
         assert!(remote.validate().is_err());
     }
     server.abort();
@@ -189,9 +191,8 @@ async fn master_git_http_auth_is_explicit_and_redirects_are_not_followed() {
 
 #[test]
 fn master_git_timeout_env_override_is_strict() {
-    use crate::master_git;
     use std::ffi::OsStr;
-    let mut options = master_git::Options::default();
+    let mut options = Options::default();
     options.apply_timeout_override(None).unwrap();
     assert_eq!(options.timeout_seconds, 120);
     for (value, expected) in [("10", 10), ("600", 600), ("120", 120)] {
@@ -208,7 +209,7 @@ fn master_git_timeout_env_override_is_strict() {
         assert!(
             matches!(
                 options.apply_timeout_override(Some(OsStr::new(value))),
-                Err(master_git::Error::TimeoutConfig)
+                Err(Error::TimeoutConfig)
             ),
             "{value:?}"
         );
@@ -219,7 +220,7 @@ fn master_git_timeout_env_override_is_strict() {
         use std::os::unix::ffi::OsStrExt;
         assert!(matches!(
             options.apply_timeout_override(Some(OsStr::from_bytes(b"6\xff"))),
-            Err(master_git::Error::TimeoutConfig)
+            Err(Error::TimeoutConfig)
         ));
         assert_eq!(options.timeout_seconds, 75);
     }
@@ -227,18 +228,17 @@ fn master_git_timeout_env_override_is_strict() {
 
 #[test]
 fn master_git_remote_options_bound_low_speed_without_credentials() {
-    let name = format!("SIRIUS_GIT_TEST_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&name, "Authorization: Bearer lowspeed-secret");
-    let remote = crate::master_git::Remote {
+    let variable = TempEnv::new("SIRIUS_GIT_TEST", "Authorization: Bearer lowspeed-secret");
+    let remote = Remote {
         url: "https://git.example/repo.git".into(),
-        authorization_env: Some(name.clone()),
+        authorization_env: Some(variable.name().into()),
         proxy_url_env: None,
         allow_http: true,
         allow_file: false,
     };
     assert!(remote.validate().is_ok());
     let options: Vec<String> = remote
-        .options_for_test()
+        .options()
         .into_iter()
         .map(|o| o.into_string().unwrap())
         .collect();
@@ -253,27 +253,28 @@ fn master_git_remote_options_bound_low_speed_without_credentials() {
     assert!(options
         .iter()
         .all(|o| !o.contains("lowspeed-secret") && !o.contains("Bearer")));
-    let mentions: Vec<_> = options.iter().filter(|o| o.contains(&name)).collect();
+    let mentions: Vec<_> = options
+        .iter()
+        .filter(|o| o.contains(variable.name()))
+        .collect();
     assert_eq!(mentions.len(), 1);
     assert!(mentions[0].starts_with("--config-env=http."));
-    std::env::remove_var(name);
 }
 
 #[tokio::test]
 async fn master_git_invalid_timeout_fails_before_state_is_created() {
-    use crate::master_git;
     let (root, _, source, _) = registry_fixture();
     let state = root.path().join("git");
-    let options = master_git::Options {
+    let options = Options {
         timeout_seconds: 5,
         ..Default::default()
     };
-    let policy = master_git::CommitPolicy::default();
+    let policy = CommitPolicy::default();
     assert!(matches!(
-        master_git::commit_with_options(&source, &state, registry_scope(), &policy, &options).await,
-        Err(master_git::Error::TimeoutConfig)
+        commit_with_options(&source, &state, registry_scope(), &policy, &options).await,
+        Err(Error::TimeoutConfig)
     ));
-    let remote = master_git::Remote {
+    let remote = Remote {
         url: url::Url::from_directory_path(root.path().join("remote.git"))
             .unwrap()
             .to_string(),
@@ -282,13 +283,13 @@ async fn master_git_invalid_timeout_fails_before_state_is_created() {
         allow_http: false,
         allow_file: true,
     };
-    let options = master_git::Options {
+    let options = Options {
         timeout_seconds: 601,
         ..Default::default()
     };
     assert!(matches!(
-        master_git::adopt_with_options(&state, registry_scope(), &remote, &options).await,
-        Err(master_git::Error::TimeoutConfig)
+        adopt_with_options(&state, registry_scope(), &remote, &options).await,
+        Err(Error::TimeoutConfig)
     ));
     assert!(!state.exists());
 }
@@ -296,7 +297,6 @@ async fn master_git_invalid_timeout_fails_before_state_is_created() {
 #[cfg(unix)]
 #[tokio::test]
 async fn master_git_configured_budget_bounds_stalled_remote() {
-    use crate::master_git;
     let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app = axum::Router::new().fallback({
         let hits = hits.clone();
@@ -313,29 +313,29 @@ async fn master_git_configured_budget_bounds_stalled_remote() {
     let (root, _, source, _) = registry_fixture();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
     let state = root.path().join("git");
-    let remote = master_git::Remote {
+    let remote = Remote {
         url: format!("{origin}/repository.git"),
         authorization_env: None,
         proxy_url_env: None,
         allow_http: true,
         allow_file: false,
     };
-    let options = master_git::Options {
+    let options = Options {
         timeout_seconds: 10,
         ..Default::default()
     };
     let started = std::time::Instant::now();
-    let result = master_git::publish_with_options(
+    let result = publish_with_options(
         &source,
         &state,
         registry_scope(),
         &remote,
-        &master_git::CommitPolicy::default(),
+        &CommitPolicy::default(),
         &options,
     )
     .await;
     let elapsed = started.elapsed();
-    assert!(matches!(result, Err(master_git::Error::Git)));
+    assert!(matches!(result, Err(Error::Git)));
     // The configured 10 s budget fired: not the 120 s default and not the 30 s low-speed
     // window.
     assert!(
@@ -345,9 +345,7 @@ async fn master_git_configured_budget_bounds_stalled_remote() {
     assert!(hits.load(std::sync::atomic::Ordering::SeqCst) >= 1);
     // The remote check failed before any commit, and the state lock was released.
     assert_eq!(adopt_local_ref(&state, "master-data"), None);
-    assert!(master_git::commit(&source, &state, registry_scope())
-        .await
-        .is_ok());
+    assert!(commit(&source, &state, registry_scope()).await.is_ok());
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), before);
     server.abort();
 }
@@ -355,29 +353,28 @@ async fn master_git_configured_budget_bounds_stalled_remote() {
 #[cfg(unix)]
 #[tokio::test]
 async fn master_git_large_budget_publishes_and_adopts_over_file_remote() {
-    use crate::master_git;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let remote_path = root.path().join("remote.git");
     let remote = adopt_remote(&remote_path);
     install_plain_master(&source, "1.0.0", None, &[("MasterAlpha", b"[1]")]);
-    // 600 s is the git_process ceiling for one command, and is accepted.
-    let options = master_git::Options {
+    // 600 s is the ceiling of `process` for one command, and is accepted.
+    let options = Options {
         timeout_seconds: 600,
         ..Default::default()
     };
-    let published = master_git::publish_with_options(
+    let published = publish_with_options(
         &source,
         &root.path().join("git"),
         registry_scope(),
         &remote,
-        &master_git::CommitPolicy::default(),
+        &CommitPolicy::default(),
         &options,
     )
     .await
     .unwrap();
     assert!(published.changed && published.remote_verified);
-    let adoption = master_git::adopt_with_options(
+    let adoption = adopt_with_options(
         &root.path().join("adopted"),
         registry_scope(),
         &remote,
@@ -417,21 +414,25 @@ async fn master_git_proxy_uses_connect_without_origin_authorization_or_direct_fa
         }
         requests
     });
-    let proxy_env = format!("SIRIUS_TEST_GIT_PROXY_{}", uuid::Uuid::new_v4().simple());
-    let auth_env = format!("SIRIUS_TEST_GIT_AUTH_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&proxy_env, format!("http://proxy-user:proxy-pass@{addr}"));
-    std::env::set_var(&auth_env, "Authorization: Bearer origin-only-fixture");
+    let proxy_env = TempEnv::new(
+        "SIRIUS_TEST_GIT_PROXY",
+        format!("http://proxy-user:proxy-pass@{addr}"),
+    );
+    let auth_env = TempEnv::new(
+        "SIRIUS_TEST_GIT_AUTH",
+        "Authorization: Bearer origin-only-fixture",
+    );
     let (root, _, source, _) = registry_fixture();
-    let remote = crate::master_git::Remote {
+    let remote = Remote {
         url: "https://git.example.invalid/repository.git".into(),
-        authorization_env: Some(auth_env.clone()),
-        proxy_url_env: Some(proxy_env.clone()),
+        authorization_env: Some(auth_env.name().into()),
+        proxy_url_env: Some(proxy_env.name().into()),
         allow_http: false,
         allow_file: false,
     };
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        crate::master_git::publish(&source, &root.path().join("git"), registry_scope(), &remote),
+        publish(&source, &root.path().join("git"), registry_scope(), &remote),
     )
     .await
     .unwrap();
@@ -450,8 +451,6 @@ async fn master_git_proxy_uses_connect_without_origin_authorization_or_direct_fa
     );
     let error = result.err().unwrap().to_string();
     assert!(!error.contains("proxy-pass") && !error.contains("origin-only-fixture"));
-    std::env::remove_var(proxy_env);
-    std::env::remove_var(auth_env);
 }
 
 #[cfg(unix)]
@@ -479,38 +478,33 @@ async fn master_git_failed_http_proxy_never_falls_back_to_reachable_origin() {
         }
     });
     let (proxy, proxy_server) = peer_http_server(app).await;
-    let env = format!("SIRIUS_TEST_PROXY_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&env, proxy);
+    let env = TempEnv::new("SIRIUS_TEST_PROXY", proxy);
     let (root, _, source, _) = registry_fixture();
-    let remote = crate::master_git::Remote {
+    let remote = Remote {
         url: format!("{origin}/repo.git"),
         authorization_env: None,
-        proxy_url_env: Some(env.clone()),
+        proxy_url_env: Some(env.name().into()),
         allow_http: true,
         allow_file: false,
     };
-    assert!(crate::master_git::publish(
-        &source,
-        &root.path().join("git"),
-        registry_scope(),
-        &remote
-    )
-    .await
-    .is_err());
+    assert!(
+        publish(&source, &root.path().join("git"), registry_scope(), &remote)
+            .await
+            .is_err()
+    );
     assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
     assert_eq!(hits.load(Ordering::SeqCst), 0);
-    std::env::remove_var(env);
     server.abort();
     proxy_server.abort();
 }
 
 #[test]
 fn master_git_proxy_configuration_rejects_invalid_addresses_and_file_remote() {
-    let env = format!("SIRIUS_TEST_PROXY_CONFIG_{}", uuid::Uuid::new_v4().simple());
-    let mut remote = crate::master_git::Remote {
+    let env = TempEnv::new("SIRIUS_TEST_PROXY_CONFIG", "");
+    let mut remote = Remote {
         url: "https://git.example.invalid/repo.git".into(),
         authorization_env: None,
-        proxy_url_env: Some(env.clone()),
+        proxy_url_env: Some(env.name().into()),
         allow_http: false,
         allow_file: false,
     };
@@ -519,7 +513,7 @@ fn master_git_proxy_configuration_rejects_invalid_addresses_and_file_remote() {
         "https://localhost:1080",
         "socks5h://user:pass@localhost:1080",
     ] {
-        std::env::set_var(&env, value);
+        env.set(value);
         assert!(remote.validate().is_ok());
     }
     for value in [
@@ -532,17 +526,16 @@ fn master_git_proxy_configuration_rejects_invalid_addresses_and_file_remote() {
         "http://user@localhost",
         "http://localhost\n",
     ] {
-        std::env::set_var(&env, value);
+        env.set(value);
         assert!(remote.validate().is_err());
     }
-    std::env::set_var(&env, "http://localhost:1080");
+    env.set("http://localhost:1080");
     remote.url = "file:///tmp/mirror.git".into();
     remote.allow_file = true;
     assert!(remote.validate().is_err());
     remote.url = "https://git.example.invalid/repo.git".into();
     remote.proxy_url_env = Some("NO_PROXY".into());
     assert!(remote.validate().is_err());
-    std::env::remove_var(env);
 }
 
 #[cfg(unix)]
@@ -572,19 +565,18 @@ async fn master_git_socks_proxy_resolves_origin_at_proxy() {
             .unwrap();
         host
     });
-    let env = format!("SIRIUS_SOCKS_FIXTURE_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&env, format!("socks5h://{addr}"));
+    let env = TempEnv::new("SIRIUS_SOCKS_FIXTURE", format!("socks5h://{addr}"));
     let (root, _, source, _) = registry_fixture();
-    let remote = crate::master_git::Remote {
+    let remote = Remote {
         url: "https://git.example.invalid/repo.git".into(),
-        proxy_url_env: Some(env.clone()),
+        proxy_url_env: Some(env.name().into()),
         authorization_env: None,
         allow_http: false,
         allow_file: false,
     };
     assert!(tokio::time::timeout(
         Duration::from_secs(5),
-        crate::master_git::publish(&source, &root.path().join("git"), registry_scope(), &remote)
+        publish(&source, &root.path().join("git"), registry_scope(), &remote)
     )
     .await
     .unwrap()
@@ -596,5 +588,4 @@ async fn master_git_socks_proxy_resolves_origin_at_proxy() {
             .unwrap(),
         b"git.example.invalid"
     );
-    std::env::remove_var(env);
 }

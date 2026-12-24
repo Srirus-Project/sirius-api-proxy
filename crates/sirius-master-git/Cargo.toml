@@ -26,9 +26,10 @@ tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "t
 url.workspace = true
 
 [dev-dependencies]
+sirius-master = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
-uuid.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

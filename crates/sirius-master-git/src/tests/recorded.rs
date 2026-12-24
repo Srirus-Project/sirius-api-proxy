@@ -1,9 +1,8 @@
 //! Bytes that earlier releases wrote into state directories and repositories.
 
-use crate::{
-    master_git::{self, CommitPolicy, Layout, Options},
-    tests::support::{git_output, install_plain_master, registry_scope},
-};
+use crate::{commit_with_options, CommitPolicy, Layout, Options};
+use sirius_master::fixtures::{install_plain_master, registry_scope};
+use sirius_testkit::git::git_output;
 
 /// Commits both layouts of one snapshot and compares everything that does not depend on the time.
 #[tokio::test]
@@ -40,8 +39,7 @@ async fn master_git_recorded_trees_commits_and_marker_are_reproduced() {
         };
         let scope = registry_scope();
         let policy = CommitPolicy::default();
-        let receipt =
-            master_git::commit_with_options(&source, &state, scope, &policy, &options).await;
+        let receipt = commit_with_options(&source, &state, scope, &policy, &options).await;
         let receipt = receipt.unwrap();
         let raw = git_output(&repository, &["cat-file", "commit", &receipt.commit]).unwrap();
         // The time and its zone are the last two fields of both identity lines.

@@ -248,9 +248,3 @@ zstd.workspace = true
 lto = "thin"
 codegen-units = 1
 strip = true
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true

@@ -2310,7 +2310,6 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "ipnet",
- "libc",
  "md-5",
  "prost",
  "prost-reflect",
@@ -2357,7 +2356,6 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
- "windows-sys 0.61.2",
  "yaml_serde",
  "zstd",
 ]
@@ -2580,6 +2578,7 @@ dependencies = [
 name = "sirius-master-git"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "libc",
  "serde",
  "serde_json",
@@ -2590,7 +2589,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "url",
- "uuid",
  "windows-sys 0.61.2",
 ]
 

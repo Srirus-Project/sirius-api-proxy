@@ -1,12 +1,22 @@
 //! Bounded execution of the Git program.
 
-use std::time::Duration;
+use crate::process::{self, Error};
+use std::{ffi::OsString, path::Path, time::Duration};
+
+/// Without input.
+async fn run(
+    executable: &Path,
+    directory: &Path,
+    args: &[OsString],
+    timeout: Duration,
+    output_limit: usize,
+) -> Result<Vec<u8>, Error> {
+    process::run(executable, directory, args, timeout, output_limit, &[]).await
+}
 
 #[cfg(unix)]
 #[tokio::test]
 async fn git_execution_runs_real_git_and_bounds_output_without_error_leaks() {
-    use crate::git_process::{run, Error};
-    use std::{ffi::OsString, path::Path};
     let directory = tempfile::tempdir().unwrap();
     let args = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
     run(
@@ -86,8 +96,6 @@ async fn git_execution_runs_real_git_and_bounds_output_without_error_leaks() {
 #[cfg(windows)]
 #[tokio::test]
 async fn git_execution_on_windows_bounds_output_and_contains_helpers() {
-    use crate::git_process::{run, Error};
-    use std::{ffi::OsString, path::Path};
     let root = tempfile::tempdir().unwrap();
     let script = |name: &str, body: &str| {
         std::fs::write(root.path().join(name), format!("@echo off\r\n{body}\r\n")).unwrap();
@@ -211,8 +219,6 @@ async fn git_execution_on_windows_bounds_output_and_contains_helpers() {
 #[cfg(unix)]
 #[tokio::test]
 async fn git_execution_timeout_and_future_cancellation_kill_helpers() {
-    use crate::git_process::{run, Error};
-    use std::{ffi::OsString, path::Path};
     let root = tempfile::tempdir().unwrap();
     let script = "(sleep 1; printf survived > finished) & printf ready > ready; wait";
     let args: Vec<OsString> = ["-c", script].into_iter().map(OsString::from).collect();

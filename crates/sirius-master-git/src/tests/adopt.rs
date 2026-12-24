@@ -1,8 +1,19 @@
 //! Adoption of a branch whose local state was lost.
 
-use super::{adopt_fixture_commit, adopt_git, adopt_local_ref, adopt_remote, adopt_tree_entries};
-use crate::tests::support::{git_output, install_plain_master, registry_scope};
+use super::repositories::{
+    adopt_fixture_commit, adopt_git, adopt_local_ref, adopt_remote, adopt_tree_entries,
+};
+use crate::{
+    adopt, adopt_with_options, commit, publish, publish_with_options, repository::Repository,
+    state::StateDirectory, CommitPolicy, Error, Layout, Options, Remote, DEFAULT_BRANCH,
+};
 use serde_json::json;
+use sirius_core::region::{Platform, Region};
+use sirius_master::{
+    fixtures::{install_plain_master, registry_scope},
+    published::{manifest, PublishedManifest},
+};
+use sirius_testkit::git::git_output;
 
 fn adopt_blob(repository: &std::path::Path, bytes: &[u8]) -> String {
     adopt_git(repository, &["hash-object", "-w", "--stdin"], bytes)
@@ -10,28 +21,25 @@ fn adopt_blob(repository: &std::path::Path, bytes: &[u8]) -> String {
 
 #[tokio::test]
 async fn master_git_adopt_recovers_lost_state() {
-    use crate::{master_git, master_registry as registry};
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let state = root.path().join("git");
     let remote_path = root.path().join("remote.git");
     let remote = adopt_remote(&remote_path);
     install_plain_master(&source, "1.0.0", None, &[("MasterAlpha", b"[1]")]);
-    let published = master_git::publish(&source, &state, registry_scope(), &remote)
+    let published = publish(&source, &state, registry_scope(), &remote)
         .await
         .unwrap();
     assert!(published.changed && published.remote_verified);
     std::fs::remove_dir_all(&state).unwrap();
     // A fresh store never overwrites the remote branch...
     assert!(matches!(
-        master_git::publish(&source, &state, registry_scope(), &remote).await,
-        Err(master_git::Error::RemoteChanged)
+        publish(&source, &state, registry_scope(), &remote).await,
+        Err(Error::RemoteChanged)
     ));
     assert_eq!(adopt_local_ref(&state, "master-data"), None);
     // ...until the operator adopts it; adoption itself never touches the remote.
-    let adoption = master_git::adopt(&state, registry_scope(), &remote)
-        .await
-        .unwrap();
+    let adoption = adopt(&state, registry_scope(), &remote).await.unwrap();
     assert!(adoption.adopted);
     assert_eq!(adoption.previous, None);
     assert_eq!(adoption.commit, published.commit);
@@ -39,12 +47,8 @@ async fn master_git_adopt_recovers_lost_state() {
         adoption.publication.as_deref(),
         Some(published.commit.as_str())
     );
-    let manifest: registry::PublishedManifest = serde_json::from_slice(
-        &registry::manifest(&source, None, registry_scope())
-            .unwrap()
-            .bytes,
-    )
-    .unwrap();
+    let manifest: PublishedManifest =
+        serde_json::from_slice(&manifest(&source, None, registry_scope()).unwrap().bytes).unwrap();
     assert_eq!(adoption.version.as_deref(), Some(manifest.version.as_str()));
     assert_eq!(
         adopt_local_ref(&state, "master-data").as_deref(),
@@ -61,7 +65,7 @@ async fn master_git_adopt_recovers_lost_state() {
         json.as_object().unwrap().keys().collect::<Vec<_>>(),
         ["adopted", "commit", "previous", "publication", "version"]
     );
-    let after = master_git::publish(&source, &state, registry_scope(), &remote)
+    let after = publish(&source, &state, registry_scope(), &remote)
         .await
         .unwrap();
     assert!(!after.changed && after.remote_verified);
@@ -70,14 +74,13 @@ async fn master_git_adopt_recovers_lost_state() {
 
 #[tokio::test]
 async fn master_git_adopt_fast_forwards_over_manual_readme_commit() {
-    use crate::master_git;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let state = root.path().join("git");
     let remote_path = root.path().join("remote.git");
     let remote = adopt_remote(&remote_path);
     install_plain_master(&source, "1.0.0", None, &[("MasterAlpha", b"[1]")]);
-    let first = master_git::publish(&source, &state, registry_scope(), &remote)
+    let first = publish(&source, &state, registry_scope(), &remote)
         .await
         .unwrap();
     let mut entries = adopt_tree_entries(&remote_path, &first.commit);
@@ -93,19 +96,17 @@ async fn master_git_adopt_fast_forwards_over_manual_readme_commit() {
         "Add README",
     );
     assert!(matches!(
-        master_git::publish(&source, &state, registry_scope(), &remote).await,
-        Err(master_git::Error::RemoteChanged)
+        publish(&source, &state, registry_scope(), &remote).await,
+        Err(Error::RemoteChanged)
     ));
-    let adoption = master_git::adopt(&state, registry_scope(), &remote)
-        .await
-        .unwrap();
+    let adoption = adopt(&state, registry_scope(), &remote).await.unwrap();
     assert!(adoption.adopted);
     assert_eq!(adoption.previous.as_deref(), Some(first.commit.as_str()));
     assert_eq!(adoption.commit, readme);
     assert_eq!(adoption.publication.as_deref(), Some(first.commit.as_str()));
     assert_eq!(adoption.version.as_deref(), Some("1.0.0"));
     install_plain_master(&source, "1.0.1", None, &[("MasterAlpha", b"[2]")]);
-    let next = master_git::publish(&source, &state, registry_scope(), &remote)
+    let next = publish(&source, &state, registry_scope(), &remote)
         .await
         .unwrap();
     assert!(next.changed && next.remote_verified);
@@ -127,27 +128,26 @@ async fn master_git_adopt_fast_forwards_over_manual_readme_commit() {
 
 #[tokio::test]
 async fn master_git_adopt_refuses_divergence() {
-    use crate::master_git;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let state = root.path().join("git");
     let remote_path = root.path().join("remote.git");
     let remote = adopt_remote(&remote_path);
     install_plain_master(&source, "1.0.0", None, &[("MasterAlpha", b"[1]")]);
-    let x = master_git::publish(&source, &state, registry_scope(), &remote)
+    let x = publish(&source, &state, registry_scope(), &remote)
         .await
         .unwrap()
         .commit;
     install_plain_master(&source, "1.0.1", None, &[("MasterAlpha", b"[2]")]);
-    let y = master_git::commit(&source, &state, registry_scope())
+    let y = commit(&source, &state, registry_scope())
         .await
         .unwrap()
         .commit;
     let entries = adopt_tree_entries(&remote_path, &x);
     let z = adopt_fixture_commit(&remote_path, "master-data", &entries, Some(&x), "manual");
     assert!(matches!(
-        master_git::adopt(&state, registry_scope(), &remote).await,
-        Err(master_git::Error::RemoteChanged)
+        adopt(&state, registry_scope(), &remote).await,
+        Err(Error::RemoteChanged)
     ));
     assert_eq!(adopt_local_ref(&state, "master-data"), Some(y));
     assert_eq!(
@@ -160,7 +160,6 @@ async fn master_git_adopt_refuses_divergence() {
 
 #[tokio::test]
 async fn master_git_adopt_refuses_unrecognized_history() {
-    use crate::master_git;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let remote_path = root.path().join("remote.git");
@@ -168,9 +167,9 @@ async fn master_git_adopt_refuses_unrecognized_history() {
     let not_adoptable = |state: std::path::PathBuf| {
         let remote = remote.clone();
         async move {
-            let result = master_git::adopt(&state, registry_scope(), &remote).await;
+            let result = adopt(&state, registry_scope(), &remote).await;
             assert!(
-                matches!(result, Err(master_git::Error::NotAdoptable)),
+                matches!(result, Err(Error::NotAdoptable)),
                 "{:?}",
                 result.map(|a| a.commit)
             );
@@ -197,7 +196,7 @@ async fn master_git_adopt_refuses_unrecognized_history() {
         b"",
     );
     install_plain_master(&source, "1.0.0", None, &[("MasterAlpha", b"[1]")]);
-    let x = master_git::publish(
+    let x = publish(
         &source,
         &root.path().join("owner"),
         registry_scope(),
@@ -224,7 +223,7 @@ async fn master_git_adopt_refuses_unrecognized_history() {
         &["update-ref", "refs/heads/master-data", &manual[63]],
         b"",
     );
-    let deep = master_git::adopt(&root.path().join("b"), registry_scope(), &remote)
+    let deep = adopt(&root.path().join("b"), registry_scope(), &remote)
         .await
         .unwrap();
     assert!(deep.adopted);
@@ -291,7 +290,7 @@ async fn master_git_adopt_refuses_unrecognized_history() {
         Some(&x),
         "Sirius Master jp 1.0.0",
     );
-    let adoption = master_git::adopt(&root.path().join("subject"), registry_scope(), &remote)
+    let adoption = adopt(&root.path().join("subject"), registry_scope(), &remote)
         .await
         .unwrap();
     assert_eq!(adoption.publication.as_deref(), Some(copy.as_str()));
@@ -299,7 +298,6 @@ async fn master_git_adopt_refuses_unrecognized_history() {
 
 #[tokio::test]
 async fn master_git_adopt_checks_region_scope_and_layout() {
-    use crate::{master_git, region::Region};
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let native_path = root.path().join("native.git");
@@ -310,7 +308,7 @@ async fn master_git_adopt_checks_region_scope_and_layout() {
         Some("asset-1"),
         &[("MasterAlpha", b"[1]")],
     );
-    master_git::publish(
+    publish(
         &source,
         &root.path().join("owner"),
         registry_scope(),
@@ -318,14 +316,14 @@ async fn master_git_adopt_checks_region_scope_and_layout() {
     )
     .await
     .unwrap();
-    let indented = master_git::Options {
-        layout: master_git::Layout::IndentedRoot,
+    let indented = Options {
+        layout: Layout::IndentedRoot,
         branch: "main".into(),
         ..Default::default()
     };
-    let native_on_indented_branch = master_git::Options {
-        layout: master_git::Layout::IndentedRoot,
-        branch: master_git::DEFAULT_BRANCH.into(),
+    let native_on_indented_branch = Options {
+        layout: Layout::IndentedRoot,
+        branch: DEFAULT_BRANCH.into(),
         ..Default::default()
     };
     let mut en = registry_scope();
@@ -333,11 +331,11 @@ async fn master_git_adopt_checks_region_scope_and_layout() {
     let mut review = registry_scope();
     review.environment = "review".into();
     let mut android = registry_scope();
-    android.platform = crate::region::Platform::Android;
+    android.platform = Platform::Android;
     for (index, (scope, options)) in [
-        (en.clone(), master_git::Options::default()),
-        (review.clone(), master_git::Options::default()),
-        (android, master_git::Options::default()),
+        (en.clone(), Options::default()),
+        (review.clone(), Options::default()),
+        (android, Options::default()),
         (registry_scope(), native_on_indented_branch),
     ]
     .into_iter()
@@ -345,15 +343,15 @@ async fn master_git_adopt_checks_region_scope_and_layout() {
     {
         let state = root.path().join(format!("native-{index}"));
         assert!(matches!(
-            master_git::adopt_with_options(&state, scope, &native, &options).await,
-            Err(master_git::Error::NotAdoptable)
+            adopt_with_options(&state, scope, &native, &options).await,
+            Err(Error::NotAdoptable)
         ));
         assert_eq!(adopt_local_ref(&state, &options.branch), None);
     }
     let indented_path = root.path().join("indented.git");
     let indented_remote = adopt_remote(&indented_path);
-    let policy = master_git::CommitPolicy::default();
-    let published = master_git::publish_with_options(
+    let policy = CommitPolicy::default();
+    let published = publish_with_options(
         &source,
         &root.path().join("indented-owner"),
         registry_scope(),
@@ -363,40 +361,39 @@ async fn master_git_adopt_checks_region_scope_and_layout() {
     )
     .await
     .unwrap();
-    let native_main = master_git::Options {
-        layout: master_git::Layout::Native,
+    let native_main = Options {
+        layout: Layout::Native,
         branch: "main".into(),
         ..Default::default()
     };
     assert!(matches!(
-        master_git::adopt_with_options(
+        adopt_with_options(
             &root.path().join("indented-native"),
             registry_scope(),
             &indented_remote,
             &native_main,
         )
         .await,
-        Err(master_git::Error::NotAdoptable)
+        Err(Error::NotAdoptable)
     ));
     assert!(matches!(
-        master_git::adopt_with_options(
+        adopt_with_options(
             &root.path().join("indented-en"),
             en,
             &indented_remote,
             &indented,
         )
         .await,
-        Err(master_git::Error::NotAdoptable)
+        Err(Error::NotAdoptable)
     ));
     let state = root.path().join("indented");
-    let adoption =
-        master_git::adopt_with_options(&state, registry_scope(), &indented_remote, &indented)
-            .await
-            .unwrap();
+    let adoption = adopt_with_options(&state, registry_scope(), &indented_remote, &indented)
+        .await
+        .unwrap();
     assert!(adoption.adopted);
     assert_eq!(adoption.commit, published.commit);
     assert_eq!(adoption.version.as_deref(), Some("1.0.0"));
-    let after = master_git::publish_with_options(
+    let after = publish_with_options(
         &source,
         &state,
         registry_scope(),
@@ -428,20 +425,19 @@ async fn master_git_adopt_checks_region_scope_and_layout() {
         "Sirius Master jp 1.0.0",
     );
     assert!(matches!(
-        master_git::adopt_with_options(
+        adopt_with_options(
             &root.path().join("indented-compact"),
             registry_scope(),
             &indented_remote,
             &indented,
         )
         .await,
-        Err(master_git::Error::NotAdoptable)
+        Err(Error::NotAdoptable)
     ));
 }
 
 #[tokio::test]
 async fn master_git_adopt_accepts_legacy_hk_alias() {
-    use crate::{master_git, region::Region};
     let root = tempfile::tempdir().unwrap();
     let remote_path = root.path().join("remote.git");
     let remote = adopt_remote(&remote_path);
@@ -469,57 +465,52 @@ async fn master_git_adopt_accepts_legacy_hk_alias() {
     let mut hk = registry_scope();
     hk.region = Region::Hk;
     let state = root.path().join("hk");
-    let adoption = master_git::adopt(&state, hk, &remote).await.unwrap();
+    let adoption = adopt(&state, hk, &remote).await.unwrap();
     assert!(adoption.adopted);
     assert_eq!(adoption.commit, commit);
     assert_eq!(adoption.version.as_deref(), Some("9.9.9"));
     assert!(matches!(
-        master_git::adopt(&root.path().join("jp"), registry_scope(), &remote).await,
-        Err(master_git::Error::NotAdoptable)
+        adopt(&root.path().join("jp"), registry_scope(), &remote).await,
+        Err(Error::NotAdoptable)
     ));
 }
 
 #[tokio::test]
 async fn master_git_adopt_remote_absent_and_noop_cases() {
-    use crate::master_git;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let state = root.path().join("git");
     let remote_path = root.path().join("remote.git");
     let remote = adopt_remote(&remote_path);
     assert!(matches!(
-        master_git::adopt(&root.path().join("empty"), registry_scope(), &remote).await,
-        Err(master_git::Error::NotAdoptable)
+        adopt(&root.path().join("empty"), registry_scope(), &remote).await,
+        Err(Error::NotAdoptable)
     ));
-    let missing = master_git::Remote {
+    let missing = Remote {
         url: url::Url::from_directory_path(root.path().join("missing.git"))
             .unwrap()
             .to_string(),
         ..remote.clone()
     };
     assert!(matches!(
-        master_git::adopt(&root.path().join("missing"), registry_scope(), &missing).await,
-        Err(master_git::Error::Git)
+        adopt(&root.path().join("missing"), registry_scope(), &missing).await,
+        Err(Error::Git)
     ));
     install_plain_master(&source, "1.0.0", None, &[("MasterAlpha", b"[1]")]);
-    let x = master_git::publish(&source, &state, registry_scope(), &remote)
+    let x = publish(&source, &state, registry_scope(), &remote)
         .await
         .unwrap()
         .commit;
-    let equal = master_git::adopt(&state, registry_scope(), &remote)
-        .await
-        .unwrap();
+    let equal = adopt(&state, registry_scope(), &remote).await.unwrap();
     assert!(!equal.adopted && equal.publication.is_none() && equal.version.is_none());
     assert_eq!(equal.commit, x);
     assert_eq!(equal.previous.as_deref(), Some(x.as_str()));
     install_plain_master(&source, "1.0.1", None, &[("MasterAlpha", b"[2]")]);
-    let y = master_git::commit(&source, &state, registry_scope())
+    let y = commit(&source, &state, registry_scope())
         .await
         .unwrap()
         .commit;
-    let behind = master_git::adopt(&state, registry_scope(), &remote)
-        .await
-        .unwrap();
+    let behind = adopt(&state, registry_scope(), &remote).await.unwrap();
     assert!(!behind.adopted && behind.publication.is_none());
     assert_eq!(behind.commit, y);
     assert_eq!(adopt_local_ref(&state, "master-data"), Some(y));
@@ -533,49 +524,46 @@ async fn master_git_adopt_remote_absent_and_noop_cases() {
 
 #[tokio::test]
 async fn master_git_adopt_cas_rejects_stale_expected_value() {
-    use crate::master_git;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let state = root.path().join("git");
     install_plain_master(&source, "1.0.0", None, &[("MasterAlpha", b"[1]")]);
-    let x = master_git::commit(&source, &state, registry_scope())
+    let x = commit(&source, &state, registry_scope())
         .await
         .unwrap()
         .commit;
     install_plain_master(&source, "1.0.1", None, &[("MasterAlpha", b"[2]")]);
-    let y = master_git::commit(&source, &state, registry_scope())
+    let y = commit(&source, &state, registry_scope())
         .await
         .unwrap()
         .commit;
-    let options = master_git::Options::default();
+    let owned = StateDirectory::own(&state, &registry_scope()).unwrap();
+    let repository = Repository::open(owned, &Options::default(), CommitPolicy::default())
+        .await
+        .unwrap();
     for stale in [Some(x.as_str()), None] {
         assert!(matches!(
-            master_git::advance_for_test(&state, registry_scope(), &options, &x, stale).await,
-            Err(master_git::Error::Git)
+            repository.advance(&x, stale).await,
+            Err(Error::Git)
         ));
         assert_eq!(
             adopt_local_ref(&state, "master-data").as_deref(),
             Some(y.as_str())
         );
     }
-    master_git::advance_for_test(&state, registry_scope(), &options, &x, Some(&y))
-        .await
-        .unwrap();
+    repository.advance(&x, Some(&y)).await.unwrap();
     assert_eq!(adopt_local_ref(&state, "master-data"), Some(x));
 }
 
 #[tokio::test]
 async fn master_git_adopt_respects_owner_lock_and_ownership() {
-    use crate::master_git;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("master");
     let state = root.path().join("git");
     install_plain_master(&source, "1.0.0", None, &[("MasterAlpha", b"[1]")]);
-    master_git::commit(&source, &state, registry_scope())
-        .await
-        .unwrap();
+    commit(&source, &state, registry_scope()).await.unwrap();
     // The remote does not exist: reaching it would be `Git`, not the local refusal.
-    let unreachable = master_git::Remote {
+    let unreachable = Remote {
         proxy_url_env: None,
         url: url::Url::from_directory_path(root.path().join("missing.git"))
             .unwrap()
@@ -591,8 +579,8 @@ async fn master_git_adopt_respects_owner_lock_and_ownership() {
         .unwrap();
     owner.try_lock().unwrap();
     assert!(matches!(
-        master_git::adopt(&state, registry_scope(), &unreachable).await,
-        Err(master_git::Error::Locked)
+        adopt(&state, registry_scope(), &unreachable).await,
+        Err(Error::Locked)
     ));
     // Explicit unlock: see master_git_refuses_unowned_locked_and_linked_destinations.
     owner.unlock().unwrap();
@@ -601,8 +589,8 @@ async fn master_git_adopt_respects_owner_lock_and_ownership() {
     std::fs::create_dir(&occupied).unwrap();
     std::fs::write(occupied.join("keep"), b"user-data").unwrap();
     assert!(matches!(
-        master_git::adopt(&occupied, registry_scope(), &unreachable).await,
-        Err(master_git::Error::Ownership)
+        adopt(&occupied, registry_scope(), &unreachable).await,
+        Err(Error::Ownership)
     ));
     // As for publication, only the lock file may be created; no marker or repository.
     assert!(!occupied.join("sirius-git.json").exists());
@@ -611,25 +599,25 @@ async fn master_git_adopt_respects_owner_lock_and_ownership() {
     let linked = root.path().join("linked");
     std::os::unix::fs::symlink(&state, &linked).unwrap();
     assert!(matches!(
-        master_git::adopt(&linked, registry_scope(), &unreachable).await,
-        Err(master_git::Error::Ownership)
+        adopt(&linked, registry_scope(), &unreachable).await,
+        Err(Error::Ownership)
     ));
     let mut wrong = registry_scope();
     wrong.environment = "review".into();
     assert!(matches!(
-        master_git::adopt(&state, wrong, &unreachable).await,
-        Err(master_git::Error::Ownership)
+        adopt(&state, wrong, &unreachable).await,
+        Err(Error::Ownership)
     ));
     assert!(matches!(
-        master_git::adopt(
+        adopt(
             &state,
             registry_scope(),
-            &master_git::Remote {
+            &Remote {
                 allow_file: false,
                 ..unreachable.clone()
             }
         )
         .await,
-        Err(master_git::Error::RemoteConfig)
+        Err(Error::RemoteConfig)
     ));
 }

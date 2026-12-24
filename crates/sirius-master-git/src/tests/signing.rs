@@ -1,12 +1,19 @@
 //! SSH and OpenPGP signatures and commit identity.
 
 #[cfg(unix)]
-use crate::tests::support::{master_fixture, master_git_message, registry_fixture, registry_scope};
+use crate::{commit_with_policy, Identity};
+use crate::{CommitPolicy, Signing, SigningFormat};
+#[cfg(unix)]
+use sirius_master::{
+    fixtures::{master_fixture, registry_fixture, registry_scope},
+    import::import_directory,
+};
+#[cfg(unix)]
+use sirius_testkit::git::master_git_message;
 
 #[cfg(unix)]
 #[tokio::test]
 async fn master_git_policy_signs_with_ssh_and_preserves_refs_when_signer_fails() {
-    use crate::master_git::{self, CommitPolicy, Identity, Signing, SigningFormat};
     let (root, input, source, _) = registry_fixture();
     let state = root.path().join("git-state");
     let key = root.path().join("signing-key");
@@ -31,7 +38,7 @@ async fn master_git_policy_signs_with_ssh_and_preserves_refs_when_signer_fails()
             program: None,
         }),
     };
-    let first = master_git::commit_with_policy(&source, &state, registry_scope(), &policy)
+    let first = commit_with_policy(&source, &state, registry_scope(), &policy)
         .await
         .unwrap();
     let repo = state.join("repository.git");
@@ -71,7 +78,7 @@ async fn master_git_policy_signs_with_ssh_and_preserves_refs_when_signer_fails()
     assert_eq!(message.matches("\nSirius-Content-SHA256: ").count(), 1);
     assert_eq!(trailer, first.content_sha256);
     assert!(
-        !master_git::commit_with_policy(&source, &state, registry_scope(), &policy)
+        !commit_with_policy(&source, &state, registry_scope(), &policy)
             .await
             .unwrap()
             .changed
@@ -83,18 +90,18 @@ async fn master_git_policy_signs_with_ssh_and_preserves_refs_when_signer_fails()
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    crate::master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
     let mut invalid = policy.clone();
     invalid.signing.as_mut().unwrap().program = Some(root.path().join("missing-signer"));
     assert!(
-        master_git::commit_with_policy(&source, &state, registry_scope(), &invalid)
+        commit_with_policy(&source, &state, registry_scope(), &invalid)
             .await
             .is_err()
     );
     assert_eq!(read(&["rev-parse", "HEAD"]).trim(), first.commit);
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), before);
-    let next = master_git::commit_with_policy(&source, &state, registry_scope(), &policy)
+    let next = commit_with_policy(&source, &state, registry_scope(), &policy)
         .await
         .unwrap();
     assert!(next.changed);
@@ -118,7 +125,6 @@ async fn master_git_policy_signs_with_ssh_and_preserves_refs_when_signer_fails()
 
 #[test]
 fn master_git_commit_policy_rejects_injected_identity_key_and_signer_program() {
-    use crate::master_git::{CommitPolicy, Signing, SigningFormat};
     let mut policy = CommitPolicy::default();
     for name in ["", "a\nb", "a<b", "a>b"] {
         policy.author.name = name.into();
@@ -163,7 +169,6 @@ fn master_git_commit_policy_rejects_injected_identity_key_and_signer_program() {
 #[tokio::test]
 #[ignore = "requires SIRIUS_TEST_GPG_PROGRAM and gpgconf for isolated OpenPGP signing"]
 async fn master_git_openpgp_policy_signs_and_verifies_with_isolated_keyring() {
-    use crate::master_git::{self, CommitPolicy, Signing, SigningFormat};
     use std::os::unix::fs::PermissionsExt;
     let program = std::env::var("SIRIUS_TEST_GPG_PROGRAM").unwrap();
     let home_root = tempfile::tempdir_in("/tmp").unwrap();
@@ -239,7 +244,7 @@ async fn master_git_openpgp_policy_signs_and_verifies_with_isolated_keyring() {
         }),
         ..Default::default()
     };
-    let receipt = master_git::commit_with_policy(&source, &state, registry_scope(), &policy)
+    let receipt = commit_with_policy(&source, &state, registry_scope(), &policy)
         .await
         .unwrap();
     let verified = std::process::Command::new("git")

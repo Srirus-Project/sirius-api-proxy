@@ -1,27 +1,17 @@
-//! Publication of Master data to Git.
+//! Local repositories that stand for the remote, and what tests read and write in them.
 
-#[cfg(unix)]
-mod adopt;
-mod commit;
-mod layout;
-mod process;
-mod recorded;
-mod remote;
-mod signing;
-
-#[cfg(unix)]
-use crate::tests::support::git_output;
+use crate::Remote;
+use sirius_testkit::git::git_output;
 
 /// A local bare repository reached over `file://`, for offline remote Git tests.
-#[cfg(unix)]
-fn adopt_remote(path: &std::path::Path) -> crate::master_git::Remote {
+pub(super) fn adopt_remote(path: &std::path::Path) -> Remote {
     assert!(std::process::Command::new("git")
         .args(["init", "--bare", "--quiet"])
         .arg(path)
         .status()
         .unwrap()
         .success());
-    crate::master_git::Remote {
+    Remote {
         proxy_url_env: None,
         url: url::Url::from_directory_path(path).unwrap().to_string(),
         authorization_env: None,
@@ -30,8 +20,7 @@ fn adopt_remote(path: &std::path::Path) -> crate::master_git::Remote {
     }
 }
 
-#[cfg(unix)]
-fn adopt_git(repository: &std::path::Path, args: &[&str], input: &[u8]) -> String {
+pub(super) fn adopt_git(repository: &std::path::Path, args: &[&str], input: &[u8]) -> String {
     use std::io::Write;
     let mut child = std::process::Command::new("git")
         .arg("--git-dir")
@@ -54,8 +43,7 @@ fn adopt_git(repository: &std::path::Path, args: &[&str], input: &[u8]) -> Strin
 }
 
 /// Commit `entries` (`mode type oid\tname` lines) on `parent` and point `branch` at it.
-#[cfg(unix)]
-fn adopt_fixture_commit(
+pub(super) fn adopt_fixture_commit(
     repository: &std::path::Path,
     branch: &str,
     entries: &[String],
@@ -76,16 +64,14 @@ fn adopt_fixture_commit(
     commit
 }
 
-#[cfg(unix)]
-fn adopt_tree_entries(repository: &std::path::Path, commit: &str) -> Vec<String> {
+pub(super) fn adopt_tree_entries(repository: &std::path::Path, commit: &str) -> Vec<String> {
     adopt_git(repository, &["ls-tree", commit], b"")
         .lines()
         .map(str::to_owned)
         .collect()
 }
 
-#[cfg(unix)]
-fn adopt_local_ref(state: &std::path::Path, branch: &str) -> Option<String> {
+pub(super) fn adopt_local_ref(state: &std::path::Path, branch: &str) -> Option<String> {
     git_output(
         &state.join("repository.git"),
         &[

@@ -1,10 +1,10 @@
 //! Unit and integration tests, split by the part of the service that owns the behaviour.
 //!
-//! The areas follow the dependency direction of the code, lowest first: `master_git`, `master_db`;
-//! `game`, `routing`, `dispatch`, `pipeline`; `registry`, `api`; `app`. A test that needs several
-//! areas belongs to the highest one, and to `app` when neither of them may know the other. `golden`
-//! holds recorded wire and file formats, `support` the shared builders and the names of the fakes.
-//! The tests of code that has moved to a crate are in that crate.
+//! The areas follow the dependency direction of the code, lowest first: `master_db`; `game`,
+//! `routing`, `dispatch`, `pipeline`; `registry`, `api`; `app`. A test that needs several areas
+//! belongs to the highest one, and to `app` when neither of them may know the other. `golden` holds
+//! recorded wire and file formats, `support` the shared builders and the names of the fakes. The
+//! tests of code that has moved to a crate are in that crate.
 //!
 //! A file never mixes tests that need the regional `Config` or a `GameClient` with tests that do
 //! not. All tests of this tree stay in one test binary, because the PostgreSQL and bundle locks in
@@ -16,7 +16,6 @@ mod dispatch;
 mod game;
 mod golden;
 mod master_db;
-mod master_git;
 mod pipeline;
 mod registry;
 mod routing;
