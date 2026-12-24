@@ -27,7 +27,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
+sirius-master = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 uuid.workspace = true
 yaml_serde.workspace = true

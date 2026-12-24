@@ -4,9 +4,8 @@ pub use sirius_core::{
     digest::{digest, hash_valid},
     scope::Scope,
 };
-pub(crate) use sirius_master::{
-    history::committed_history, limits::MAX_TOTAL, published::table_intact, retention::retain,
-};
+#[cfg(test)]
+pub(crate) use sirius_master::{history::committed_history, Publication};
 pub use sirius_master::{
     history::{
         history, history_page, manifest_by_hash, valid_history_cursor, History, HistoryEntry,
@@ -16,5 +15,4 @@ pub use sirius_master::{
     store::current_snapshot,
     tables::{File, Inventory},
 };
-#[cfg(test)]
-pub(crate) use sirius_master::{retention_boundary, Publication};
+pub(crate) use sirius_master::{published::table_intact, retention::retain};

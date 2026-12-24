@@ -108,19 +108,11 @@ pub(crate) async fn wait_git_status(
 }
 
 pub(crate) fn master_database_config() -> crate::master_database::Config {
-    crate::master_database::Config {
-        host: postgres::HOST.into(),
-        port: 5432,
-        database: postgres::DATABASE.into(),
-        username: postgres::USER.into(),
-        password_env: postgres::PASSWORD_ENV.into(),
-        root_certificate: None,
-        plaintext_loopback: true,
-        timeout_seconds: 10,
-        read_timeout_seconds: None,
-        keep_snapshots: 2,
-        max_read_connections: 4,
-    }
+    sirius_master_db::fixtures::local_config(
+        postgres::DATABASE,
+        postgres::USER,
+        postgres::PASSWORD_ENV,
+    )
 }
 
 /// Anonymous Global Master updater against a local mock CDN root.

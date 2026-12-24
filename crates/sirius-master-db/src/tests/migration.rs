@@ -1,50 +1,60 @@
 //! Migration of the file history into the database.
 
-use crate::tests::support::{
-    history_snapshots, master_database_config, master_fixture, registry_fixture, registry_scope,
-    retention_chain, retention_imports, retention_prune, POSTGRES_TEST_LOCK,
-};
+use super::{master_database_config, test_database};
+use crate::{migrate_history, migration_plan_digest, publish, Error, MigrationReceipt, Reader};
 use serde_json::{json, Value};
+use sirius_core::digest::digest;
+use sirius_master::{
+    fixtures::{
+        history_snapshots, master_fixture, registry_fixture, registry_scope, retention_chain,
+        retention_imports, retention_prune,
+    },
+    history::{committed_history, History},
+    import::{import_directory, import_directory_with_resource_version},
+    published::PublishedManifest,
+    retention_boundary,
+    store::current_snapshot,
+};
+use sirius_testkit::locks::POSTGRES_TEST_LOCK;
 use std::time::Duration;
 
 #[tokio::test]
 async fn master_database_migration_verifies_committed_chain_before_connection() {
-    use crate::{master, master_database as db, master_registry as registry};
     let cfg = master_database_config();
     let (_root, input, source, _) = registry_fixture();
-    let first = registry::current_snapshot(&source).unwrap();
+    let first = current_snapshot(&source).unwrap();
     let (_, decoder, _) = master_fixture();
-    master::import_directory(&input, &source, &decoder).unwrap();
-    let head = registry::current_snapshot(&source).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
+    let head = current_snapshot(&source).unwrap();
     // A valid but uncommitted directory must not be discovered by scanning.
-    master::import_directory(&input, &source, &decoder).unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
     std::fs::write(source.join("CURRENT"), &head).unwrap();
-    let chain = registry::committed_history(&source, registry_scope()).unwrap();
+    let chain = committed_history(&source, registry_scope()).unwrap();
     assert_eq!(chain.entries.len(), 2);
     assert_eq!(chain.entries[0].snapshot, head);
     assert_eq!(chain.entries[1].snapshot, first);
     // A corrupt historical table is rejected even though CURRENT itself is valid.
     std::fs::write(source.join(&first).join("MasterFixture.json"), b"{}").unwrap();
     assert!(matches!(
-        db::migrate_history(&cfg, &source, registry_scope()).await,
-        Err(db::Error::Snapshot)
+        migrate_history(&cfg, &source, registry_scope()).await,
+        Err(Error::Snapshot)
     ));
     // Cycles fail closed rather than silently truncating the migration.
     let publication = source.join(&head).join("publication.json");
     let mut record: Value = serde_json::from_slice(&std::fs::read(&publication).unwrap()).unwrap();
     record["previous_snapshot"] = json!(head);
     std::fs::write(&publication, serde_json::to_vec(&record).unwrap()).unwrap();
-    assert!(registry::committed_history(&source, registry_scope()).is_err());
+    assert!(committed_history(&source, registry_scope()).is_err());
     // A legacy head remains an explicit boundary, not a guessed directory chronology.
     std::fs::remove_file(&publication).unwrap();
-    let chain = registry::committed_history(&source, registry_scope()).unwrap();
+    let chain = committed_history(&source, registry_scope()).unwrap();
     assert!(chain.legacy_boundary);
     assert_eq!(chain.entries.len(), 1);
 }
 
 /// The migration source-plan hash exactly as 1.2.x computed it: the History serialization of
 /// that release, which had no `resource_version` in its entries.
-fn legacy_migration_plan_digest(history: &crate::master_registry::History) -> String {
+fn legacy_migration_plan_digest(history: &History) -> String {
     fn text<T: serde::Serialize + ?Sized>(value: &T) -> String {
         serde_json::to_string(value).unwrap()
     }
@@ -64,7 +74,7 @@ fn legacy_migration_plan_digest(history: &crate::master_registry::History) -> St
         })
         .collect::<Vec<_>>()
         .join(",");
-    sirius_core::digest::digest(
+    digest(
         format!(
             r#"{{"schema_version":{},"scope":{},"head":{},"entries":[{entries}],"has_more":{},"next_before":{},"legacy_boundary":{}}}"#,
             history.schema_version,
@@ -80,35 +90,28 @@ fn legacy_migration_plan_digest(history: &crate::master_registry::History) -> St
 
 #[test]
 fn master_database_migration_plan_digest_is_frozen() {
-    use crate::{master, master_database as db, master_registry as registry};
     let (_root, input, source, _) = registry_fixture();
     let (_, decoder, _) = master_fixture();
-    master::import_directory_with_resource_version(&input, &source, &decoder, Some("asset-7"))
-        .unwrap();
-    let history = registry::committed_history(&source, registry_scope()).unwrap();
+    import_directory_with_resource_version(&input, &source, &decoder, Some("asset-7")).unwrap();
+    let history = committed_history(&source, registry_scope()).unwrap();
     assert_eq!(history.entries.len(), 2);
     assert_eq!(
         history.entries[0].resource_version.as_deref(),
         Some("asset-7")
     );
     assert!(history.entries[1].resource_version.is_none());
-    let digest = db::migration_plan_digest(&history).unwrap();
-    assert_eq!(digest, legacy_migration_plan_digest(&history));
+    let plan = migration_plan_digest(&history).unwrap();
+    assert_eq!(plan, legacy_migration_plan_digest(&history));
     // The public History shape moved on; the durable receipt format did not.
-    assert_ne!(
-        digest,
-        registry::digest(&serde_json::to_vec(&history).unwrap())
-    );
+    assert_ne!(plan, digest(&serde_json::to_vec(&history).unwrap()));
 }
 
 #[tokio::test]
 #[ignore = "requires an isolated PostgreSQL server and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn master_database_migration_atomic_order_retention_replay_and_conflict() {
     let _guard = POSTGRES_TEST_LOCK.lock().await;
-    use crate::{master, master_database as db, master_registry as registry};
     use sqlx::{Connection, Row};
-    let mut cfg = master_database_config();
-    cfg.port = sirius_testkit::postgres::port();
+    let cfg = test_database();
     let mut scope = registry_scope();
     scope.environment = format!("migration-{}", uuid::Uuid::new_v4().simple());
     let key = serde_json::to_string(&scope).unwrap();
@@ -122,9 +125,9 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
         )
         .unwrap();
         let asset = (version == "third").then_some("migration-asset-3");
-        master::import_directory_with_resource_version(&input, &source, &decoder, asset).unwrap();
+        import_directory_with_resource_version(&input, &source, &decoder, asset).unwrap();
     }
-    let chain = registry::committed_history(&source, scope.clone()).unwrap();
+    let chain = committed_history(&source, scope.clone()).unwrap();
     assert_eq!(chain.entries.len(), 4);
     assert_eq!(
         chain.entries[0].resource_version.as_deref(),
@@ -134,10 +137,10 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
     // Establish schema and a populated unrelated scope; migration must not overwrite it.
     let mut other = scope.clone();
     other.environment.push_str("-other");
-    let other_receipt = db::publish(&cfg, &source, other.clone()).await.unwrap();
+    let other_receipt = publish(&cfg, &source, other.clone()).await.unwrap();
     assert!(matches!(
-        db::migrate_history(&cfg, &source, other.clone()).await,
-        Err(db::Error::Integrity)
+        migrate_history(&cfg, &source, other.clone()).await,
+        Err(Error::Integrity)
     ));
     let mut conn = sqlx::PgConnection::connect_with(&cfg.options().unwrap())
         .await
@@ -146,14 +149,12 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
     // independent migration before injecting a failure in the final transaction write.
     let mut schema_scope = scope.clone();
     schema_scope.environment.push_str("-schema");
-    db::migrate_history(&cfg, &source, schema_scope)
-        .await
-        .unwrap();
+    migrate_history(&cfg, &source, schema_scope).await.unwrap();
     sqlx::query("ALTER TABLE public.sirius_master_migrations ADD CONSTRAINT sirius_migration_fixture_reject CHECK (publications < 0) NOT VALID")
         .execute(&mut conn).await.unwrap();
     assert!(matches!(
-        db::migrate_history(&cfg, &source, scope.clone()).await,
-        Err(db::Error::Database)
+        migrate_history(&cfg, &source, scope.clone()).await,
+        Err(Error::Database)
     ));
     sqlx::query("ALTER TABLE public.sirius_master_migrations DROP CONSTRAINT sirius_migration_fixture_reject")
         .execute(&mut conn).await.unwrap();
@@ -178,14 +179,14 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
         .unwrap();
     assert!(tokio::time::timeout(
         Duration::from_millis(100),
-        db::migrate_history(&cfg, &source, scope.clone())
+        migrate_history(&cfg, &source, scope.clone())
     )
     .await
     .is_err());
     lock.rollback().await.unwrap();
     let (a, b) = tokio::join!(
-        db::migrate_history(&cfg, &source, scope.clone()),
-        db::migrate_history(&cfg, &source, scope.clone())
+        migrate_history(&cfg, &source, scope.clone()),
+        migrate_history(&cfg, &source, scope.clone())
     );
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_ne!(a.changed, b.changed);
@@ -236,7 +237,7 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
             .await
             .unwrap();
     assert_eq!(count, 2);
-    let reader = db::Reader::new(&cfg).unwrap();
+    let reader = Reader::new(&cfg).unwrap();
     let page = reader.history(&scope, 20, None).await.unwrap();
     assert_eq!(page.entries.iter().filter(|e| e.retained).count(), 3);
     for (event, entry) in page.entries.iter().zip(&chain.entries) {
@@ -247,7 +248,7 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
             entry.published_at.unwrap().timestamp_micros()
         );
     }
-    assert_eq!(registry::current_snapshot(&source).unwrap(), head);
+    assert_eq!(current_snapshot(&source).unwrap(), head);
     // A later normal publication advances CURRENT. Replaying the old migration receipt
     // must acknowledge it without rewinding that newer database state.
     manifest.version = "after-migration".into();
@@ -256,15 +257,15 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    master::import_directory(&input, &source, &decoder).unwrap();
-    let later = db::publish(&cfg, &source, scope.clone()).await.unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
+    let later = publish(&cfg, &source, scope.clone()).await.unwrap();
     assert!(matches!(
-        db::migrate_history(&cfg, &source, scope.clone()).await,
-        Err(db::Error::Integrity)
+        migrate_history(&cfg, &source, scope.clone()).await,
+        Err(Error::Integrity)
     ));
     std::fs::write(source.join("CURRENT"), &head).unwrap();
     assert!(
-        !db::migrate_history(&cfg, &source, scope.clone())
+        !migrate_history(&cfg, &source, scope.clone())
             .await
             .unwrap()
             .changed
@@ -277,8 +278,7 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
             .unwrap();
     assert_eq!(current, later.content_sha256);
     let other_doc = reader.document(&other, None, None).await.unwrap();
-    let other_manifest: registry::PublishedManifest =
-        serde_json::from_slice(&other_doc.bytes).unwrap();
+    let other_manifest: PublishedManifest = serde_json::from_slice(&other_doc.bytes).unwrap();
     assert_eq!(other_manifest.content_sha256, other_receipt.content_sha256);
     assert_eq!(
         reader
@@ -293,21 +293,20 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
 
 #[test]
 fn retention_is_idempotent_and_off_by_default() {
-    use crate::{master_database as db, master_registry as registry};
     let (_root, _input, output, _) = retention_chain(4);
     // Never pruned: no record, no field, and the migration plan digest of 1.2.x.
-    assert!(registry::retention_boundary(&output).unwrap().is_none());
-    let history = registry::committed_history(&output, registry_scope()).unwrap();
+    assert!(retention_boundary(&output).unwrap().is_none());
+    let history = committed_history(&output, registry_scope()).unwrap();
     assert!(!history.retention_boundary);
     assert!(serde_json::to_value(&history)
         .unwrap()
         .get("retention_boundary")
         .is_none());
     assert_eq!(
-        db::migration_plan_digest(&history).unwrap(),
+        migration_plan_digest(&history).unwrap(),
         legacy_migration_plan_digest(&history)
     );
-    let receipt = db::MigrationReceipt {
+    let receipt = MigrationReceipt {
         head: history.head.clone(),
         source_sha256: "0".repeat(64),
         publications: 4,
@@ -317,7 +316,7 @@ fn retention_is_idempotent_and_off_by_default() {
     };
     let encoded = serde_json::to_value(&receipt).unwrap();
     assert!(encoded.get("retention_boundary").is_none());
-    let decoded: db::MigrationReceipt = serde_json::from_value(encoded).unwrap();
+    let decoded: MigrationReceipt = serde_json::from_value(encoded).unwrap();
     assert!(!decoded.retention_boundary);
     assert_eq!(retention_prune(&output, 2), 2);
     let record = output.join("retention.json");
@@ -332,13 +331,13 @@ fn retention_is_idempotent_and_off_by_default() {
         modified
     );
     // A pruned plan differs from any 1.2 plan and records the boundary.
-    let pruned = registry::committed_history(&output, registry_scope()).unwrap();
+    let pruned = committed_history(&output, registry_scope()).unwrap();
     assert!(pruned.retention_boundary);
     assert_ne!(
-        db::migration_plan_digest(&pruned).unwrap(),
+        migration_plan_digest(&pruned).unwrap(),
         legacy_migration_plan_digest(&pruned)
     );
-    let receipt = db::MigrationReceipt {
+    let receipt = MigrationReceipt {
         retention_boundary: true,
         ..receipt
     };
@@ -350,10 +349,9 @@ fn retention_is_idempotent_and_off_by_default() {
 
 #[tokio::test]
 async fn retention_migration_uses_retained_window() {
-    use crate::{master_database as db, master_registry as registry};
     let (_root, _input, output, chain) = retention_chain(4);
     assert_eq!(retention_prune(&output, 2), 2);
-    let history = registry::committed_history(&output, registry_scope()).unwrap();
+    let history = committed_history(&output, registry_scope()).unwrap();
     assert_eq!(history_snapshots(&history), [&chain[3], &chain[2]]);
     assert!(history.retention_boundary && !history.has_more && !history.legacy_boundary);
     // Source verification passes before any connection is attempted: the failure that
@@ -361,39 +359,33 @@ async fn retention_migration_uses_retained_window() {
     let mut cfg = master_database_config();
     cfg.port = 9;
     cfg.timeout_seconds = 2;
-    let result = db::migrate_history(&cfg, &output, registry_scope()).await;
+    let result = migrate_history(&cfg, &output, registry_scope()).await;
     assert!(result.is_err());
-    assert!(!matches!(result, Err(db::Error::Snapshot)));
+    assert!(!matches!(result, Err(Error::Snapshot)));
 }
 
 #[tokio::test]
 #[ignore = "requires an isolated PostgreSQL server and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn master_database_migration_imports_retained_window() {
     let _guard = POSTGRES_TEST_LOCK.lock().await;
-    use crate::{master_database as db, master_registry as registry};
     use sqlx::{Connection, Row};
-    let mut cfg = master_database_config();
-    cfg.port = sirius_testkit::postgres::port();
+    let mut cfg = test_database();
     cfg.keep_snapshots = 10;
     let mut scope = registry_scope();
     scope.environment = format!("retention-{}", uuid::Uuid::new_v4().simple());
     let key = serde_json::to_string(&scope).unwrap();
     let (_root, input, source, _) = retention_chain(5);
     assert_eq!(retention_prune(&source, 3), 2);
-    let chain = registry::committed_history(&source, scope.clone()).unwrap();
+    let chain = committed_history(&source, scope.clone()).unwrap();
     assert_eq!(chain.entries.len(), 3);
-    let receipt = db::migrate_history(&cfg, &source, scope.clone())
-        .await
-        .unwrap();
+    let receipt = migrate_history(&cfg, &source, scope.clone()).await.unwrap();
     assert!(receipt.changed && receipt.retention_boundary && !receipt.legacy_boundary);
     assert_eq!(receipt.publications, 3);
     assert_eq!(
         receipt.source_sha256,
-        db::migration_plan_digest(&chain).unwrap()
+        migration_plan_digest(&chain).unwrap()
     );
-    let replay = db::migrate_history(&cfg, &source, scope.clone())
-        .await
-        .unwrap();
+    let replay = migrate_history(&cfg, &source, scope.clone()).await.unwrap();
     assert!(!replay.changed && replay.retention_boundary);
     let mut conn = sqlx::PgConnection::connect_with(&cfg.options().unwrap())
         .await
@@ -414,7 +406,7 @@ async fn master_database_migration_imports_retained_window() {
     retention_imports(&input, &source, 1);
     assert_eq!(retention_prune(&source, 3), 1);
     assert!(matches!(
-        db::migrate_history(&cfg, &source, scope.clone()).await,
-        Err(db::Error::Integrity)
+        migrate_history(&cfg, &source, scope.clone()).await,
+        Err(Error::Integrity)
     ));
 }

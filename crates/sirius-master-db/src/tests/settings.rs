@@ -1,8 +1,10 @@
 //! Settings and deadlines of the connections. The transport rules are tested in `sirius-postgres`.
 
-use crate::{
-    master_database::Error,
-    tests::support::{master_database_config, registry_fixture, registry_scope},
+use super::master_database_config;
+use crate::{publish, Config, Error, Reader};
+use sirius_master::{
+    fixtures::{registry_fixture, registry_scope},
+    published::{manifest, PublishedManifest},
 };
 use sirius_testkit::env::TempEnv;
 use sqlx::postgres::PgSslMode;
@@ -10,7 +12,6 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn master_database_policy_rejects_unsafe_transport_and_source_before_connecting() {
-    use crate::master_database as db;
     let good = master_database_config();
     good.validate().unwrap();
     for host in [
@@ -41,9 +42,8 @@ async fn master_database_policy_rejects_unsafe_transport_and_source_before_conne
     let (_root, _input, source, _) = registry_fixture();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
     let current = String::from_utf8(before.clone()).unwrap();
-    let document = crate::master_registry::manifest(&source, None, registry_scope()).unwrap();
-    let manifest: crate::master_registry::PublishedManifest =
-        serde_json::from_slice(&document.bytes).unwrap();
+    let document = manifest(&source, None, registry_scope()).unwrap();
+    let manifest: PublishedManifest = serde_json::from_slice(&document.bytes).unwrap();
     std::fs::write(
         source.join(current.trim()).join(&manifest.files[0].name),
         b"{}",
@@ -51,7 +51,7 @@ async fn master_database_policy_rejects_unsafe_transport_and_source_before_conne
     .unwrap();
     // No database or password is needed to prove corrupt source never reaches a connection.
     assert!(matches!(
-        db::publish(&good, &source, registry_scope()).await,
+        publish(&good, &source, registry_scope()).await,
         Err(Error::Snapshot)
     ));
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), before);
@@ -59,7 +59,6 @@ async fn master_database_policy_rejects_unsafe_transport_and_source_before_conne
 
 #[tokio::test]
 async fn master_database_read_deadline_is_bounded_defaulted_and_separate_from_writes() {
-    use crate::master_database as db;
     use std::time::Duration;
     let password = format!("SIRIUS_TEST_DB_{}", uuid::Uuid::new_v4().simple());
     std::env::set_var(&password, "fixture-db-secret");
@@ -78,16 +77,15 @@ async fn master_database_read_deadline_is_bounded_defaulted_and_separate_from_wr
         assert!(c.validate().is_err());
     }
     let yaml = "host: 127.0.0.1\ndatabase: d\nusername: u\npassword_env: P\n";
-    let parsed: db::Config =
-        yaml_serde::from_str(&format!("{yaml}read_timeout_seconds: 5\n")).unwrap();
+    let parsed: Config = yaml_serde::from_str(&format!("{yaml}read_timeout_seconds: 5\n")).unwrap();
     assert_eq!(parsed.read_timeout_seconds, Some(5));
     assert_eq!(
-        yaml_serde::from_str::<db::Config>(yaml)
+        yaml_serde::from_str::<Config>(yaml)
             .unwrap()
             .read_timeout_seconds,
         None
     );
-    assert!(yaml_serde::from_str::<db::Config>(&format!("{yaml}read_timeout_ms: 5\n")).is_err());
+    assert!(yaml_serde::from_str::<Config>(&format!("{yaml}read_timeout_ms: 5\n")).is_err());
     let mut c = good.clone();
     c.timeout_seconds = 120;
     assert_eq!(c.read_timeout(), Duration::from_secs(30));
@@ -107,7 +105,7 @@ async fn master_database_read_deadline_is_bounded_defaulted_and_separate_from_wr
     assert!(read.contains("statement_timeout=30000"), "{read}");
     assert!(read.contains("lock_timeout=30000"), "{read}");
     assert!(!read.contains("fixture-db-secret"));
-    let (deadline, acquire, options) = db::Reader::new(&c).unwrap().limits().await;
+    let (deadline, acquire, options) = Reader::new(&c).unwrap().limits().await;
     assert_eq!(
         (deadline, acquire, options.as_deref()),
         (
@@ -117,7 +115,7 @@ async fn master_database_read_deadline_is_bounded_defaulted_and_separate_from_wr
         )
     );
     c.read_timeout_seconds = Some(2);
-    let (deadline, acquire, options) = db::Reader::new(&c).unwrap().limits().await;
+    let (deadline, acquire, options) = Reader::new(&c).unwrap().limits().await;
     assert_eq!(
         (deadline, acquire),
         (Duration::from_secs(2), Duration::from_secs(2))
@@ -129,7 +127,6 @@ async fn master_database_read_deadline_is_bounded_defaulted_and_separate_from_wr
 
 #[tokio::test]
 async fn master_database_reads_fail_fast_on_unresponsive_server_and_retry() {
-    use crate::master_database as db;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
     let password = format!("SIRIUS_TEST_DB_{}", uuid::Uuid::new_v4().simple());
@@ -151,7 +148,7 @@ async fn master_database_reads_fail_fast_on_unresponsive_server_and_retry() {
     c.port = port;
     c.timeout_seconds = 600;
     c.read_timeout_seconds = Some(1);
-    let reader = db::Reader::new(&c).unwrap();
+    let reader = Reader::new(&c).unwrap();
     let scope = registry_scope();
     let expect_fast = |started: Instant, result: Result<(), Error>| {
         let error = result.unwrap_err();
