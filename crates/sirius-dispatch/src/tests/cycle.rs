@@ -103,6 +103,30 @@ async fn an_observation_that_cannot_be_recorded_is_told_by_its_reason() {
     assert_eq!(status.entries.total, 0);
 }
 
+/// Jobs that the updater has accepted are read all the same.
+#[tokio::test]
+async fn a_maintenance_of_the_game_is_an_observation_of_its_own() {
+    struct Closed;
+    impl SnapshotSource for Closed {
+        fn refresh(&self) -> BoxFuture<'_, Result<ResourceSnapshot, AppError>> {
+            Box::pin(async { Err(AppError::Maintenance(14)) })
+        }
+    }
+    let updater = Updater::default();
+    let (origin, server) = peer_http_server(updater.router()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let new = || settings(directory.path(), &[&origin]);
+    first_cycle(new(), Game("r1")).await;
+    let status = first_cycle(new(), Closed).await;
+    server.abort();
+    let observation = status.last_observation.unwrap();
+    assert_eq!(observation.result, "maintenance");
+    assert_eq!(observation.resource_version, None);
+    let pass = status.last_reconcile.unwrap();
+    assert_eq!((pass.batch, pass.transport_errors), (1, 0));
+    assert_eq!(updater.received().len(), 2);
+}
+
 /// The program prints the `Debug` text of the error it ends with.
 #[test]
 fn a_worker_that_cannot_start_names_the_cause() {

@@ -1,6 +1,7 @@
 //! Background catalog observation and durable updater reconciliation.
 
 mod error;
+mod observe;
 mod reconcile;
 mod submit;
 
@@ -52,6 +53,8 @@ pub struct Worker {
     /// Busy answers (429/503) per entry since this process started; bounded by
     /// [`submit::MAX_REFUSALS`] before the entry fails as `submission_refused`.
     refusals: HashMap<String, u32>,
+    /// Whether the game was under maintenance when it answered last.
+    maintenance: bool,
     status: watch::Sender<DispatchStatus>,
     /// Transport failures in the current reconciliation pass.
     transport_errors: usize,
@@ -109,29 +112,13 @@ impl Worker {
             control,
             commands,
             refusals: HashMap::new(),
+            maintenance: false,
             status,
             transport_errors: 0,
         })
     }
     pub fn control(&self) -> Control {
         self.control.clone()
-    }
-    /// Observation does not dispatch synchronously from any public/internal snapshot route.
-    pub fn observe(&mut self, snapshot: &ResourceSnapshot) -> Result<(), outbox::Error> {
-        if snapshot.region != self.scope.region
-            || snapshot.environment != self.scope.environment
-            || snapshot.platform != self.scope.platform.name()
-        {
-            return Err(outbox::Error::Invalid);
-        }
-        for remote in &self.remotes {
-            let identity = remote
-                .target
-                .identity(snapshot)
-                .map_err(|_| outbox::Error::Invalid)?;
-            self.outbox.observe(identity)?;
-        }
-        Ok(())
     }
     /// Ends a delivery for good.
     fn fail(
@@ -221,6 +208,11 @@ impl Worker {
     }
     /// Writes what the game answered into the ledger.
     fn record(&mut self, snapshot: Result<ResourceSnapshot, AppError>) -> ObservationStatus {
+        match &snapshot {
+            Ok(_) => self.note_maintenance(false),
+            Err(AppError::Maintenance(_)) => self.note_maintenance(true),
+            Err(_) => {}
+        }
         let (result, resource_version) = match snapshot {
             Ok(snapshot) => match self.observe(&snapshot) {
                 Ok(()) => ("recorded", Some(snapshot.resource_version)),
@@ -237,6 +229,7 @@ impl Worker {
                     (result, None)
                 }
             },
+            Err(AppError::Maintenance(_)) => ("maintenance", None),
             Err(_) => {
                 tracing::warn!(
                     error_code = "asset_observation_failed",

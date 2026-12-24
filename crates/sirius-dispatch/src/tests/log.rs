@@ -2,10 +2,19 @@
 //! an answer.
 
 use super::{settings, snapshot};
-use crate::{fixtures::NoSnapshots, worker::Worker};
+use crate::{
+    failure::FailureCode, fixtures::NoSnapshots, outbox::Outbox, source::SnapshotSource,
+    worker::Worker,
+};
 use axum::{http::StatusCode, routing::get, Router};
-use sirius_core::digest::digest;
+use sirius_core::{digest::digest, error::AppError, future::BoxFuture};
+use sirius_internal::snapshot::ResourceSnapshot;
 use sirius_testkit::{capture::Capture, http::peer_http_server, updater::Updater};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::{watch, Notify};
 use tracing::{instrument::WithSubscriber, Dispatch};
 
 /// A subscriber that writes into `logs`.
@@ -99,4 +108,69 @@ async fn every_refused_or_failed_request_is_logged_with_its_stage_and_code() {
         assert!(line.ends_with(&expected), "{line}\n{expected}");
     }
     assert!(!log.contains("must-not-leak") && !log.contains("updater-token"));
+}
+
+/// Answers in this order. Then the game says nothing any more.
+struct Script(
+    Mutex<VecDeque<Result<ResourceSnapshot, AppError>>>,
+    Arc<Notify>,
+);
+impl SnapshotSource for Script {
+    fn refresh(&self) -> BoxFuture<'_, Result<ResourceSnapshot, AppError>> {
+        let answer = self.0.lock().unwrap().pop_front();
+        Box::pin(async {
+            match answer {
+                Some(answer) => answer,
+                None => {
+                    self.1.notify_one();
+                    std::future::pending().await
+                }
+            }
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_maintenance_is_logged_once_at_its_begin_and_once_at_its_end() {
+    let logs = Capture::default();
+    let _second = Dispatch::new(tracing_subscriber::registry());
+    let directory = tempfile::tempdir().unwrap();
+    let settings = settings(directory.path(), &["https://updater.example"]);
+    // Known already, so that no cycle has anything to send.
+    let known = settings.policy.targets[0].identity(&snapshot("r1"));
+    let mut store = Outbox::open(directory.path(), 100).unwrap();
+    let known = store.observe(known.unwrap()).unwrap();
+    store.fail(&known, FailureCode::JobFailed).unwrap();
+    drop(store);
+    let end = Arc::new(Notify::new());
+    let answers = [
+        Ok(snapshot("r1")),
+        Err(AppError::Maintenance(2)),
+        Err(AppError::Maintenance(0)),
+        // This does not tell whether the maintenance is over.
+        Err(AppError::Timeout),
+        Err(AppError::Maintenance(14)),
+        Ok(snapshot("r1")),
+        Ok(snapshot("r1")),
+    ];
+    let source = Script(Mutex::new(answers.into()), end.clone());
+    let worker = Worker::new(settings, Box::new(source)).unwrap();
+    let (stop, stopped) = watch::channel(false);
+    let running = worker.run(stopped).with_subscriber(subscriber(&logs));
+    let stopping = async {
+        end.notified().await;
+        stop.send(true).unwrap();
+    };
+    tokio::join!(running, stopping);
+    let expected = [
+        (" INFO", r#"region="jp" event="asset_observation_paused""#),
+        (" WARN", r#"error_code="asset_observation_failed""#),
+        (" INFO", r#"region="jp" event="asset_observation_resumed""#),
+    ];
+    let log = logs.text();
+    let lines: Vec<_> = log.lines().collect();
+    assert_eq!(lines.len(), expected.len(), "{log}");
+    for (line, (level, end)) in lines.iter().zip(expected) {
+        assert!(line.starts_with(level) && line.ends_with(end), "{line}");
+    }
 }

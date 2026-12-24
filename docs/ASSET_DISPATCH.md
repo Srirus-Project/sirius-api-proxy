@@ -198,7 +198,7 @@ configuration enables it; profiles without `asset_dispatch` have no route.
 | `updated_at` | Last time the worker published this status. |
 | `cycle_started_at` | Start of the current observation/reconciliation cycle; `null` otherwise. |
 | `last_cycle_at`, `next_cycle_at` | End of the last successful cycle and the next scheduled one. |
-| `last_observation` | `{at, result, resource_version}`. `result` is `recorded`, `unavailable` (no fresh game snapshot), `rejected`, `capacity_exhausted` or `storage_failed`; `resource_version` is set only for `recorded`. |
+| `last_observation` | `{at, result, resource_version}`. `result` is `recorded`, `maintenance` (the game reported maintenance, which is not a failure), `unavailable` (no fresh game snapshot for another reason), `rejected`, `capacity_exhausted` or `storage_failed`; `resource_version` is set only for `recorded`. |
 | `last_reconcile` | `{at, result, batch, transport_errors}`. `result` is `completed` or `storage_failed`; `batch` is the number of entries selected (at most 16); `transport_errors` counts updater requests that failed without a definite answer in that pass. |
 | `entries` | Working-ledger counts: `total`, `capacity`, `pending`, `sending`, `submitted`, `completed`, `failed` and `busy_retrying` (pending entries the updater refused as busy and that will be resubmitted). |
 | `failed_by_code` | Failed working entries by code. Only codes this worker writes are named; any other persisted code counts as `other`. Zero counts are omitted. |
@@ -210,6 +210,10 @@ management command, so during a long reconciliation they can lag by up to one ba
 live in memory and are `null`/zero after a restart; the ledger and entry routes remain the
 durable record. Every string is a fixed code: the status never includes origins, tokens,
 destination digests, updater responses or error text.
+
+A maintenance of the game is logged once when it begins (`event` `asset_observation_paused`) and once
+with the first snapshot after it (`asset_observation_resumed`), both at level info. Any other
+observation without a snapshot warns in every cycle (`error_code` `asset_observation_failed`).
 
 ## Completed-history compaction
 

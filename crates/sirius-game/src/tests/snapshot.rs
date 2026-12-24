@@ -2,7 +2,7 @@
 
 use crate::tests::support::{
     cdn_fixture, cdn_reply, client, config, fixture, global_snapshot_config, global_version_reply,
-    Reply,
+    maintenance_reply, Reply,
 };
 use serde_json::json;
 use sirius_core::{error::AppError, region::Region, rpc::VERSION};
@@ -39,6 +39,39 @@ async fn unknown_cdn_never_produces_a_ready_snapshot() {
     let c = client(&f, config());
     c.call(VERSION, json!({})).await.unwrap();
     assert!(c.snapshot().await.is_err());
+}
+
+/// Whoever asks for a snapshot can wait for the end of a maintenance, but has to report a failure.
+#[tokio::test]
+async fn snapshot_refresh_tells_maintenance_from_a_missing_snapshot() {
+    let cdn = cdn_fixture(vec![]).await;
+    let jp = Reply::version()
+        .header("x-asset-version", r#"{"version":"r1","iOS":"hash1"}"#)
+        .header("x-sirius-cred", "fixture-cdn-secret");
+    let global = global_version_reply("master-fixture", "1.0.0.104");
+    for (settings, answer) in [
+        (config(), jp),
+        (global_snapshot_config(Region::Hk, &cdn.url), global),
+    ] {
+        // The game refuses the call, or says it beside an answer that is complete.
+        for reply in [
+            maintenance_reply("2"),
+            answer.header("x-sirius-error-code", "UNDER_MAINTENANCE"),
+        ] {
+            let game = fixture(vec![reply]).await;
+            let c = client(&game, settings.clone());
+            assert!(matches!(
+                c.refresh_resource_snapshot().await,
+                Err(AppError::Maintenance(_))
+            ));
+        }
+    }
+    assert!(cdn.received.lock().unwrap().is_empty());
+    let game = fixture(vec![Reply::version()]).await;
+    assert!(matches!(
+        client(&game, config()).refresh_resource_snapshot().await,
+        Err(AppError::SnapshotUnavailable)
+    ));
 }
 
 const SYNTHETIC_CATALOG_HASH: &str = "0123456789abcdef0123456789abcdef";

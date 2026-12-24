@@ -18,6 +18,10 @@ impl GameClient {
     pub async fn refresh_resource_snapshot(self: &Arc<Self>) -> Result<ResourceSnapshot, AppError> {
         let started = Utc::now();
         self.call(VERSION, json!({})).await?;
+        // The game can say so in a successful answer, too.
+        if self.state.lock().await.maintenance() {
+            return Err(AppError::Maintenance(0));
+        }
         if self
             .settings
             .region

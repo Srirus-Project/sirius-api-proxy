@@ -28,7 +28,8 @@ pub struct DispatchStatus {
 #[derive(Clone, Serialize)]
 pub struct ObservationStatus {
     pub at: DateTime<Utc>,
-    /// `recorded`, `unavailable`, `rejected`, `capacity_exhausted` or `storage_failed`.
+    /// `recorded`, `maintenance`, `unavailable`, `rejected`, `capacity_exhausted` or
+    /// `storage_failed`.
     pub result: &'static str,
     /// Only for `recorded`; already validated as a dispatch identity component.
     pub resource_version: Option<String>,
