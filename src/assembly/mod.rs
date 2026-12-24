@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 mod fixtures;
+mod metrics;
 mod region;
 #[cfg(test)]
 mod tests;
@@ -16,17 +17,24 @@ pub(crate) use workers::{master_updater, spawn_registry, WorkerSet};
 
 use crate::config::{credentials, DeploymentConfig, VERSION};
 use axum::Router;
+use metrics::Install;
 use sirius_core::error::AppError;
 use sirius_global_sdk::SdkSessions;
 use sirius_http::{
     access_log::AccessLog,
     health,
     listener::{LoadedTls, TlsConfig},
+    metrics::router as metrics_router,
     request_id,
 };
 use sirius_master::admission::Gate;
 use sirius_registry::Program;
+use sirius_telemetry::metrics::Recorder;
 use std::{error::Error, net::SocketAddr};
+
+/// How `/health` and `sirius_build_info` name the services.
+const API_NAME: &str = "sirius-api-proxy";
+const REGISTRY_NAME: &str = "sirius-master-registry";
 
 /// The service with everything that it needs to start.
 pub(crate) struct Prepared {
@@ -38,13 +46,23 @@ pub(crate) struct Prepared {
 
 impl DeploymentConfig {
     /// Judges the configuration again, together with everything that it names, and builds the parts.
+    /// With the section `metrics` this works once in a process.
     pub(crate) fn prepare(&self) -> Result<Prepared, Box<dyn Error>> {
+        self.prepare_with(Recorder::install)
+    }
+    /// The same with something else to do with the recorder of the metrics.
+    fn prepare_with(&self, install: Install) -> Result<Prepared, Box<dyn Error>> {
         self.validate()?;
         self.check_environment()?;
         let process = self.process();
         let tls = process.tls.map(TlsConfig::load).transpose()?;
         let configs = self.regions();
-        let inbound = credentials::separate(&configs)?;
+        let accepted = credentials::separate(&configs, process.metrics)?;
+        // The parts below may write metrics as soon as they exist.
+        let metrics = accepted
+            .metrics
+            .map(|token| metrics::record(API_NAME, install).map(|reader| (token, reader)))
+            .transpose()?;
         // One SDK session per Global identity for the whole deployment (validated: every
         // region names the same state directory).
         let sdk_sessions = SdkSessions::open(
@@ -53,15 +71,18 @@ impl DeploymentConfig {
                 .find_map(|c| c.global_login.as_ref())
                 .and_then(|l| l.state_directory.as_deref()),
         )?;
-        let mut router = health::router("sirius-api-proxy", VERSION);
+        let mut router = health::router(API_NAME, VERSION);
         let mut workers = WorkerSet::default();
-        for (config, tokens) in configs.into_iter().zip(inbound) {
+        for (config, tokens) in configs.into_iter().zip(accepted.regions) {
             // What a part says about its start is about this region.
             let span = tracing::info_span!("region", region = config.region.name());
             let build = || region::build(config, tokens, &sdk_sessions, &process);
             let region = span.in_scope(build)?;
             router = router.merge(region.router);
             workers.append(region.workers);
+        }
+        if let Some((token, reader)) = metrics {
+            router = router.merge(metrics_router(token, metrics::scrape(reader)));
         }
         if let Some(config) = process.access_log {
             router = AccessLog::new(config.clone())?.wrap(router);
@@ -80,20 +101,27 @@ impl DeploymentConfig {
 pub(crate) fn prepare_registry(
     config: &sirius_registry::Config,
 ) -> Result<sirius_registry::Prepared, AppError> {
-    prepare_registry_behind(config, Gate::tables())
+    prepare_registry_behind(config, Gate::tables(), Recorder::install)
 }
-/// The same with `tables` instead of the gate that the whole process has for reads of single tables.
+/// The same with `tables` instead of the gate that the whole process has for reads of single tables,
+/// and with something else to do with the recorder of the metrics.
 pub(crate) fn prepare_registry_behind(
     config: &sirius_registry::Config,
     tables: Gate,
+    install: Install,
 ) -> Result<sirius_registry::Prepared, AppError> {
     config.validate()?;
     let secrets = config.secrets()?;
     credentials::registry(config, &secrets)?;
+    let reader = secrets.metrics.as_ref();
+    let reader = reader
+        .map(|_| metrics::record(REGISTRY_NAME, install))
+        .transpose()?;
     let program = Program {
-        service: "sirius-master-registry",
+        service: REGISTRY_NAME,
         version: VERSION,
         tables,
+        scrape: reader.map(metrics::scrape),
     };
     sirius_registry::prepare(config, secrets, program)
 }

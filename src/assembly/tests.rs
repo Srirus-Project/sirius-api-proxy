@@ -16,6 +16,7 @@ mod master_publication;
 mod master_routes;
 mod master_sync;
 mod master_update;
+mod metrics;
 mod regions;
 mod routes;
 mod secrets;

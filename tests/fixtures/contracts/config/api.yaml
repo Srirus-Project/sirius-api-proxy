@@ -27,6 +27,8 @@ access_log:
   proxy_header: x-real-ip
 http_compression:
   enabled: true
+metrics:
+  token_env: CONTRACT_METRICS_TOKEN
 regions:
   jp:
     region: jp
@@ -293,6 +295,8 @@ access_log:
   proxy_header: x-client-address
 http_compression:
   enabled: true
+metrics:
+  token_env: CONTRACT_SINGLE_METRICS_TOKEN
 region: jp
 environment: contract
 endpoint: https://game.example.invalid

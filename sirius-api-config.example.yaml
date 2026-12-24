@@ -107,6 +107,11 @@ response_cache:
 # http_compression:
 #   enabled: true
 
+# Optional GET /metrics for Prometheus with a token of its own; without this section the route does not
+# exist. See docs/METRICS.md.
+# metrics:
+#   token_env: SIRIUS_METRICS_TOKEN
+
 # Optional application events; default is info/text on stderr. See docs/APPLICATION_LOG.md.
 # logging:
 #   level: info

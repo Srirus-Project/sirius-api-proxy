@@ -7,13 +7,14 @@ use crate::config::{
     DeploymentConfig,
 };
 use crate::{
-    assembly::prepare_registry,
+    assembly::{prepare_registry, prepare_registry_behind},
     config::fixtures::{master_database_config, notification_policy, registry_owner_config},
 };
 use sirius_core::error::AppError;
 #[cfg(unix)]
 use sirius_core::region::Region;
-use sirius_master::fixtures::registry_fixture;
+use sirius_http::metrics;
+use sirius_master::{admission::Gate, fixtures::registry_fixture};
 #[cfg(unix)]
 use sirius_master_pipeline::git_stage;
 use sirius_master_pipeline::notify;
@@ -115,6 +116,7 @@ async fn a_registry_shares_a_credential_only_between_its_consumers() {
     consumers.targets.append(&mut second);
     let owner = cfg.owner.as_mut().unwrap();
     owner.staging_directory = Some(root.path().join("staging"));
+    let metrics = TempEnv::new("SIRIUS_REGISTRY_METRICS", "").keep();
     let variables = [
         cfg.token_env.clone(),
         owner.internal_token_env.clone(),
@@ -122,17 +124,20 @@ async fn a_registry_shares_a_credential_only_between_its_consumers() {
         connection.password_env.clone(),
         consumers.targets[0].token_env.clone(),
         consumers.targets[1].token_env.clone(),
+        metrics.clone(),
     ];
     cfg.backend = sirius_registry::Backend::Postgres { connection };
     cfg.notify = Some(consumers);
+    cfg.metrics = Some(metrics::Config { token_env: metrics });
+    let prepare = |cfg| prepare_registry_behind(cfg, Gate::tables(), |_| Ok(()));
     for (i, name) in variables.iter().enumerate() {
         std::env::set_var(name, format!("secret-{i}"));
     }
-    prepare_registry(&cfg).map(|_| ()).unwrap();
+    prepare(&cfg).map(|_| ()).unwrap();
     for (i, own) in variables.iter().enumerate() {
         for other in 0..i {
             std::env::set_var(own, format!("secret-{other}"));
-            let accepted = match prepare_registry(&cfg) {
+            let accepted = match prepare(&cfg) {
                 Ok(_) => true,
                 Err(AppError::Config("invalid standalone registry configuration")) => false,
                 Err(error) => panic!("{error}"),

@@ -3,7 +3,7 @@
 use super::{credentials, Config};
 use sirius_core::error::AppError;
 use sirius_global_sdk::OriginPolicy;
-use sirius_http::{access_log, listener::TlsConfig};
+use sirius_http::{access_log, listener::TlsConfig, metrics};
 
 impl Config {
     pub fn validate(&self) -> Result<(), AppError> {
@@ -12,6 +12,7 @@ impl Config {
             self.logging.as_ref(),
             self.tls.as_ref(),
             self.access_log.as_ref(),
+            self.metrics.as_ref(),
         )?;
         self.validate_publication()?;
         let game = self.game_settings();
@@ -86,6 +87,7 @@ pub(super) fn process_sections(
     logging: Option<&sirius_telemetry::Config>,
     tls: Option<&TlsConfig>,
     access_log: Option<&access_log::Config>,
+    metrics: Option<&metrics::Config>,
 ) -> Result<(), AppError> {
     if let Some(log) = logging {
         log.validate()
@@ -98,6 +100,9 @@ pub(super) fn process_sections(
     if let Some(log) = access_log {
         log.validate()
             .map_err(|_| AppError::Config("invalid access log configuration"))?;
+    }
+    if let Some(metrics) = metrics {
+        metrics.validate()?;
     }
     Ok(())
 }

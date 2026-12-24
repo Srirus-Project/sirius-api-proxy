@@ -8,6 +8,7 @@
 //! an unset one is passed over: whoever needs it reports it.
 use super::Config;
 use sirius_core::{error::AppError, region::Region, secret::secret};
+use sirius_http::metrics;
 
 /// The tokens that callers of one region present.
 pub(crate) struct Inbound {
@@ -58,9 +59,20 @@ pub(crate) fn git_remotes(configs: &[&Config]) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Applies every rule to all regions of a deployment and returns the inbound tokens in the order
-/// of `configs`. Nothing may send a credential before this has succeeded.
-pub(crate) fn separate(configs: &[&Config]) -> Result<Vec<Inbound>, AppError> {
+/// The tokens that callers of a deployment present.
+pub(crate) struct Accepted {
+    /// In the order of the regions.
+    pub regions: Vec<Inbound>,
+    /// Absent when the service shows no metrics.
+    pub metrics: Option<String>,
+}
+
+/// Applies every rule to all regions of a deployment and returns the inbound tokens. Nothing may send
+/// a credential before this has succeeded.
+pub(crate) fn separate(
+    configs: &[&Config],
+    metrics: Option<&metrics::Config>,
+) -> Result<Accepted, AppError> {
     let mut inbound = administrative(configs)?;
     peers(configs, &mut inbound)?;
     updaters(configs, &inbound)?;
@@ -69,7 +81,11 @@ pub(crate) fn separate(configs: &[&Config]) -> Result<Vec<Inbound>, AppError> {
     notifications(configs)?;
     git(configs)?;
     databases(configs)?;
-    Ok(inbound)
+    let metrics = metrics.map(|c| scraper(c, configs)).transpose()?;
+    Ok(Accepted {
+        regions: inbound,
+        metrics,
+    })
 }
 
 /// An API bearer must not acquire internal privileges in any configured region.
@@ -224,28 +240,7 @@ pub(crate) fn git(configs: &[&Config]) -> Result<(), AppError> {
 }
 /// The password of the publishing database. The regions may share one.
 pub(crate) fn databases(configs: &[&Config]) -> Result<(), AppError> {
-    let mut protected = protected(configs);
-    for c in configs {
-        for name in consumers(c) {
-            protected.push(secret(name)?);
-        }
-        if let Some(name) = git_authorization(c) {
-            protected.extend(authorization_parts(&secret(name)?)?);
-        }
-        if let Some(name) = git_proxy(c) {
-            protected.extend(proxy_password(&secret(name)?)?);
-        }
-    }
-    for value in protected.clone() {
-        let header = if value.starts_with("Authorization: ") {
-            value
-        } else {
-            format!("Authorization: {value}")
-        };
-        if let Ok(parts) = authorization_parts(&header) {
-            protected.extend(parts);
-        }
-    }
+    let protected = known_to_others(configs)?;
     for database in configs.iter().filter_map(|c| c.master_database.as_ref()) {
         database.connection.options().map_err(|_| {
             AppError::Config("Master database credentials or transport configuration unavailable")
@@ -255,6 +250,66 @@ pub(crate) fn databases(configs: &[&Config]) -> Result<(), AppError> {
         }
     }
     Ok(())
+}
+/// The token of whoever collects the metrics. It opens nothing else, and no other credential opens
+/// the metrics, also none of those that the rules above leave alone.
+fn scraper(config: &metrics::Config, configs: &[&Config]) -> Result<String, AppError> {
+    let token = config.token()?;
+    let mut others = Vec::new();
+    for c in configs {
+        let mut names: Vec<&String> = Vec::new();
+        names.extend(c.master_database.iter().map(|d| &d.connection.password_env));
+        if let Some(auth) = &c.client_auth {
+            names.extend([&auth.signing_key_env, &auth.database.password_env]);
+        }
+        names.extend(c.global_login.iter().map(|login| &login.sdk_app_key_env));
+        if let Some(snapshot) = &c.resource_snapshot {
+            names.extend(&snapshot.username_env);
+            names.extend(&snapshot.network.proxy_authorization_env);
+        }
+        others.extend(names.into_iter().filter_map(|n| std::env::var(n).ok()));
+        if let sirius_cache::Config::Redis { url_env, .. } = &c.response_cache {
+            let url = std::env::var(url_env).ok();
+            others.extend(url.and_then(|url| url_password(&url).ok().flatten()));
+        }
+    }
+    if known_to_others(configs)?.contains(&token) || with_parts(others).contains(&token) {
+        return Err(AppError::Config(
+            "the metrics token must be distinct from every other credential of the service",
+        ));
+    }
+    Ok(token)
+}
+/// What no password of a database may be: [`protected`] and the credentials for consumers and Git, with
+/// their parts.
+fn known_to_others(configs: &[&Config]) -> Result<Vec<String>, AppError> {
+    let mut protected = protected(configs);
+    for c in configs {
+        for name in consumers(c) {
+            protected.push(secret(name)?);
+        }
+        if let Some(name) = git_authorization(c) {
+            protected.extend(authorization_parts(&secret(name)?)?);
+        }
+        if let Some(name) = git_proxy(c) {
+            protected.extend(url_password(&secret(name)?)?);
+        }
+    }
+    Ok(with_parts(protected))
+}
+/// Adds what is a credential by itself inside those of `values` that are for an `Authorization` header.
+fn with_parts(mut values: Vec<String>) -> Vec<String> {
+    for value in values.clone() {
+        let header = if value.starts_with("Authorization: ") {
+            value
+        } else {
+            format!("Authorization: {value}")
+        };
+        if let Ok(parts) = authorization_parts(&header) {
+            values.extend(parts);
+        }
+    }
+    values
 }
 /// The credentials of `configs` that are for one purpose each: neither a consumer, nor a Git
 /// remote, a database or the client authorization may have one of them.
@@ -277,8 +332,8 @@ pub(super) fn protected(configs: &[&Config]) -> Vec<String> {
     protected
 }
 
-/// The rules of the standalone registry, which has a configuration of its own: its two tokens,
-/// the one for its source and the database password all differ, and no consumer gets any of them.
+/// The rules of the standalone registry, which has a configuration of its own: its tokens, the one for
+/// its source and the database password all differ, and no consumer gets any of them.
 pub(crate) fn registry(
     config: &sirius_registry::Config,
     secrets: &sirius_registry::Secrets,
@@ -286,6 +341,7 @@ pub(crate) fn registry(
     let mut own = vec![secrets.token.clone()];
     own.extend(secrets.internal.clone());
     own.extend(secrets.source.clone());
+    own.extend(secrets.metrics.clone());
     if let sirius_registry::Backend::Postgres { connection } = &config.backend {
         own.push(secret(&connection.password_env)?);
     }
@@ -373,8 +429,8 @@ fn authorization_parts(value: &str) -> Result<Vec<String>, AppError> {
     }
     Ok(parts)
 }
-/// The password in the URL of a Git proxy, as the proxy receives it.
-fn proxy_password(url: &str) -> Result<Option<String>, AppError> {
+/// The password in a URL, as the service behind it receives it.
+fn url_password(url: &str) -> Result<Option<String>, AppError> {
     let bad = || AppError::Config("invalid Git proxy configuration");
     let url = url::Url::parse(url).map_err(|_| bad())?;
     let Some(password) = url.password() else {

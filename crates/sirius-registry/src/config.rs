@@ -1,7 +1,7 @@
 //! The configuration file of a registry and the credentials that it names.
 use serde::Deserialize;
 use sirius_core::{error::AppError, scope::Scope, secret::secret};
-use sirius_http::{access_log, compression, listener::TlsConfig};
+use sirius_http::{access_log, compression, listener::TlsConfig, metrics};
 use sirius_master::retention::Retention;
 use sirius_master_db as db;
 use sirius_master_pipeline::{notify, sync};
@@ -29,6 +29,8 @@ pub struct Config {
     pub access_log: Option<access_log::Config>,
     /// Opt-in negotiated gzip/zstd for the public Master routes only.
     pub http_compression: Option<compression::Config>,
+    /// Opens `GET /metrics`; absent there is no such route.
+    pub metrics: Option<metrics::Config>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -71,6 +73,9 @@ impl Config {
         }
         if let Some(log) = &self.access_log {
             log.validate().map_err(|_| invalid())?;
+        }
+        if let Some(metrics) = &self.metrics {
+            metrics.validate()?;
         }
         match &self.backend {
             Backend::Files { directory } if directory.as_os_str().is_empty() => {
@@ -117,6 +122,7 @@ impl Config {
                 Some(policy) => policy.tokens()?,
                 None => Vec::new(),
             },
+            metrics: self.metrics.as_ref().map(|m| m.token()).transpose()?,
         })
     }
 }
@@ -183,4 +189,6 @@ pub struct Secrets {
     pub source: Option<String>,
     /// One for every target of `notify`.
     pub consumers: Vec<String>,
+    /// Opens `/metrics`, if the configuration has that section.
+    pub metrics: Option<String>,
 }

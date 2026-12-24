@@ -1,7 +1,7 @@
 //! What the sections hold that the API and the registry share.
 
 use serde_json::{json, Value};
-use sirius_http::{access_log, compression, listener::TlsConfig};
+use sirius_http::{access_log, compression, listener::TlsConfig, metrics};
 use sirius_master::retention::Retention;
 use sirius_master_pipeline::{notify, sync};
 use sirius_telemetry::sink;
@@ -33,6 +33,9 @@ pub(super) fn tls(c: &TlsConfig) -> Value {
 }
 pub(super) fn http_compression(c: &compression::Config) -> Value {
     fields!(c, compression::Config { enabled })
+}
+pub(super) fn metrics(c: &metrics::Config) -> Value {
+    fields!(c, metrics::Config { token_env })
 }
 pub(super) fn logging(c: &sirius_telemetry::Config) -> Value {
     use sirius_telemetry::Level;

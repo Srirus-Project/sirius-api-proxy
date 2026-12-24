@@ -19,6 +19,7 @@ pub fn files_config(scope: Scope, directory: PathBuf, token_env: String) -> Conf
         logging: None,
         access_log: None,
         http_compression: None,
+        metrics: None,
     }
 }
 

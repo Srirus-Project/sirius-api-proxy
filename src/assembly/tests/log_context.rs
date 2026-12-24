@@ -73,6 +73,7 @@ async fn regions_that_fail_at_the_same_time_are_told_apart() {
         tls: None,
         access_log: None,
         http_compression: None,
+        metrics: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         regions: BTreeMap::from(regions),
     }));

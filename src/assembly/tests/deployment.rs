@@ -31,6 +31,7 @@ fn deployment_rejects_ambiguous_region_and_token_scope() {
         tls: None,
         access_log: None,
         http_compression: None,
+        metrics: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         regions: BTreeMap::new(),
     };
@@ -84,6 +85,7 @@ fn deployment_tls_is_top_level_and_invalid_material_fails_preparation() {
         tls: None,
         access_log: None,
         http_compression: None,
+        metrics: None,
         regions: BTreeMap::from([("jp".into(), region)]),
     };
     assert!(DeploymentConfig::Multi(Box::new(deployment.clone()))
@@ -142,6 +144,7 @@ async fn peer_deployment_is_opt_in_and_has_independent_region_credentials() {
         tls: None,
         access_log: None,
         http_compression: None,
+        metrics: None,
         regions: BTreeMap::from([("jp".into(), cfg), ("hk".into(), hk)]),
     };
     assert!(DeploymentConfig::Multi(Box::new(multi)).prepare().is_err());
@@ -194,6 +197,7 @@ async fn node_routing_configuration_and_admin_scope_are_enforced_at_deployment()
         tls: None,
         access_log: None,
         http_compression: None,
+        metrics: None,
         regions: BTreeMap::from([("jp".into(), cfg.clone()), ("hk".into(), hk)]),
     };
     assert!(DeploymentConfig::Multi(Box::new(deployment))

@@ -21,14 +21,14 @@ repository.
 | Layer | Crate | Responsibility | Uses |
 | --- | --- | --- | --- |
 | L0 | `sirius-core` | Facts and small tools that every layer shares: regions and protocol families, scopes, the error type with its codes, the RPC table, names, digests, secrets, private files, shared in-flight calls. No network, HTTP server, SQL or logging | none |
-| L0 | `sirius-telemetry` | The process log: outputs with rotation, and which events and fields are written | none |
+| L0 | `sirius-telemetry` | The process log: outputs with rotation, which events and fields are written, and the context of an event; the recorder of the metrics | none |
 | L1 | `sirius-net` | Rules for requests to every service that is not the game: proxies, downloads with limits and retries, CDN authorization, origins, service tokens, the one HTTP client constructor | `core` |
 | L1 | `sirius-postgres` | PostgreSQL connection policy: TLS, loopback, refused libpq variables, deadlines | none |
 | L1 | `sirius-protocol` | Protocol bundles: compilation, fingerprint, the generated and the dynamic codec, the check against the RPC contract | `core` |
 | L1 | `sirius-cache` | Response cache in memory or Redis | `core` |
 | L1 | `sirius-global-sdk` | OneSDK client of the Global regions: device, signatures, shared session with its state file, identity files and their creation | `core` |
 | L1 | `sirius-master` | Master snapshots on disk: manifests, decoding, import, publication through `CURRENT`, tables, history, retention, bundles, read admission. No network, SQL or HTTP | `core` |
-| L1 | `sirius-http` | Inbound runtime of both services: listener with TLS, shutdown, access log, compression, bearer checks, `/health`, errors as responses | `core`, `telemetry` |
+| L1 | `sirius-http` | Inbound runtime of both services: listener with TLS, shutdown, request IDs for the logs, access log, compression, bearer checks, `/health`, `/metrics`, errors as responses | `core`, `telemetry` |
 | L2 | `sirius-internal` | Contracts between Sirius services, and the client for other nodes: peer operations and failures, observations, update hints, resource snapshots, internal paths | `core`, `net` |
 | L2 | `sirius-client-auth` | Tokens of single API clients and their users in PostgreSQL | `core`, `postgres` |
 | L2 | `sirius-master-git` | Commits of Master snapshots, signatures, pushes and the adoption of a remote branch. The only crate that runs other programs | `core`, `master` |

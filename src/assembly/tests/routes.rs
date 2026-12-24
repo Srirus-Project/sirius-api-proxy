@@ -13,7 +13,8 @@ use hyper::Request;
 use serde_json::{json, Value};
 use sirius_core::{error::AppError, region::Region};
 use sirius_dispatch::config;
-use sirius_testkit::{env::TempEnv, game_server::fixture};
+use sirius_http::{compression, metrics};
+use sirius_testkit::{env::TempEnv, game_server::fixture, http::negotiated};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -136,16 +137,20 @@ fn single(config: Config) -> Router {
     deployment.prepare().unwrap().router
 }
 fn multi(configs: Vec<Config>) -> Router {
+    multi_with(configs, None)
+}
+fn multi_with(configs: Vec<Config>, metrics: Option<metrics::Config>) -> Router {
     let regions = configs.into_iter().map(|c| (c.region.name().into(), c));
     let deployment = DeploymentConfig::Multi(Box::new(MultiConfig {
         logging: None,
         tls: None,
         access_log: None,
-        http_compression: None,
+        http_compression: Some(compression::Config { enabled: true }),
+        metrics,
         listen: "127.0.0.1:0".parse().unwrap(),
         regions: BTreeMap::from_iter(regions),
     }));
-    deployment.prepare().unwrap().router
+    deployment.prepare_with(|_| Ok(())).unwrap().router
 }
 
 /// The paths of a router. Its debug output is the only place where axum tells them.
@@ -221,6 +226,64 @@ async fn every_route_takes_only_the_token_of_its_kind_and_region() {
         }
     }
     assert_eq!(send(&app, "GET", "/health", None).await.status(), 200);
+}
+
+#[tokio::test]
+async fn metrics_add_one_route_with_a_token_that_opens_no_other() {
+    let state = tempfile::tempdir().unwrap();
+    let regions = [Region::Jp, Region::Hk].map(|r| complete(r, state.path()));
+    let app = multi(regions.clone().into());
+    for token in [
+        None,
+        Some("metrics"),
+        Some("public-jp"),
+        Some("internal-jp"),
+    ] {
+        let absent = send(&app, "GET", "/metrics", token).await;
+        let other = send(&app, "GET", "/anything", token).await;
+        assert_eq!(absent.status(), 404);
+        // The same as for every path that the service does not have.
+        assert_eq!(absent.headers(), other.headers());
+        assert!(absent.headers().get("x-request-id").is_none());
+        assert!(absent
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty());
+    }
+
+    let token_env = TempEnv::new("SIRIUS_TEST_ROUTES", "metrics").keep();
+    let app = multi_with(regions.into(), Some(metrics::Config { token_env }));
+    let mut one_more = expected(&["jp", "hk"]);
+    one_more.insert("/metrics".into());
+    assert_eq!(paths(&app), one_more);
+    let own = [
+        ("authorization", "Bearer metrics"),
+        ("accept-encoding", "gzip, zstd"),
+    ];
+    let (status, headers, text) = negotiated(&app, "GET", "/metrics", &own).await;
+    assert_eq!(status, 200);
+    // The answers around it are compressed.
+    assert!(!headers.contains_key("content-encoding") && !headers.contains_key("vary"));
+    let version = env!("CARGO_PKG_VERSION");
+    let build =
+        format!("sirius_build_info{{service=\"sirius-api-proxy\",version=\"{version}\"}} 1");
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.lines().any(|line| line == build), "{text}");
+    for region in ["jp", "hk"] {
+        for kind in TOKENS {
+            let token = format!("{kind}-{region}");
+            let answer = send(&app, "GET", "/metrics", Some(&token)).await;
+            assert_eq!(answer.status(), 401, "{token}");
+        }
+        for (kind, _, path) in ROUTES {
+            let path = prefix(kind, region) + path;
+            let answer = send(&app, "DELETE", &path, Some("metrics")).await;
+            assert_eq!(answer.status(), 401, "{path}");
+        }
+    }
 }
 
 #[tokio::test]

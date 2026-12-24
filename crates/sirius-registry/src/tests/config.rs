@@ -5,10 +5,10 @@ use super::support::{
 };
 use crate::{
     owner::{Owner, Settings},
-    prepare, Backend, Config, OwnerConfig,
+    prepare, Backend, Config, OwnerConfig, Program,
 };
 use sirius_core::{error::AppError, region::Region};
-use sirius_http::{access_log, listener::TlsConfig};
+use sirius_http::{access_log, listener::TlsConfig, metrics};
 use sirius_master::{admission::Gate, fixtures::registry_scope, retention::Retention};
 use sirius_testkit::env::TempEnv;
 use std::path::PathBuf;
@@ -117,7 +117,15 @@ fn every_part_of_the_text_has_its_bounds() {
         change(&mut c);
         assert_eq!(refusal(c.validate()), GENERIC, "refused {i}");
     }
-    let named: [(Change, &str); 6] = [
+    let named: [(Change, &str); 7] = [
+        (
+            |c| {
+                c.metrics = Some(metrics::Config {
+                    token_env: String::new(),
+                })
+            },
+            "metrics.token_env must name an environment variable",
+        ),
         (
             |c| owner(c).source.as_mut().unwrap().interval_seconds = 59,
             "invalid Master sync policy",
@@ -260,18 +268,21 @@ fn every_credential_beside_the_database_password_is_handed_out() {
     second.token_env = TempEnv::new("SIRIUS_NOTIFY_TEST", "second-admin").keep();
     policy.targets.push(second);
     c.notify = Some(policy);
+    let token_env = TempEnv::new("SIRIUS_REGISTRY_METRICS", "registry-metrics").keep();
+    c.metrics = Some(metrics::Config { token_env });
     let secrets = c.secrets().unwrap();
     assert_eq!(secrets.token, "registry-read");
     assert_eq!(secrets.internal.as_deref(), Some("registry-admin"));
     assert_eq!(secrets.source.as_deref(), Some("owner-read"));
     assert_eq!(secrets.consumers, ["consumer-admin", "second-admin"]);
+    assert_eq!(secrets.metrics.as_deref(), Some("registry-metrics"));
 
     let secrets = standalone_registry_config("master".into())
         .secrets()
         .unwrap();
     assert_eq!(secrets.token, "owner-read");
     assert!(secrets.internal.is_none() && secrets.source.is_none());
-    assert!(secrets.consumers.is_empty());
+    assert!(secrets.consumers.is_empty() && secrets.metrics.is_none());
 }
 
 /// Whoever builds a registry may have forgotten to judge it.
@@ -287,6 +298,15 @@ async fn nothing_is_built_from_a_refused_text_or_for_an_owner_without_its_token(
     let mut c = owned();
     assert_eq!(refusal(build(&c, false)), "");
     assert_eq!(refusal(build(&c, true)), GENERIC);
+    // Nor for a configuration with metrics that the program does not collect.
+    let token_env = TempEnv::new("SIRIUS_REGISTRY_METRICS", "registry-metrics").keep();
+    c.metrics = Some(metrics::Config { token_env });
+    assert_eq!(refusal(build(&c, false)), "");
+    let nothing = Program {
+        scrape: None,
+        ..program(Gate::tables())
+    };
+    assert_eq!(refusal(prepare(&c, c.secrets().unwrap(), nothing)), GENERIC);
     c.scope.region = Region::Cn;
     assert_eq!(refusal(build(&c, false)), GENERIC);
 }

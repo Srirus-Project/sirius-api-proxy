@@ -20,6 +20,8 @@ use std::{
 /// What `/health` shows here: this crate knows neither value itself.
 pub(super) const SERVICE: &str = "some-registry";
 pub(super) const VERSION: &str = "1.2.3";
+/// What `/metrics` answers here.
+pub(super) const SCRAPED: &str = "some_metric 1\n";
 
 /// As the program does it, apart from its rules about equal credentials.
 pub(super) fn prepare_registry(cfg: &Config) -> Result<Prepared, AppError> {
@@ -35,6 +37,7 @@ pub(super) fn program(tables: Gate) -> Program {
         service: SERVICE,
         version: VERSION,
         tables,
+        scrape: Some(Arc::new(|| Box::pin(async { SCRAPED.into() }))),
     }
 }
 

@@ -35,12 +35,13 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
         DeploymentConfig::parse(multi).unwrap(),
         DeploymentConfig::Multi(_)
     ));
-    let optional = uncomment_block(
-        &uncomment_block(&uncomment_block(multi, "tls:"), "access_log:"),
-        "http_compression:",
-    );
+    let optional = ["tls:", "access_log:", "http_compression:", "metrics:"]
+        .iter()
+        .fold(multi.to_owned(), |text, block| {
+            uncomment_block(&text, block)
+        });
     assert!(optional.contains("\ntls:\n") && optional.contains("\naccess_log:\n"));
-    assert!(optional.contains("\nhttp_compression:\n"));
+    assert!(optional.contains("\nhttp_compression:\n") && optional.contains("\nmetrics:\n"));
     let DeploymentConfig::Multi(parsed) = DeploymentConfig::parse(&optional).unwrap() else {
         panic!("multi-region example");
     };
@@ -116,6 +117,7 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
         "tls:",
         "access_log:",
         "http_compression:",
+        "metrics:",
         "logging:",
         "asset_dispatch:",
         "node_routing:",
@@ -139,7 +141,7 @@ fn every_shipped_example_parses_including_documented_optional_blocks() {
     assert!(git.commit.signing.is_some() && git.remote.is_some());
     let registry = &lf(include_str!("../../../docs/examples/master-registry.yaml"));
     yaml_serde::from_str::<sirius_registry::Config>(registry).unwrap();
-    for block in ["tls:", "access_log:", "http_compression:"] {
+    for block in ["tls:", "access_log:", "http_compression:", "metrics:"] {
         let uncommented = uncomment_block(registry, block);
         assert!(uncommented.contains(&format!("\n{block}\n")), "{block}");
         yaml_serde::from_str::<sirius_registry::Config>(&uncommented).unwrap();

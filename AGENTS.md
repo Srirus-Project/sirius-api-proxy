@@ -25,7 +25,7 @@ what each one does, what it uses and when a new one is justified.
 
 | Layer | Crates in `crates/` | Contents |
 | --- | --- | --- |
-| L0 | `sirius-core`, `sirius-telemetry` | Shared facts of the domain; the process log |
+| L0 | `sirius-core`, `sirius-telemetry` | Shared facts of the domain; the process log and the metrics recorder |
 | L1 | `sirius-net`, `sirius-postgres`, `sirius-protocol`, `sirius-cache`, `sirius-global-sdk`, `sirius-master`, `sirius-http` | One outside system or format each |
 | L2 | `sirius-internal`, `sirius-client-auth`, `sirius-master-git`, `sirius-master-db` | Contracts between services; users of L1 |
 | L3 | `sirius-game`, `sirius-routing`, `sirius-dispatch`, `sirius-master-pipeline`, `sirius-master-http` | The work of a service |

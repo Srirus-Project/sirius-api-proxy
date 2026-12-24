@@ -6,10 +6,11 @@ use super::{
     sections::{self as sections, fields},
 };
 use crate::{
-    assembly::prepare_registry,
+    assembly::{prepare_registry, prepare_registry_behind},
     config::fixtures::{master_database_config, standalone_registry_config},
 };
 use serde_json::{json, Value};
+use sirius_master::admission::Gate;
 use sirius_master_db::Config as Connection;
 use sirius_registry::{Backend, Config};
 use sirius_testkit::contracts::assert_recorded;
@@ -41,6 +42,7 @@ fn registry(c: &Config) -> Value {
         logging = logging.as_ref().map(sections::logging),
         access_log = access_log.as_ref().map(sections::access_log),
         http_compression = http_compression.as_ref().map(sections::http_compression),
+        metrics = metrics.as_ref().map(sections::metrics),
     })
 }
 fn read_registry(value: Value) -> Result<Value, String> {
@@ -70,7 +72,14 @@ fn registry_yaml_names_every_key() {
 }
 #[tokio::test]
 async fn registry_yaml_is_read_into_its_fields() {
-    for name in ["", "DATABASE_", "SOURCE_", "INTERNAL_", "CONSUMER_"] {
+    for name in [
+        "",
+        "DATABASE_",
+        "SOURCE_",
+        "INTERNAL_",
+        "CONSUMER_",
+        "METRICS_",
+    ] {
         for kind in ["TOKEN", "PASSWORD"] {
             std::env::set_var(
                 format!("CONTRACT_REGISTRY_{name}{kind}"),
@@ -90,7 +99,9 @@ async fn registry_yaml_is_read_into_its_fields() {
         if let Some(log) = config.access_log.take() {
             log.validate().unwrap();
         }
-        assert!(prepare_registry(&config).is_ok(), "{}", config.listen);
+        // The recorder of the metrics stays with it, because this process can have only one.
+        let prepared = prepare_registry_behind(&config, Gate::tables(), |_| Ok(()));
+        assert!(prepared.is_ok(), "{}", config.listen);
     }
 }
 /// The whole text is judged before the first secret is read, so a fault in it is named even when no

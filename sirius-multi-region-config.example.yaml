@@ -71,3 +71,8 @@ regions:
 # Optional negotiated gzip/zstd for public JSON responses; default off. See docs/HTTP_COMPRESSION.md.
 # http_compression:
 #   enabled: true
+
+# Optional GET /metrics for Prometheus with a token of its own; without this section the route does not
+# exist. See docs/METRICS.md.
+# metrics:
+#   token_env: SIRIUS_METRICS_TOKEN

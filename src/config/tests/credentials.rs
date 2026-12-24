@@ -12,6 +12,7 @@ use sirius_client_auth::Authenticator;
 use sirius_core::{error::AppError, region::Region};
 use sirius_dispatch::fixtures::NoSnapshots;
 use sirius_game::{LoginConfig, ResourceSnapshotConfig};
+use sirius_http::metrics;
 use sirius_master_pipeline::{database_stage, git_stage, notify, update::MasterUpdateConfig};
 use sirius_net::download::Network;
 use sirius_routing::{fixtures::FakeExecutor, QueryService};
@@ -238,7 +239,7 @@ fn every_credential(root: &std::path::Path) -> (Vec<Config>, Vec<Credential>) {
 /// Whether the rules accept these regions, as a character of [`SHARED`].
 fn answer(configs: &[&Config]) -> char {
     let verdict = || {
-        credentials::separate(configs)?;
+        credentials::separate(configs, None)?;
         // The client authorization compares its own secrets when it is built.
         for c in configs {
             if let Some(auth) = c.api_settings()?.client_auth {
@@ -289,6 +290,42 @@ async fn only_the_recorded_pairs_of_credentials_may_be_equal() {
     configs[0].validate().unwrap();
     let table = shared(&configs.iter().collect::<Vec<_>>(), &credentials);
     assert_eq!(table, SHARED);
+}
+
+/// Unlike the pairs above, this has no exceptions.
+#[tokio::test]
+async fn the_metrics_token_is_no_other_credential() {
+    let root = tempfile::tempdir().unwrap();
+    let (configs, credentials) = every_credential(root.path());
+    let configs: Vec<_> = configs.iter().collect();
+    let variable = TempEnv::new("SIRIUS_CREDENTIAL_METRICS", "metrics");
+    let metrics = metrics::Config {
+        token_env: variable.name().into(),
+    };
+    let separate = || credentials::separate(&configs, Some(&metrics));
+    let accepted = separate().unwrap();
+    assert_eq!(accepted.metrics.as_deref(), Some("metrics"));
+    assert_eq!(accepted.regions.len(), configs.len());
+    for other in &credentials {
+        variable.set(other.own_secret());
+        let refused = separate().err().map(|error| error.to_string());
+        let text = "invalid configuration: the metrics token must be distinct from every other credential of the service";
+        assert_eq!(refused.as_deref(), Some(text), "{}", other.name);
+    }
+    // A password in a header counts like a token.
+    let git = credentials.iter().find(|c| c.name == "hk git").unwrap();
+    std::env::set_var(&git.variable, "Authorization: Basic dXNlcjpwYXNzd29yZA==");
+    for (part, accepted) in [
+        ("password", false),
+        ("user:password", false),
+        ("user", true),
+    ] {
+        variable.set(part);
+        assert_eq!(separate().is_ok(), accepted, "{part}");
+    }
+    drop(variable);
+    let missing = "invalid configuration: missing secret environment variable";
+    assert_eq!(separate().err().unwrap().to_string(), missing);
 }
 
 /// The tokens reach a component beside the targets that they belong to.

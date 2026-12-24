@@ -9,7 +9,7 @@ use sirius_core::{
 use sirius_game::{
     AccountConfig, GameSettings, LoginConfig, PoolPolicy, ResourceSnapshotConfig, UpstreamConfig,
 };
-use sirius_http::{access_log, compression, listener::TlsConfig};
+use sirius_http::{access_log, compression, listener::TlsConfig, metrics};
 use sirius_master::retention::Retention;
 use sirius_master_pipeline::{
     database_stage, git_stage,
@@ -56,6 +56,9 @@ pub struct Config {
     /// Opt-in negotiated gzip/zstd for public API JSON; absent or `enabled: false` is identity.
     #[serde(default)]
     pub http_compression: Option<compression::Config>,
+    /// Opens `GET /metrics` for the whole process; absent there is no such route.
+    #[serde(default)]
+    pub metrics: Option<metrics::Config>,
     pub environment: String,
     pub endpoint: String,
     pub client_version: String,

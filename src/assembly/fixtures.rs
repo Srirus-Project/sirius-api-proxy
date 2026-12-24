@@ -134,7 +134,7 @@ pub(crate) fn peer_executor_app(c: Arc<GameClient>, directory: &Path) -> Router 
 
 /// The standalone registry with a gate that the test holds.
 pub(crate) fn prepare_registry_with(cfg: &RegistryConfig, tables: Gate) -> Prepared {
-    prepare_registry_behind(cfg, tables).unwrap()
+    prepare_registry_behind(cfg, tables, |_| Ok(())).unwrap()
 }
 
 /// The content that the snapshots in `directory` have now, as a registry tells it.

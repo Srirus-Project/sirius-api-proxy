@@ -25,6 +25,7 @@ fn deployment(c: &MultiConfig) -> Value {
         http_compression = http_compression
             .as_ref()
             .map(sections::http_compression),
+        metrics = metrics.as_ref().map(sections::metrics),
         regions = regions
             .iter()
             .map(|(name, region)| (name, profile(region)))
@@ -56,6 +57,7 @@ fn profile(c: &Config) -> Value {
         http_compression = http_compression
             .as_ref()
             .map(sections::http_compression),
+        metrics = metrics.as_ref().map(sections::metrics),
         environment,
         endpoint,
         client_version,

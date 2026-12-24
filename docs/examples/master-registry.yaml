@@ -30,6 +30,10 @@ backend:
 # Negotiated gzip/zstd for the public Master JSON routes; default off. See docs/HTTP_COMPRESSION.md.
 # http_compression:
 #   enabled: true
+# GET /metrics for Prometheus with a token of its own; without this section the route does not exist.
+# See docs/METRICS.md.
+# metrics:
+#   token_env: SIRIUS_REGISTRY_METRICS_TOKEN
 
 # Optional verified Master owner (credentials must all differ):
 # owner:

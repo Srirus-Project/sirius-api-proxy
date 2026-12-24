@@ -9,7 +9,13 @@ use crate::{
 };
 use axum::Router;
 use sirius_core::error::AppError;
-use sirius_http::{access_log::AccessLog, compression, health, listener::LoadedTls, request_id};
+use sirius_http::{
+    access_log::AccessLog,
+    compression, health,
+    listener::LoadedTls,
+    metrics::{self, Scrape},
+    request_id,
+};
 use sirius_internal::paths;
 use sirius_master::admission::Gate;
 use std::{net::SocketAddr, sync::Arc};
@@ -21,6 +27,8 @@ pub struct Program {
     pub version: &'static str,
     /// Admits the reads of single tables.
     pub tables: Gate,
+    /// What `/metrics` answers. Needed if the configuration has that section, and unused without it.
+    pub scrape: Option<Scrape>,
 }
 
 pub struct Prepared {
@@ -55,7 +63,7 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
         )?),
         None => None,
     };
-    // `/health` and the internal owner routes below stay identity.
+    // `/health`, `/metrics` and the internal owner routes below stay identity.
     let routes = compression::wrap(
         routes::router(source, program.tables, secrets.token),
         config.http_compression.as_ref(),
@@ -69,6 +77,10 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
             &paths::internal(config.scope.region, config.regional_paths),
             internal::router(owner.clone(), notices, token),
         );
+    }
+    if let Some(token) = secrets.metrics {
+        let scrape = program.scrape.ok_or_else(invalid)?;
+        router = router.merge(metrics::router(token, scrape));
     }
     router = request_id::in_region(router, config.scope.region.name());
     if let Some(log) = &config.access_log {

@@ -9,7 +9,7 @@ use sirius_core::{
     error::AppError,
     region::{is_deprecated_alias, note_deprecated_alias, Region},
 };
-use sirius_http::{access_log, compression, listener::TlsConfig};
+use sirius_http::{access_log, compression, listener::TlsConfig, metrics};
 use std::{collections::BTreeMap, net::SocketAddr};
 
 #[derive(Clone, Deserialize)]
@@ -24,6 +24,8 @@ pub struct MultiConfig {
     pub access_log: Option<access_log::Config>,
     #[serde(default)]
     pub http_compression: Option<compression::Config>,
+    #[serde(default)]
+    pub metrics: Option<metrics::Config>,
     #[serde(deserialize_with = "region_map")]
     pub regions: BTreeMap<String, Config>,
 }
@@ -60,6 +62,7 @@ pub(crate) struct Process<'a> {
     pub access_log: Option<&'a access_log::Config>,
     /// For the public API routes of every region.
     pub http_compression: Option<&'a compression::Config>,
+    pub metrics: Option<&'a metrics::Config>,
     /// Whether the paths of a region name it.
     pub regional_paths: bool,
 }
@@ -78,7 +81,12 @@ impl DeploymentConfig {
         match self {
             Self::Single(c) => c.validate(),
             Self::Multi(m) => {
-                process_sections(m.logging.as_ref(), m.tls.as_ref(), m.access_log.as_ref())?;
+                process_sections(
+                    m.logging.as_ref(),
+                    m.tls.as_ref(),
+                    m.access_log.as_ref(),
+                    m.metrics.as_ref(),
+                )?;
                 if m.regions.is_empty() || m.regions.len() > 4 {
                     return Err(AppError::Config(
                         "configure one to four operational regions",
@@ -95,9 +103,10 @@ impl DeploymentConfig {
                         || c.access_log.is_some()
                         || c.logging.is_some()
                         || c.http_compression.is_some()
+                        || c.metrics.is_some()
                     {
                         return Err(AppError::Config(
-                            "listen, tls, logging, access_log and http_compression belong at the deployment root, not inside regions",
+                            "listen, tls, logging, access_log, http_compression and metrics belong at the deployment root, not inside regions",
                         ));
                     }
                     c.validate()?;
@@ -151,6 +160,7 @@ impl DeploymentConfig {
                 tls: c.tls.as_ref(),
                 access_log: c.access_log.as_ref(),
                 http_compression: c.http_compression.as_ref(),
+                metrics: c.metrics.as_ref(),
                 regional_paths: false,
             },
             Self::Multi(m) => Process {
@@ -158,6 +168,7 @@ impl DeploymentConfig {
                 tls: m.tls.as_ref(),
                 access_log: m.access_log.as_ref(),
                 http_compression: m.http_compression.as_ref(),
+                metrics: m.metrics.as_ref(),
                 regional_paths: true,
             },
         }

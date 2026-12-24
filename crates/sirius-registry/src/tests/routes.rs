@@ -2,6 +2,7 @@
 
 use super::support::{
     notification_policy, prepare_registry, registry_owner_config, standalone_registry_config,
+    SCRAPED,
 };
 use axum::{
     body::Body,
@@ -9,11 +10,12 @@ use axum::{
     Router,
 };
 use sirius_core::region::Region;
+use sirius_http::metrics;
 use sirius_master::{
     fixtures::{registry_fixture, registry_scope},
     published::{self, PublishedManifest},
 };
-use sirius_testkit::locks::BUNDLE_TEST_LOCK;
+use sirius_testkit::{env::TempEnv, http::negotiated, locks::BUNDLE_TEST_LOCK};
 use std::path::Path;
 use tower::ServiceExt;
 
@@ -94,6 +96,38 @@ async fn a_registry_without_an_owner_has_no_internal_routes() {
         let path = format!("/internal/v1/master-data{path}");
         let status = status(&app, method, &path, "owner-read", String::new()).await;
         assert_eq!(status, 404, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn metrics_are_there_when_configured_and_only_for_their_token() {
+    let mut cfg = registry_owner_config("http://127.0.0.1:1".into(), "master".into());
+    let app = prepare_registry(&cfg).unwrap().router;
+    for token in ["", "registry-read", "registry-admin", "registry-metrics"] {
+        let status = status(&app, "GET", "/metrics", token, String::new()).await;
+        assert_eq!(status, 404, "{token}");
+    }
+
+    let token_env = TempEnv::new("SIRIUS_REGISTRY_METRICS", "registry-metrics").keep();
+    cfg.metrics = Some(metrics::Config { token_env });
+    cfg.http_compression = Some(sirius_http::compression::Config { enabled: true });
+    let app = prepare_registry(&cfg).unwrap().router;
+    let headers = [
+        ("authorization", "Bearer registry-metrics"),
+        ("accept-encoding", "gzip"),
+    ];
+    let (status_code, headers, body) = negotiated(&app, "GET", "/metrics", &headers).await;
+    assert_eq!((status_code, &*body), (200, SCRAPED.as_bytes()));
+    assert!(!headers.contains_key("content-encoding") && !headers.contains_key("vary"));
+    for (path, token) in [
+        ("/metrics", ""),
+        ("/metrics", "registry-read"),
+        ("/metrics", "registry-admin"),
+        ("/api/v1/master-data/manifest", "registry-metrics"),
+        ("/internal/v1/master-data/updater", "registry-metrics"),
+    ] {
+        let status = status(&app, "GET", path, token, String::new()).await;
+        assert_eq!(status, 401, "{path} {token}");
     }
 }
 

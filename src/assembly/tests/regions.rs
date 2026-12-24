@@ -63,6 +63,7 @@ async fn regional_routes_isolate_authorization_protocol_reload_and_capabilities(
         tls: None,
         access_log: None,
         http_compression: None,
+        metrics: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         regions: configs,
     }));
@@ -413,6 +414,7 @@ async fn master_current_conditional_read_works_on_regional_routes() {
         tls: None,
         access_log: None,
         http_compression: None,
+        metrics: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         regions: BTreeMap::from([("hk".into(), hk)]),
     }));
@@ -434,6 +436,7 @@ async fn hk_routes_serve_hk_and_alias_paths_are_not_found() {
         tls: None,
         access_log: None,
         http_compression: None,
+        metrics: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         regions: BTreeMap::from([("hk".into(), regional_config(Region::Hk))]),
     }));
