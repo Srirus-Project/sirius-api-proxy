@@ -68,10 +68,10 @@ rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/Srirus-Project/sirius-api-proxy"
 
-# The crates name their final dependencies before their code moves in from src/. Remove this together
-# with the last re-export there, then every dependency that is still unused is a mistake.
+# A dependency that this reports is a mistake, unless its line says "declared ahead": the work that
+# needs it has not landed yet.
 [workspace.lints.cargo]
-unused_dependencies = "allow"
+unused_dependencies = "warn"
 
 # Every version of the workspace is written here once. Features that only some crates need are added
 # in their manifests.
@@ -105,6 +105,7 @@ bytes = "1"
 chrono = "0.4"
 flate2 = "1"
 futures = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 heck = "0.5"
 http = "1"
 http-body = "1"
@@ -116,6 +117,9 @@ hyper-util = "0.1"
 ipnet = "2"
 libc = "0.2"
 md-5 = { version = "0.11", default-features = false }
+metrics = "0.25"
+# Only the recorder and its text format. The default features bring a listener of their own and aws-lc.
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 pbjson = "0.9"
 pbjson-build = "0.9"
 prost = "0.14"
@@ -132,6 +136,7 @@ semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.11", default-features = false }
+socket2 = "0.6"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
 tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
@@ -159,7 +164,6 @@ workspace = true
 [dependencies]
 sirius-core.workspace = true
 sirius-telemetry.workspace = true
-sirius-net.workspace = true
 sirius-cache.workspace = true
 sirius-global-sdk.workspace = true
 sirius-master.workspace = true
@@ -175,44 +179,19 @@ sirius-master-pipeline.workspace = true
 sirius-registry.workspace = true
 sirius-api.workspace = true
 axum.workspace = true
-axum-server.workspace = true
 base64.workspace = true
-bytes.workspace = true
-chrono = { workspace = true, features = ["serde"] }
-flate2.workspace = true
-http-body-util.workspace = true
-hyper = { workspace = true, features = ["client", "http2"] }
-hyper-util = { workspace = true, features = ["client-legacy", "http2", "tokio"] }
-ipnet.workspace = true
-md-5.workspace = true
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlx.workspace = true
-tar.workspace = true
-tempfile.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["full"] }
-tokio-util = { workspace = true, features = ["io"] }
-tower-http.workspace = true
 tracing.workspace = true
-tracing-appender.workspace = true
-tracing-subscriber.workspace = true
 url.workspace = true
-uuid.workspace = true
 yaml_serde.workspace = true
 
 [dev-dependencies]
-sirius-core = { workspace = true, features = ["test-support"] }
 sirius-telemetry = { workspace = true, features = ["test-support"] }
-sirius-net = { workspace = true, features = ["test-support"] }
-sirius-postgres = { workspace = true, features = ["test-support"] }
+sirius-net.workspace = true
 sirius-protocol = { workspace = true, features = ["test-support"] }
-sirius-cache = { workspace = true, features = ["test-support"] }
-sirius-global-sdk = { workspace = true, features = ["test-support"] }
 sirius-master = { workspace = true, features = ["test-support"] }
-sirius-http = { workspace = true, features = ["test-support"] }
-sirius-internal = { workspace = true, features = ["test-support"] }
 sirius-client-auth = { workspace = true, features = ["test-support"] }
 sirius-master-git = { workspace = true, features = ["test-support"] }
 sirius-master-db = { workspace = true, features = ["test-support"] }
@@ -220,20 +199,26 @@ sirius-game = { workspace = true, features = ["test-support"] }
 sirius-routing = { workspace = true, features = ["test-support"] }
 sirius-dispatch = { workspace = true, features = ["test-support"] }
 sirius-master-pipeline = { workspace = true, features = ["test-support"] }
-sirius-master-http = { workspace = true, features = ["test-support"] }
 sirius-registry = { workspace = true, features = ["test-support"] }
 sirius-api = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
+bytes.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+flate2.workspace = true
 futures.workspace = true
-hyper = { workspace = true, features = ["server", "http2"] }
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http2"] }
+hyper-util = { workspace = true, features = ["client-legacy", "http2", "tokio"] }
 prost.workspace = true
 prost-reflect = { workspace = true, features = ["serde"] }
 reqwest = { workspace = true, features = ["http2"] }
-tokio-rustls.workspace = true
+tempfile.workspace = true
+tokio-util = { workspace = true, features = ["io"] }
 toml_edit.workspace = true
 tower.workspace = true
+tracing-appender.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
-zstd.workspace = true
+uuid.workspace = true
 
 [profile.release]
 lto = "thin"

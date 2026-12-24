@@ -11,10 +11,6 @@ publish = false
 [lints]
 workspace = true
 
-[features]
-# Hooks for the tests of other crates. Only dev-dependencies may enable it.
-test-support = []
-
 [dependencies]
 sirius-core.workspace = true
 http.workspace = true

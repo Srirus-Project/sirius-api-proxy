@@ -19,6 +19,7 @@ test-support = []
 sirius-core.workspace = true
 sirius-postgres.workspace = true
 base64.workspace = true
+metrics.workspace = true # declared ahead
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

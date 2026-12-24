@@ -11,23 +11,23 @@ publish = false
 [lints]
 workspace = true
 
-[features]
-# Hooks for the tests of other crates. Only dev-dependencies may enable it.
-test-support = []
-
 [dependencies]
 sirius-core.workspace = true
 sirius-telemetry.workspace = true
 axum.workspace = true
 axum-server.workspace = true
 chrono.workspace = true
+hyper-util = { workspace = true, features = ["server-auto", "http1", "http2", "service", "tokio"] } # declared ahead
 ipnet.workspace = true
+metrics.workspace = true # declared ahead
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+socket2.workspace = true # declared ahead
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
+tokio-rustls.workspace = true # declared ahead
 tower-http.workspace = true
-tracing.workspace = true
+tracing.workspace = true # declared ahead
 tracing-appender.workspace = true
 uuid.workspace = true
 
@@ -36,6 +36,8 @@ sirius-testkit.workspace = true
 bytes.workspace = true
 futures.workspace = true
 http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1", "http2"] } # declared ahead
+hyper-util = { workspace = true, features = ["client-legacy"] } # declared ahead
 reqwest = { workspace = true, features = ["http2"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

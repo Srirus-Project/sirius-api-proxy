@@ -18,6 +18,7 @@ test-support = []
 [dependencies]
 sirius-core.workspace = true
 sirius-internal.workspace = true
+metrics.workspace = true # declared ahead
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }

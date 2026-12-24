@@ -11,13 +11,8 @@ publish = false
 [lints]
 workspace = true
 
-[features]
-# Hooks for the tests of other crates. Only dev-dependencies may enable it.
-test-support = []
-
 [dependencies]
 sirius-core.workspace = true
-sirius-http.workspace = true
 sirius-master.workspace = true
 sirius-master-db.workspace = true
 axum.workspace = true
@@ -27,12 +22,8 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["io"] }
-tracing.workspace = true
 
 [dev-dependencies]
 sirius-master = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
-http-body-util.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
-tower.workspace = true

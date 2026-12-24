@@ -43,4 +43,3 @@ thiserror.workspace = true
 
 [dev-dependencies]
 sirius-testkit.workspace = true
-tempfile.workspace = true

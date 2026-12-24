@@ -17,6 +17,8 @@ test-support = []
 
 [dependencies]
 chrono.workspace = true
+metrics.workspace = true # declared ahead
+metrics-exporter-prometheus.workspace = true # declared ahead
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -26,6 +28,5 @@ tracing-subscriber.workspace = true
 yaml_serde.workspace = true
 
 [dev-dependencies]
-sirius-testkit.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true

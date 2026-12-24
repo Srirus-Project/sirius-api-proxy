@@ -1,7 +1,8 @@
 //! The direction of the dependencies between the crates of this workspace.
 //!
 //! Cargo refuses cycles, but not an edge that merely should not exist. The table below is the only
-//! list of allowed edges. A new edge needs a new entry here, with the reason in the commit.
+//! list of allowed edges, and it has no others. A new edge needs a new entry here, with the reason in
+//! the commit.
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
 use toml_edit::{Document, Item, TableLike};
 
@@ -19,7 +20,7 @@ const CRATES: &[Crate] = &[
     row(0, "core", &[]),
     row(0, "telemetry", &[]),
     row(1, "net", &["core"]),
-    row(1, "postgres", &["core"]),
+    row(1, "postgres", &[]),
     row(1, "protocol", &["core"]),
     row(1, "cache", &["core"]),
     row(1, "global-sdk", &["core"]),
@@ -48,7 +49,7 @@ const CRATES: &[Crate] = &[
             "master-db",
         ],
     ),
-    row(3, "master-http", &["core", "http", "master", "master-db"]),
+    row(3, "master-http", &["core", "master", "master-db"]),
     row(
         4,
         "registry",
@@ -87,7 +88,6 @@ const CRATES: &[Crate] = &[
         &[
             "core",
             "telemetry",
-            "net",
             "cache",
             "global-sdk",
             "master",
@@ -110,10 +110,10 @@ const CRATES: &[Crate] = &[
 const ROOT: &str = "api-proxy";
 const TESTKIT: &str = "testkit";
 
-/// External crates that stand for a responsibility, and the only library crates that may link them.
-/// The root package is left out until the code of every crate has left `src/`.
+/// External crates that stand for a responsibility, and the only packages whose program may use them.
 const CONFINED: &[(&str, &[&str])] = &[
-    ("axum", &["http", "master-http", "registry", "api"]),
+    ("axum", &["http", "master-http", "registry", "api", ROOT]),
+    ("metrics-exporter-prometheus", &["telemetry"]),
     ("redis", &["cache"]),
     (
         "reqwest",
@@ -126,6 +126,7 @@ const CONFINED: &[(&str, &[&str])] = &[
             "master-pipeline",
         ],
     ),
+    ("sha2", &["core"]),
     ("sqlx", &["postgres", "client-auth", "master-db"]),
 ];
 /// `core` is below everything, so what it links is linked everywhere.
@@ -225,12 +226,10 @@ fn problems(krate: &Crate, text: &str) -> Vec<String> {
             if !krate.uses.contains(&name) && !for_tests {
                 problem("is not an allowed edge, see tests/workspace_boundaries.rs");
             }
-        } else if dependency.normal && krate.name != ROOT && krate.name != TESTKIT {
+        } else if dependency.normal && krate.name != TESTKIT {
             let confined = CONFINED.iter().find(|(name, _)| *name == dependency.name);
             if confined.is_some_and(|(_, crates)| !crates.contains(&krate.name)) {
-                problem(
-                    "may only be linked by the crates that tests/workspace_boundaries.rs names",
-                );
+                problem("is reserved for others, see tests/workspace_boundaries.rs");
             }
             if krate.name == "core" && NOT_IN_CORE.contains(&dependency.name) {
                 problem("must stay out of sirius-core");
@@ -249,7 +248,18 @@ fn every_crate_depends_only_on_the_crates_below_it() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 
     for krate in CRATES {
+        let text = read(&manifest(krate.name));
+        let document = Document::parse(text.as_str()).unwrap();
+        let declared = dependencies(&document).into_iter().filter(|it| it.normal);
+        let declared: Vec<_> = declared
+            .filter_map(|dependency| dependency.name.strip_prefix("sirius-"))
+            .collect();
         for used in krate.uses {
+            assert!(
+                declared.contains(used),
+                "{} -> {used} is allowed, but nothing needs it",
+                krate.name
+            );
             let used = CRATES.iter().find(|other| other.name == *used);
             let used = used.unwrap_or_else(|| panic!("{} uses an unknown crate", krate.name));
             assert!(
@@ -313,6 +323,10 @@ fn a_forbidden_dependency_is_reported_with_file_and_line() {
             true,
         ),
         ("dispatch", "dependencies", "axum.workspace = true", true),
+        (ROOT, "dependencies", "axum.workspace = true", false),
+        (ROOT, "dependencies", "sqlx.workspace = true", true),
+        (ROOT, "dev-dependencies", "reqwest.workspace = true", false),
+        ("game", "dependencies", "sha2.workspace = true", true),
         (
             "dispatch",
             "dev-dependencies",
