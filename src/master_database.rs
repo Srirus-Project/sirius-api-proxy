@@ -5,12 +5,12 @@ use sirius_core::{
     digest::{digest, hash_valid},
     scope::Scope,
 };
+use sirius_postgres::Connection;
 use sqlx::{
-    postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
-    ConnectOptions, PgPool, Row,
+    postgres::{PgConnectOptions, PgPoolOptions},
+    PgPool, Row,
 };
 use std::{
-    net::IpAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -34,6 +34,16 @@ pub enum Error {
     #[error("Master database content conflicts with verified source")]
     Integrity,
 }
+impl From<sirius_postgres::Error> for Error {
+    fn from(error: sirius_postgres::Error) -> Self {
+        match error {
+            sirius_postgres::Error::Password => Self::Secret,
+            _ => Self::Config,
+        }
+    }
+}
+/// One flat section of the configuration files: the server as in [`Connection`], the deadlines,
+/// the read pool and the retention.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -92,37 +102,27 @@ pub struct Receipt {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), Error> {
-        let text = |s: &str| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control);
-        if !text(&self.host)
-            || self.host.contains(['/', '\\', '@', '?', '#', ' '])
-            || !text(&self.database)
-            || !text(&self.username)
-            || self.port == 0
-            || self.password_env.is_empty()
-            || self.password_env.len() > 128
-            || !self
-                .password_env
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            || !(1..=600).contains(&self.timeout_seconds)
+        if !(1..=600).contains(&self.timeout_seconds)
             || self
                 .read_timeout_seconds
                 .is_some_and(|s| !(1..=600).contains(&s))
             || !(1..=10000).contains(&self.keep_snapshots)
             || !(1..=64).contains(&self.max_read_connections)
-            || (self.plaintext_loopback
-                && !self.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
-            || (self.plaintext_loopback && self.root_certificate.is_some())
         {
             return Err(Error::Config);
         }
-        if let Some(path) = &self.root_certificate {
-            let m = std::fs::symlink_metadata(path).map_err(|_| Error::Config)?;
-            if !m.is_file() || m.file_type().is_symlink() || m.len() > 1024 * 1024 || m.len() == 0 {
-                return Err(Error::Config);
-            }
+        Ok(self.connection().validate()?)
+    }
+    fn connection(&self) -> Connection {
+        Connection {
+            host: self.host.clone(),
+            port: self.port,
+            database: self.database.clone(),
+            username: self.username.clone(),
+            password_env: self.password_env.clone(),
+            root_certificate: self.root_certificate.clone(),
+            plaintext_loopback: self.plaintext_loopback,
         }
-        Ok(())
     }
     pub(crate) fn read_timeout(&self) -> Duration {
         Duration::from_secs(
@@ -135,83 +135,21 @@ impl Config {
         self.options_named("sirius-master-database")
     }
     pub(crate) fn options_named(&self, application: &str) -> Result<PgConnectOptions, Error> {
-        self.connect_options(application, Duration::from_secs(self.timeout_seconds))
+        self.options_until(application, Duration::from_secs(self.timeout_seconds))
     }
     /// Reader options: a read the client abandons, or one queued behind a lock, is also cancelled
     /// by the server at the read deadline instead of running on for the writer budget.
     pub(crate) fn read_options(&self) -> Result<PgConnectOptions, Error> {
-        self.connect_options("sirius-master-database", self.read_timeout())
+        self.options_until("sirius-master-database", self.read_timeout())
     }
-    fn connect_options(
+    fn options_until(
         &self,
         application: &str,
         deadline: Duration,
     ) -> Result<PgConnectOptions, Error> {
         self.validate()?;
-        // SQLx's defaults read PG* options, including client certificate/key paths. Reject ambient
-        // libpq configuration that would survive the explicit settings below instead of
-        // accidentally importing another service's identity, trust roots or server options.
-        if ambient_libpq_configuration(|name| std::env::var_os(name).is_some())
-            || ambient_address_redirects(&self.host, std::env::var("PGHOSTADDR").ok().as_deref())
-        {
-            return Err(Error::Config);
-        }
-        let password = std::env::var(&self.password_env).map_err(|_| Error::Secret)?;
-        if password.is_empty() || password.len() > 4096 {
-            return Err(Error::Secret);
-        }
-        let mut options = PgConnectOptions::new_without_pgpass()
-            .host(&self.host)
-            .port(self.port)
-            .database(&self.database)
-            .username(&self.username)
-            .password(&password)
-            .application_name(application)
-            .ssl_mode(if self.plaintext_loopback {
-                PgSslMode::Disable
-            } else {
-                PgSslMode::VerifyFull
-            })
-            .options([
-                ("statement_timeout", deadline.as_millis().to_string()),
-                ("lock_timeout", deadline.as_millis().to_string()),
-            ])
-            .disable_statement_logging();
-        if let Ok(address) = self.host.parse::<IpAddr>() {
-            options = options.hostaddr(address);
-        }
-        if let Some(path) = &self.root_certificate {
-            options = options.ssl_root_cert(path);
-        }
-        Ok(options)
+        Ok(self.connection().options(application, deadline)?)
     }
-}
-/// libpq environment variables that SQLx `PgConnectOptions::new_without_pgpass()` reads and
-/// whose values would survive the explicit configuration in `connect_options`: a trust root when
-/// none is configured, a client certificate/key, and server options appended to our own.
-///
-/// SQLx also reads PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE, PGSSLMODE and PGAPPNAME, but
-/// every one of those is unconditionally replaced by an explicit value, and PGPASSFILE is only
-/// consulted by the password-file lookup this transport never uses. PGHOSTADDR depends on the
-/// configured host, see [`ambient_address_redirects`]. Server installation variables (PGDATA,
-/// PGBIN, PGROOT, ...) are not client configuration at all. Hosts with PostgreSQL tooling
-/// (including GitHub Windows runners, which set PGUSER and PGPASSWORD) therefore keep working.
-///
-/// Review this list whenever SQLx is upgraded; last done for 0.9.1. The tests below fail when a
-/// known libpq variable starts to survive.
-const INHERITED_LIBPQ_VARIABLES: [&str; 4] =
-    ["PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGOPTIONS"];
-pub(crate) fn ambient_libpq_configuration(is_set: impl Fn(&str) -> bool) -> bool {
-    INHERITED_LIBPQ_VARIABLES.iter().any(|name| is_set(name))
-}
-/// Since SQLx 0.9.1 the explicit host no longer replaces PGHOSTADDR: SQLx connects to that
-/// address and uses the host only to verify the certificate. An IP address as host is also set as
-/// the explicit address in `connect_options` and wins. For a DNS name there is no way to unset the
-/// variable, so refuse it instead of sending the credentials to another server. SQLx ignores a
-/// value that is not an IP address, so that one is harmless.
-fn ambient_address_redirects(host: &str, address: Option<&str>) -> bool {
-    let is_address = |value: &str| value.parse::<IpAddr>().is_ok();
-    !is_address(host) && address.is_some_and(is_address)
 }
 struct Snapshot {
     manifest: PublishedManifest,
@@ -877,152 +815,6 @@ mod tests {
             assert_eq!(publication_time(time), sent);
             let stored: chrono::DateTime<chrono::Utc> = sent.parse().unwrap();
             assert_eq!(stored.timestamp_micros(), time.timestamp_micros());
-        }
-    }
-
-    #[test]
-    fn ambient_host_address_is_refused_only_when_it_redirects() {
-        for (host, address, redirects) in [
-            ("db.example", Some("203.0.113.9"), true),
-            ("db.example", Some("::1"), true),
-            ("127.0.0.1", Some("203.0.113.9"), false),
-            ("::1", Some("203.0.113.9"), false),
-            ("db.example", Some("db.example"), false),
-            ("db.example", Some(""), false),
-            ("db.example", None, false),
-        ] {
-            assert_eq!(
-                ambient_address_redirects(host, address),
-                redirects,
-                "{host} {address:?}"
-            );
-        }
-    }
-
-    /// The client variables documented for libpq 18, with values that SQLx could take over.
-    const LIBPQ_VARIABLES: &[(&str, &str)] = &[
-        ("PGHOST", "ambient.example"),
-        ("PGHOSTADDR", "203.0.113.9"),
-        ("PGPORT", "54329"),
-        ("PGDATABASE", "ambient"),
-        ("PGUSER", "ambient"),
-        ("PGPASSWORD", "ambient"),
-        ("PGPASSFILE", "ambient"),
-        ("PGREQUIREAUTH", "none"),
-        ("PGCHANNELBINDING", "disable"),
-        ("PGSERVICE", "ambient"),
-        ("PGSERVICEFILE", "ambient"),
-        ("PGOPTIONS", "-c search_path=ambient"),
-        ("PGAPPNAME", "ambient"),
-        ("PGSSLMODE", "allow"),
-        ("PGREQUIRESSL", "0"),
-        ("PGSSLNEGOTIATION", "direct"),
-        ("PGSSLCOMPRESSION", "1"),
-        ("PGSSLCERT", "ambient"),
-        ("PGSSLKEY", "ambient"),
-        ("PGSSLCERTMODE", "require"),
-        ("PGSSLROOTCERT", "ambient"),
-        ("PGSSLCRL", "ambient"),
-        ("PGSSLCRLDIR", "ambient"),
-        ("PGSSLSNI", "0"),
-        ("PGREQUIREPEER", "ambient"),
-        ("PGSSLMINPROTOCOLVERSION", "TLSv1"),
-        ("PGSSLMAXPROTOCOLVERSION", "TLSv1.2"),
-        ("PGGSSENCMODE", "require"),
-        ("PGKRBSRVNAME", "ambient"),
-        ("PGGSSLIB", "ambient"),
-        ("PGGSSDELEGATION", "1"),
-        ("PGCONNECT_TIMEOUT", "2"),
-        ("PGCLIENTENCODING", "LATIN1"),
-        ("PGTARGETSESSIONATTRS", "any"),
-        ("PGLOADBALANCEHOSTS", "random"),
-        ("PGMINPROTOCOLVERSION", "3.0"),
-        ("PGMAXPROTOCOLVERSION", "3.2"),
-        ("PGDATESTYLE", "ambient"),
-        ("PGTZ", "ambient"),
-        ("PGGEQO", "off"),
-        ("PGSYSCONFDIR", "ambient"),
-        ("PGLOCALEDIR", "ambient"),
-    ];
-
-    /// Runs itself again as a child process: the variables are process-wide and would disturb
-    /// the other database tests.
-    #[test]
-    fn every_libpq_variable_is_replaced_ignored_or_refused() {
-        const CHILD: &str = "SIRIUS_TEST_LIBPQ_CHILD";
-        const PASSWORD: &str = "SIRIUS_TEST_LIBPQ_PASSWORD";
-        if std::env::var_os(CHILD).is_some() {
-            return check_libpq_variables(PASSWORD);
-        }
-        let module = module_path!().split_once("::").unwrap().1;
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        for (name, _) in std::env::vars_os() {
-            if name
-                .to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with("PG")
-            {
-                child.env_remove(name);
-            }
-        }
-        let output = child
-            .arg("--exact")
-            .arg(format!(
-                "{module}::every_libpq_variable_is_replaced_ignored_or_refused"
-            ))
-            .env(CHILD, "1")
-            .env(PASSWORD, "explicit")
-            .output()
-            .unwrap();
-        let report = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && report.contains("1 passed"),
-            "{report}"
-        );
-    }
-    fn check_libpq_variables(password_env: &str) {
-        const REFUSED: [&str; 5] = [
-            "PGHOSTADDR",
-            "PGOPTIONS",
-            "PGSSLCERT",
-            "PGSSLKEY",
-            "PGSSLROOTCERT",
-        ];
-        for (host, plaintext_loopback, expected) in [
-            ("db.example", false, &REFUSED[..]),
-            // An IP address as host leaves nothing for PGHOSTADDR to redirect.
-            ("192.0.2.7", false, &REFUSED[1..]),
-            ("127.0.0.1", true, &REFUSED[1..]),
-        ] {
-            let config = Config {
-                host: host.into(),
-                port: port(),
-                database: "explicit".into(),
-                username: "explicit".into(),
-                password_env: password_env.into(),
-                root_certificate: None,
-                plaintext_loopback,
-                timeout_seconds: timeout(),
-                read_timeout_seconds: None,
-                keep_snapshots: retention(),
-                max_read_connections: read_connections(),
-            };
-            // The Debug form shows every field, including those without a getter.
-            let explicit = format!("{:?}", config.options().unwrap());
-            let mut refused = Vec::new();
-            for &(name, value) in LIBPQ_VARIABLES {
-                std::env::set_var(name, value);
-                let options = config.options();
-                std::env::remove_var(name);
-                match options {
-                    Ok(options) => {
-                        assert!(format!("{options:?}") == explicit, "{name} survives");
-                    }
-                    Err(Error::Config) => refused.push(name),
-                    Err(error) => panic!("{name}: {error}"),
-                }
-            }
-            assert_eq!(refused, expected, "{host}");
         }
     }
 }

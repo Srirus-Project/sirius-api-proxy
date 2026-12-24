@@ -1,11 +1,16 @@
-//! Connection policy, read deadline and the libpq environment.
+//! Settings and deadlines of the connections. The transport rules are tested in `sirius-postgres`.
 
-use crate::tests::support::{master_database_config, registry_fixture, registry_scope};
+use crate::{
+    master_database::Error,
+    tests::support::{master_database_config, registry_fixture, registry_scope},
+};
+use sirius_testkit::env::TempEnv;
+use sqlx::postgres::PgSslMode;
 use std::sync::Arc;
 
 #[tokio::test]
 async fn master_database_policy_rejects_unsafe_transport_and_source_before_connecting() {
-    use crate::master_database::{self as db, Error};
+    use crate::master_database as db;
     let good = master_database_config();
     good.validate().unwrap();
     for host in [
@@ -93,7 +98,7 @@ async fn master_database_read_deadline_is_bounded_defaulted_and_separate_from_wr
     // Writers keep timeout_seconds for their server deadlines; readers use the read deadline.
     c.timeout_seconds = 120;
     c.read_timeout_seconds = None;
-    let write = c.options_named("sirius-master-database").unwrap();
+    let write = c.options().unwrap();
     let write = write.get_options().unwrap();
     assert!(write.contains("statement_timeout=120000"), "{write}");
     assert!(write.contains("lock_timeout=120000"), "{write}");
@@ -124,7 +129,7 @@ async fn master_database_read_deadline_is_bounded_defaulted_and_separate_from_wr
 
 #[tokio::test]
 async fn master_database_reads_fail_fast_on_unresponsive_server_and_retry() {
-    use crate::master_database::{self as db, Error};
+    use crate::master_database as db;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
     let password = format!("SIRIUS_TEST_DB_{}", uuid::Uuid::new_v4().simple());
@@ -185,52 +190,22 @@ async fn master_database_reads_fail_fast_on_unresponsive_server_and_retry() {
     server.abort();
 }
 
+/// Two exchanged settings would still be a valid connection, only to another place.
 #[test]
-fn master_database_rejects_only_inherited_libpq_client_environment() {
-    use crate::master_database::ambient_libpq_configuration as ambient;
-    // SQLx 0.9 reads these and nothing in the explicit configuration replaces them.
-    for name in ["PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGOPTIONS"] {
-        assert!(ambient(|n| n == name), "{name}");
-    }
-    // SQLx reads these too, but explicit values replace them (checked below against the real
-    // process environment). Only PGHOSTADDR also depends on the configured host and has a check
-    // of its own. PGPASSFILE is never consulted. Server installation variables are set wherever
-    // PostgreSQL is installed (GitHub Windows runners also set PGUSER and PGPASSWORD) and must
-    // not disable the database transport.
-    for name in [
-        "PGHOST",
-        "PGHOSTADDR",
-        "PGPORT",
-        "PGUSER",
-        "PGPASSWORD",
-        "PGPASSFILE",
-        "PGDATABASE",
-        "PGSSLMODE",
-        "PGAPPNAME",
-        "PGDATA",
-        "PGBIN",
-        "PGROOT",
-    ] {
-        assert!(!ambient(|n| n == name), "{name}");
-    }
-    assert!(!ambient(|_| false));
+fn every_master_database_setting_reaches_its_connection() {
     let mut config = master_database_config();
     config.host = "127.0.0.2".into();
     config.port = 5433;
     config.database = "sirius_scope".into();
     config.username = "sirius_scope_user".into();
-    config.password_env = format!("SIRIUS_DB_AMBIENT_{}", uuid::Uuid::new_v4().simple());
-    std::env::set_var(&config.password_env, "ambient-scope-password");
+    let password = TempEnv::new("SIRIUS_TEST_DB", "scope-password");
+    config.password_env = password.name().into();
     let options = config.options().unwrap();
     assert_eq!(options.get_host(), "127.0.0.2");
     assert_eq!(options.get_port(), 5433);
     assert_eq!(options.get_database(), Some("sirius_scope"));
     assert_eq!(options.get_username(), "sirius_scope_user");
-    assert!(options.get_socket().is_none());
-    assert!(matches!(
-        options.get_ssl_mode(),
-        sqlx::postgres::PgSslMode::Disable
-    ));
+    assert!(matches!(options.get_ssl_mode(), PgSslMode::Disable));
     assert_eq!(
         options.get_application_name(),
         Some("sirius-master-database")
@@ -242,6 +217,11 @@ fn master_database_rejects_only_inherited_libpq_client_environment() {
     config.plaintext_loopback = false;
     assert!(matches!(
         config.options().unwrap().get_ssl_mode(),
-        sqlx::postgres::PgSslMode::VerifyFull
+        PgSslMode::VerifyFull
     ));
+    config.root_certificate = Some("missing-root.pem".into());
+    assert!(matches!(config.options(), Err(Error::Config)));
+    config.root_certificate = None;
+    drop(password);
+    assert!(matches!(config.options(), Err(Error::Secret)));
 }

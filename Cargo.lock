@@ -2666,13 +2666,10 @@ dependencies = [
 name = "sirius-postgres"
 version = "0.0.0"
 dependencies = [
- "serde",
- "sirius-core",
  "sirius-testkit",
  "sqlx",
+ "tempfile",
  "thiserror",
- "tokio",
- "yaml_serde",
 ]
 
 [[package]]
