@@ -2,22 +2,23 @@
 
 use crate::{
     api,
-    client::GameClient,
+    region_runtime::{publication_hub, RegionRuntime},
     tests::support::{
-        config, master_database_config, master_fixture, regional_config, registry_fixture,
-        registry_scope, table_admission_get, POSTGRES_TEST_LOCK,
+        config, idle_region, master_database_config, master_fixture, regional_config,
+        registry_fixture, registry_scope, table_admission_get, POSTGRES_TEST_LOCK,
     },
 };
 use http_body_util::BodyExt;
 use hyper::Request;
 use serde_json::{json, Value};
+use sirius_master_pipeline::hub::PublicationHub;
 use std::time::Duration;
 use tower::ServiceExt;
 
-async fn wait_database_status(game: &GameClient, status: &str, old_hash: Option<&str>) -> Value {
+async fn wait_database_status(hub: &PublicationHub, status: &str, old_hash: Option<&str>) -> Value {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let state = game.master_database_status().await;
+            let state = hub.database_status();
             if state["status"] == status
                 && old_hash
                     .is_none_or(|old| state["last_success"]["content_sha256"].as_str() != Some(old))
@@ -47,10 +48,11 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
         connection: connection.clone(),
         interval_seconds: 10,
     });
-    let game = GameClient::new(cfg.clone()).unwrap();
+    let region = idle_region(&cfg);
+    let hub = region.hub().clone();
     let (stop, rx) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(worker::Worker::new(&cfg, game.clone()).unwrap().run(rx));
-    let first = wait_database_status(&game, "ready", None).await;
+    let task = tokio::spawn(worker::Worker::new(&cfg, hub.clone()).unwrap().run(rx));
+    let first = wait_database_status(&hub, "ready", None).await;
     let (mut manifest, decoder, _) = master_fixture();
     let mut conn = sqlx::PgConnection::connect_with(&connection.options().unwrap())
         .await
@@ -70,15 +72,14 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
     .unwrap();
     master::import_directory(&input, &source, &decoder).unwrap();
     let before = std::fs::read(source.join("CURRENT")).unwrap();
-    game.record_master_update(json!({"status":"ready","result":{"action":"updated"}}))
-        .await;
-    tokio::time::timeout(Duration::from_secs(1), game.master_publication_notified())
+    hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
+    tokio::time::timeout(Duration::from_secs(1), hub.installed_for_notices())
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(1), game.master_git_notified())
+    tokio::time::timeout(Duration::from_secs(1), hub.installed_for_git())
         .await
         .unwrap();
-    let failed = wait_database_status(&game, "failed", None).await;
+    let failed = wait_database_status(&hub, "failed", None).await;
     assert_eq!(failed["last_success"], first["last_success"]);
     assert_eq!(failed["error_code"], "database_operation");
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), before);
@@ -88,12 +89,12 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
         .unwrap();
     // No notification here: actual periodic retry must recover.
     let next = wait_database_status(
-        &game,
+        &hub,
         "ready",
         first["last_success"]["content_sha256"].as_str(),
     )
     .await;
-    let router = api::router(game.clone(), "read".into(), "admin".into());
+    let router = api::router(region, "read".into(), "admin".into());
     for (token, status) in [(None, 401), (Some("read"), 401), (Some("admin"), 200)] {
         let mut req = Request::builder().uri("/internal/v1/master-data/database");
         if let Some(token) = token {
@@ -125,16 +126,15 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
     )
     .unwrap();
     master::import_directory(&input, &source, &decoder).unwrap();
-    game.record_master_update(json!({"status":"ready","result":{"action":"updated"}}))
-        .await;
-    wait_database_status(&game, "running", None).await;
+    hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
+    wait_database_status(&hub, "running", None).await;
     stop.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
     lock.rollback().await.unwrap();
-    assert_eq!(game.master_database_status().await["status"], "stopped");
+    assert_eq!(hub.database_status()["status"], "stopped");
     let scope_key = serde_json::to_string(&registry_scope()).unwrap();
     let current: String =
         sqlx::query_scalar("SELECT content_hash FROM public.sirius_master_current WHERE scope=$1")
@@ -143,14 +143,13 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
             .await
             .unwrap();
     assert_eq!(current, next["last_success"]["content_sha256"]);
-    let restarted = GameClient::new(cfg.clone()).unwrap();
-    let restored = worker::Worker::new(&cfg, restarted.clone())
+    let restored = worker::Worker::new(&cfg, publication_hub(&cfg))
         .unwrap()
         .update_once()
         .await
         .unwrap();
     assert!(restored.changed); // catches the local snapshot that was cancelled before commit
-    let again = worker::Worker::new(&cfg, GameClient::new(cfg.clone()).unwrap())
+    let again = worker::Worker::new(&cfg, publication_hub(&cfg))
         .unwrap()
         .update_once()
         .await
@@ -159,21 +158,14 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
     assert_eq!(restored.content_sha256, again.content_sha256);
 
     assert_eq!(
-        GameClient::new(config())
-            .unwrap()
-            .master_database_status()
-            .await["status"],
+        publication_hub(&config()).database_status()["status"],
         "disabled"
     );
 }
 
 #[tokio::test]
 async fn database_read_routes_require_public_auth_and_never_fallback_when_disabled() {
-    let app = api::router(
-        GameClient::new(config()).unwrap(),
-        "read".into(),
-        "admin".into(),
-    );
+    let app = api::router(idle_region(&config()), "read".into(), "admin".into());
     for (path, token, expected) in [
         ("/api/v1/master-data/database/manifest", None, 401),
         ("/api/v1/master-data/database/manifest", Some("admin"), 401),
@@ -256,9 +248,9 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
         );
     }
     let table_gate = crate::master_admission::Gate::new(1, Duration::from_millis(50));
-    let mut client = GameClient::new(cfg.clone()).unwrap();
-    GameClient::set_test_table_gate(&mut client, table_gate.clone());
-    let app = api::router(client, "read".into(), "admin".into());
+    let mut region = idle_region(&cfg);
+    RegionRuntime::set_test_table_gate(&mut region, table_gate.clone());
+    let app = api::router(region, "read".into(), "admin".into());
     let request = |path: String, etag: Option<String>| {
         let app = app.clone();
         async move {
@@ -487,11 +479,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
         .unwrap()
         .connection
         .timeout_seconds = 1;
-    let unavailable = api::router(
-        GameClient::new(down).unwrap(),
-        "read".into(),
-        "admin".into(),
-    );
+    let unavailable = api::router(idle_region(&down), "read".into(), "admin".into());
     let response = unavailable
         .oneshot(
             Request::builder()

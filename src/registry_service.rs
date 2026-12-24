@@ -18,6 +18,7 @@ use sirius_core::{
     names::safe_component,
     scope::Scope,
 };
+use sirius_internal::paths;
 use sirius_master::{
     admission::{Admission, Gate},
     error::MasterError,
@@ -240,11 +241,7 @@ impl Config {
             .with_state(state.clone());
         // `/health` and the internal owner routes below stay identity.
         let routes = crate::http_compression::wrap(routes, self.http_compression.as_ref());
-        let prefix = if self.regional_paths {
-            format!("/api/v1/{}/master-data", self.scope.region.name())
-        } else {
-            "/api/v1/master-data".into()
-        };
+        let prefix = paths::public(self.scope.region, self.regional_paths) + "/master-data";
         let mut router = Router::new()
             .route(
                 "/health",
@@ -266,11 +263,7 @@ impl Config {
                     crate::api::authorize,
                 ))
                 .with_state(state);
-            let internal_prefix = if self.regional_paths {
-                format!("/internal/v1/{}", self.scope.region.name())
-            } else {
-                "/internal/v1".into()
-            };
+            let internal_prefix = paths::internal(self.scope.region, self.regional_paths);
             router = router.nest(&internal_prefix, internal);
         }
         if let Some(log) = &self.access_log {

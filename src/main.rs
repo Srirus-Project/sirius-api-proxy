@@ -1,4 +1,7 @@
-use sirius_api_proxy::{client::GameClient, deployment::DeploymentConfig};
+use sirius_api_proxy::{
+    adapters::GameMasterTargets, client::GameClient, deployment::DeploymentConfig,
+    region_runtime::RegionRuntime,
+};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sirius_http::health::mark_started();
@@ -287,15 +290,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args == ["master-update"] || args == ["master-sync"] {
         let config = deployment.single()?;
         let client = GameClient::new(config.clone())?;
+        // Refuses what the service would refuse, also in the parts that the command does not use.
+        let region = RegionRuntime::new(config, client.clone())?;
+        let hub = region.hub().clone();
         if args == ["master-sync"] {
-            let syncer = sirius_api_proxy::master_sync::Syncer::new(config, client)?;
+            let syncer = sirius_api_proxy::master_sync::Syncer::new(config, hub)?;
             println!("{}", syncer.update_once().await?);
             return Ok(());
         }
         if config.master_update.is_none() {
             return Err("master_update configuration is required".into());
         }
-        let updater = sirius_api_proxy::master_update::MasterUpdater::new(config, client)?;
+        let targets = Box::new(GameMasterTargets(client));
+        let updater = sirius_api_proxy::master_update::MasterUpdater::new(config, targets, hub)?;
         println!("{}", updater.update_once().await?);
         return Ok(());
     }
@@ -467,6 +474,8 @@ async fn global_account(args: &[String]) -> Result<(), Box<dyn std::error::Error
                 _ => return Err("--region does not match the configuration".into()),
             };
             let client = GameClient::new(config.clone())?;
+            // As for the Master commands: the whole region has to be usable.
+            RegionRuntime::new(config, client.clone())?;
             let summary = client
                 .verify_global_account(account, flags.contains("--show-player-id"))
                 .await?;

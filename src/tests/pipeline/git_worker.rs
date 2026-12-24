@@ -1,9 +1,12 @@
 //! The Git worker of a region and its configuration.
 
 #[cfg(unix)]
-use crate::tests::support::{master_fixture, wait_git_status};
 use crate::{
     client::GameClient,
+    tests::support::{master_fixture, wait_git_status},
+};
+use crate::{
+    region_runtime::publication_hub,
     tests::support::{
         config, git_output, install_plain_master, peer_http_server, regional_config,
         registry_fixture, registry_scope,
@@ -43,11 +46,11 @@ async fn master_git_worker_periodically_retries_rejected_push_preserving_install
             allow_http: false,
         }),
     });
-    let game = GameClient::new(cfg.clone()).unwrap();
-    let worker = crate::master_git_worker::Worker::new(&cfg, game.clone()).unwrap();
+    let hub = publication_hub(&cfg);
+    let worker = crate::master_git_worker::Worker::new(&cfg, hub.clone()).unwrap();
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(receiver));
-    let first = wait_git_status(&game, "ready", None).await;
+    let first = wait_git_status(&hub, "ready", None).await;
     assert_eq!(first["last_success"]["remote_verified"], true);
     let hook = remote.join("hooks/pre-receive");
     std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
@@ -61,14 +64,13 @@ async fn master_git_worker_periodically_retries_rejected_push_preserving_install
     .unwrap();
     crate::master::import_directory(&input, &source, &decoder).unwrap();
     let current = std::fs::read(source.join("CURRENT")).unwrap();
-    game.record_master_update(json!({"status":"ready","result":{"action":"updated"}}))
-        .await;
-    let failed = wait_git_status(&game, "failed", None).await;
+    hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
+    let failed = wait_git_status(&hub, "failed", None).await;
     assert_eq!(failed["last_success"], first["last_success"]);
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), current);
     std::fs::remove_file(hook).unwrap();
     // No wake notification: actual interval retry must recover the existing local commit.
-    let recovered = wait_git_status(&game, "ready", first["last_success"]["commit"].as_str()).await;
+    let recovered = wait_git_status(&hub, "ready", first["last_success"]["commit"].as_str()).await;
     assert_eq!(recovered["last_success"]["changed"], false);
     assert_eq!(recovered["last_success"]["remote_verified"], true);
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), current);
@@ -142,14 +144,13 @@ fn master_git_worker_rejects_credential_scope_reuse_and_invalid_configuration() 
     cfg.master_git.as_mut().unwrap().interval_seconds = 9;
     assert!(cfg.validate().is_err());
     cfg.master_git.as_mut().unwrap().interval_seconds = 10;
-    let game = GameClient::new(cfg.clone()).unwrap();
+    let hub = publication_hub(&cfg);
     for (timeout, valid) in [(9, false), (10, true), (600, true), (601, false)] {
         cfg.master_git.as_mut().unwrap().timeout_seconds = timeout;
         assert_eq!(cfg.validate().is_ok(), valid, "{timeout}");
         assert_eq!(GameClient::new(cfg.clone()).is_ok(), valid, "{timeout}");
-        let game = game.clone();
         assert_eq!(
-            crate::master_git_worker::Worker::new(&cfg, game).is_ok(),
+            crate::master_git_worker::Worker::new(&cfg, hub.clone()).is_ok(),
             valid,
             "{timeout}"
         );
@@ -195,8 +196,8 @@ async fn master_git_worker_shutdown_cancels_stalled_remote_request() {
             allow_http: true,
         }),
     });
-    let game = GameClient::new(cfg.clone()).unwrap();
-    let worker = crate::master_git_worker::Worker::new(&cfg, game.clone()).unwrap();
+    let hub = publication_hub(&cfg);
+    let worker = crate::master_git_worker::Worker::new(&cfg, hub.clone()).unwrap();
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(receiver));
     // Reaching the stalled remote spawns several Git processes (init, refs, git-remote-http);
@@ -210,8 +211,8 @@ async fn master_git_worker_shutdown_cancels_stalled_remote_request() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(game.master_git_status().await["status"], "stopped");
-    assert_eq!(game.master_git_status().await["last_success"], Value::Null);
+    assert_eq!(hub.git_status()["status"], "stopped");
+    assert_eq!(hub.git_status()["last_success"], Value::Null);
     assert_eq!(std::fs::read(source.join("CURRENT")).unwrap(), before);
     // Cancellation must also release the managed-state lock for restart recovery.
     assert!(
@@ -239,13 +240,13 @@ async fn master_git_worker_reports_missing_asset_version_and_retries_after_insta
         timeout_seconds: 120,
         remote: None,
     });
-    let game = GameClient::new(cfg.clone()).unwrap();
-    let mut worker = crate::master_git_worker::Worker::new(&cfg, game.clone()).unwrap();
+    let hub = publication_hub(&cfg);
+    let mut worker = crate::master_git_worker::Worker::new(&cfg, hub.clone()).unwrap();
     assert!(matches!(
         worker.update_once().await,
         Err(crate::master_git::Error::AssetVersion)
     ));
-    let status = game.master_git_status().await;
+    let status = hub.git_status();
     assert_eq!(status["status"], "failed");
     assert_eq!(status["error_code"], "asset_version_unavailable");
     let repository = root.path().join("git/repository.git");
@@ -256,7 +257,7 @@ async fn master_git_worker_reports_missing_asset_version_and_retries_after_insta
     install_plain_master(&source, "3.0.1", Some("a-3"), &[("MasterA", b"[]")]);
     let receipt = worker.update_once().await.unwrap();
     assert!(receipt.changed);
-    assert_eq!(game.master_git_status().await["status"], "ready");
+    assert_eq!(hub.git_status()["status"], "ready");
     assert_eq!(
         git_output(&repository, &["show", "main:version.json"]).unwrap(),
         "{\n  \"dataVersion\": \"3.0.1\",\n  \"assetVersion\": \"a-3\"\n}\n"

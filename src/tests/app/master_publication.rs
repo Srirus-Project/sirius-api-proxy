@@ -1,17 +1,19 @@
 //! Master data on its way through several services.
 
-#[cfg(unix)]
-use crate::tests::support::{config, regional_config, wait_git_status};
 use crate::{
     api,
-    client::GameClient,
     tests::support::{
-        cdn_fixture, cdn_reply, client, fixture, get_json, git_output, global_master_config,
-        global_scope, global_version_reply, master_fixture, master_git_message, master_sync_config,
-        notification_policy, peer_http_server, registry_fixture, registry_owner_config,
-        registry_scope, remote_master_manifest, served_hash, standalone_registry_config,
-        try_served_hash,
+        api_region, cdn_fixture, cdn_reply, fixture, get_json, git_output, global_master_config,
+        global_scope, global_version_reply, idle_region, master_fixture, master_git_message,
+        master_sync_config, master_updater, notification_policy, peer_http_server,
+        registry_fixture, registry_owner_config, registry_scope, remote_master_manifest,
+        served_hash, standalone_registry_config, try_served_hash,
     },
+};
+#[cfg(unix)]
+use crate::{
+    region_runtime::publication_hub,
+    tests::support::{config, regional_config, wait_git_status},
 };
 use http_body_util::BodyExt;
 use hyper::Request;
@@ -42,11 +44,12 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
         .prepare()
         .unwrap();
     assert_eq!(prepared.git_publishers.len(), 1);
-    let game = GameClient::new(cfg.clone()).unwrap();
-    let worker = crate::master_git_worker::Worker::new(&cfg, game.clone()).unwrap();
+    let region = idle_region(&cfg);
+    let hub = region.hub().clone();
+    let worker = crate::master_git_worker::Worker::new(&cfg, hub.clone()).unwrap();
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(receiver));
-    let first = wait_git_status(&game, "ready", None).await;
+    let first = wait_git_status(&hub, "ready", None).await;
     let (mut manifest, decoder, _) = master_fixture();
     manifest.version = "worker-update".into();
     std::fs::write(
@@ -55,17 +58,16 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
     )
     .unwrap();
     crate::master::import_directory(&input, &source, &decoder).unwrap();
-    game.record_master_update(json!({"status":"ready","result":{"action":"updated"}}))
-        .await;
-    tokio::time::timeout(Duration::from_secs(2), game.master_publication_notified())
+    hub.record_update(json!({"status":"ready","result":{"action":"updated"}}));
+    tokio::time::timeout(Duration::from_secs(2), hub.installed_for_notices())
         .await
         .unwrap();
-    let updated = wait_git_status(&game, "ready", first["last_success"]["commit"].as_str()).await;
+    let updated = wait_git_status(&hub, "ready", first["last_success"]["commit"].as_str()).await;
     assert_ne!(
         first["last_success"]["content_sha256"],
         updated["last_success"]["content_sha256"]
     );
-    let router = api::router(game.clone(), "read".into(), "admin".into());
+    let router = api::router(region, "read".into(), "admin".into());
     for (token, expected) in [(None, 401), (Some("read"), 401), (Some("admin"), 200)] {
         let mut req = Request::builder().uri("/internal/v1/master-data/git");
         if let Some(token) = token {
@@ -89,9 +91,9 @@ async fn master_git_worker_publishes_on_start_and_update_with_independent_notifi
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(game.master_git_status().await["status"], "stopped");
+    assert_eq!(hub.git_status()["status"], "stopped");
     assert_eq!(
-        GameClient::new(config()).unwrap().master_git_status().await["status"],
+        publication_hub(&config()).git_status()["status"],
         "disabled"
     );
 }
@@ -116,7 +118,7 @@ async fn registry_notifications_wake_real_consumer_after_local_publication() {
     let consumer_root = tempfile::tempdir().unwrap();
     let mut consumer_cfg = master_sync_config(registry_origin, consumer_root.path().join("master"));
     consumer_cfg.master_sync.as_mut().unwrap().interval_seconds = 86400;
-    let consumer = GameClient::new(consumer_cfg.clone()).unwrap();
+    let consumer = idle_region(&consumer_cfg);
     let (consumer_origin, consumer_server) = peer_http_server(api::router(
         consumer.clone(),
         "consumer-read".into(),
@@ -133,7 +135,7 @@ async fn registry_notifications_wake_real_consumer_after_local_publication() {
         tokio::spawn(async move { axum::serve(listener, prepared.router).await.unwrap() });
     let owner = prepared.owner.unwrap();
     let (stop, receiver) = tokio::sync::watch::channel(false);
-    let syncer = crate::master_sync::Syncer::new(&consumer_cfg, consumer.clone()).unwrap();
+    let syncer = crate::master_sync::Syncer::new(&consumer_cfg, consumer.hub().clone()).unwrap();
     let tasks = [
         tokio::spawn(owner.clone().run(receiver.clone())),
         tokio::spawn(prepared.notifier.unwrap().run(receiver.clone())),
@@ -247,8 +249,8 @@ async fn global_master_pipeline_installs_serves_publishes_and_syncs_per_region()
         ])
         .await;
         let cfg = global_master_config(region, &cdn.url, &directory);
-        let c = client(&game, cfg.clone());
-        let updater = crate::master_update::MasterUpdater::new(&cfg, c.clone()).unwrap();
+        let c = api_region(&game, cfg.clone());
+        let updater = master_updater(&cfg, &c).unwrap();
         let result = updater.update_once().await.unwrap();
         assert_eq!(result["action"], "updated", "{n}");
         assert_eq!(result["receipt"]["region"], n);

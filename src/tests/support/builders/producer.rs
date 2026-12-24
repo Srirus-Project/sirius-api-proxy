@@ -1,20 +1,32 @@
 //! Settings and status of the workers that produce or publish data.
 
-#[cfg(unix)]
-use crate::client::GameClient;
 use crate::{
+    adapters::GameMasterTargets,
     config::Config,
+    master_update::{MasterUpdater, UpdateError},
+    region_runtime::RegionRuntime,
     tests::support::{config, regional_config, Fixture},
 };
 #[cfg(unix)]
 use serde_json::Value;
+#[cfg(unix)]
+use sirius_master_pipeline::hub::PublicationHub;
 use sirius_testkit::{
     env::{master_key_env, TempEnv},
     postgres,
 };
-use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc};
+
+/// The updater of a region, connected to its client as in the service.
+pub(crate) fn master_updater(
+    cfg: &Config,
+    region: &RegionRuntime,
+) -> Result<Arc<MasterUpdater>, UpdateError> {
+    let targets = Box::new(GameMasterTargets(region.client().clone()));
+    MasterUpdater::new(cfg, targets, region.hub().clone())
+}
 
 pub(crate) fn remote_master_config(cdn: &Fixture, directory: &std::path::Path) -> Config {
     remote_master_config_at(&cdn.url, directory)
@@ -72,13 +84,13 @@ pub(crate) fn notification_policy(origin: String) -> crate::master_notify::Confi
 
 #[cfg(unix)]
 pub(crate) async fn wait_git_status(
-    game: &GameClient,
+    hub: &PublicationHub,
     status: &str,
     different: Option<&str>,
 ) -> Value {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let value = game.master_git_status().await;
+            let value = hub.git_status();
             if value["status"] == status
                 && different.is_none_or(|old| {
                     value["last_success"]["commit"]

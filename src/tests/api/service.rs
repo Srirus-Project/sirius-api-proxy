@@ -2,12 +2,12 @@
 
 use crate::{
     api,
-    client::{GameClient, VERSION},
+    client::VERSION,
     error::AppError,
     tests::support::{
-        body, client, compression_on, config, copy_protocol_bundle, empty_profile_reply, fixture,
-        maintenance_reply, master_sync_config, pool_config, registry_scope, unavailable_reply,
-        Reply,
+        api_region, body, client, compression_on, config, copy_protocol_bundle,
+        empty_profile_reply, fixture, idle_region, maintenance_reply, master_sync_config,
+        pool_config, region_around, registry_scope, unavailable_reply, Reply,
     },
 };
 use http_body_util::BodyExt;
@@ -27,8 +27,7 @@ async fn trailer_only_maintenance_is_observed_without_secret_or_message_leak() {
         .trailers
         .insert("x-sirius-error-code", "UNDER_MAINTENANCE".parse().unwrap());
     let f = fixture(vec![reply]).await;
-    let c = client(&f, config());
-    let app = api::router(c, "api".into(), "internal".into());
+    let app = api::router(api_region(&f, config()), "api".into(), "internal".into());
     let r = app
         .oneshot(
             Request::get("/api/v1/system")
@@ -49,7 +48,11 @@ async fn trailer_only_maintenance_is_observed_without_secret_or_message_leak() {
 async fn http_auth_scope_validation_and_rpc_allowlist_block_before_upstream() {
     let f = fixture(vec![]).await;
     let c = client(&f, config());
-    let app = api::router(c.clone(), "api".into(), "internal".into());
+    let app = api::router(
+        region_around(&config(), c.clone()),
+        "api".into(),
+        "internal".into(),
+    );
     for (path, token, expected) in [
         ("/health", "", 200),
         ("/api/v1/system", "", 401),
@@ -116,7 +119,7 @@ async fn proto_reload_errors_keep_previous_schema_and_auth_is_internal_only() {
     let mut cfg = config();
     cfg.protocol_directory = directory.path().into();
     let f = fixture(vec![Reply::version()]).await;
-    let c = client(&f, cfg);
+    let c = client(&f, cfg.clone());
     let original = c.protocol_status().unwrap();
     let file = directory
         .path()
@@ -161,7 +164,7 @@ async fn proto_reload_errors_keep_previous_schema_and_auth_is_internal_only() {
         c.call(VERSION, json!({})).await.unwrap()["version"],
         "master-fixture"
     );
-    let app = api::router(c, "api".into(), "internal".into());
+    let app = api::router(region_around(&cfg, c), "api".into(), "internal".into());
     for (path, method, token, status) in [
         ("/internal/v1/protocol", "GET", "internal", 200),
         ("/internal/v1/protocol/reload", "POST", "api", 401),
@@ -193,7 +196,7 @@ async fn proto_reload_errors_keep_previous_schema_and_auth_is_internal_only() {
 #[tokio::test]
 async fn maintenance_answers_503_with_a_code_and_never_penalizes_accounts() {
     let f = fixture(vec![maintenance_reply("2")]).await;
-    let app = api::router(client(&f, config()), "api".into(), "internal".into());
+    let app = api::router(api_region(&f, config()), "api".into(), "internal".into());
     let r = app
         .oneshot(
             Request::get("/api/v1/announcements")
@@ -256,7 +259,7 @@ async fn maintenance_answers_503_with_a_code_and_never_penalizes_accounts() {
 async fn framework_client_errors_are_json_without_echoing_input() {
     let f = fixture(vec![]).await;
     let app = crate::error::json_client_errors(api::router(
-        client(&f, config()),
+        api_region(&f, config()),
         "api".into(),
         "internal".into(),
     ));
@@ -324,7 +327,7 @@ async fn no_request_body_decompression() {
     );
     let compression = compression_on();
     let app = crate::error::json_client_errors(api::router_at(
-        GameClient::new(cfg).unwrap(),
+        idle_region(&cfg),
         "api".into(),
         "internal".into(),
         "/api/v1",

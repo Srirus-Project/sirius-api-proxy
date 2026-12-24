@@ -1,8 +1,9 @@
 //! Configured local/remote Master Git publication independent of snapshot installation.
-use crate::{client::GameClient, config::Config as GameConfig, error::AppError, master_git};
+use crate::{config::Config as GameConfig, error::AppError, master_git};
 use serde::Deserialize;
 use serde_json::json;
 use sirius_core::scope::Scope;
+use sirius_master_pipeline::hub::PublicationHub;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,11 +130,11 @@ pub struct Worker {
     config: Config,
     source: PathBuf,
     scope: Scope,
-    game: Arc<GameClient>,
+    hub: Arc<PublicationHub>,
     last_success: Option<master_git::Receipt>,
 }
 impl Worker {
-    pub fn new(config: &GameConfig, game: Arc<GameClient>) -> Result<Self, AppError> {
+    pub fn new(config: &GameConfig, hub: Arc<PublicationHub>) -> Result<Self, AppError> {
         config.validate()?;
         validate_tokens(&[config])?;
         Ok(Self {
@@ -145,19 +146,14 @@ impl Worker {
                 .master_directory
                 .clone()
                 .ok_or(AppError::Config("Master directory is required"))?,
-            scope: Scope {
-                region: config.region,
-                environment: config.environment.clone(),
-                platform: config.platform(),
-            },
-            game,
+            scope: config.scope(),
+            hub,
             last_success: None,
         })
     }
     pub async fn update_once(&mut self) -> Result<master_git::Receipt, master_git::Error> {
-        self.game
-            .record_master_git(json!({"status":"running","last_success":self.last_success}))
-            .await;
+        self.hub
+            .record_git(json!({"status":"running","last_success":self.last_success}));
         let result = match &self.config.remote {
             Some(remote) => {
                 master_git::publish_with_options(
@@ -184,7 +180,7 @@ impl Worker {
         match &result {
             Ok(receipt) => {
                 self.last_success = Some(receipt.clone());
-                self.game.record_master_git(json!({"status":"ready","checked_at":chrono::Utc::now(),"last_success":receipt})).await;
+                self.hub.record_git(json!({"status":"ready","checked_at":chrono::Utc::now(),"last_success":receipt}));
             }
             Err(error) => {
                 let code = match error {
@@ -202,7 +198,7 @@ impl Worker {
                     // Rejected by `Config::validate` before the worker starts.
                     master_git::Error::TimeoutConfig => "timeout_config",
                 };
-                self.game.record_master_git(json!({"status":"failed","checked_at":chrono::Utc::now(),"error_code":code,"last_success":self.last_success})).await;
+                self.hub.record_git(json!({"status":"failed","checked_at":chrono::Utc::now(),"error_code":code,"last_success":self.last_success}));
                 tracing::warn!(
                     error_code = code,
                     "Master Git publication failed; installed Master is unchanged"
@@ -217,10 +213,9 @@ impl Worker {
                 break;
             }
             tokio::select! { biased; _=stop.changed()=>break, _=self.update_once()=>{} }
-            tokio::select! { biased; _=stop.changed()=>break, _=self.game.master_git_notified()=>{}, _=tokio::time::sleep(Duration::from_secs(self.config.interval_seconds))=>{} }
+            tokio::select! { biased; _=stop.changed()=>break, _=self.hub.installed_for_git()=>{}, _=tokio::time::sleep(Duration::from_secs(self.config.interval_seconds))=>{} }
         }
-        self.game
-            .record_master_git(json!({"status":"stopped","last_success":self.last_success}))
-            .await;
+        self.hub
+            .record_git(json!({"status":"stopped","last_success":self.last_success}));
     }
 }

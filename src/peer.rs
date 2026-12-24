@@ -1,8 +1,5 @@
 //! Versioned, local-only peer reads. No generic RPC, credentials or forwarding hops.
-use crate::{
-    client::GameClient,
-    error::{ApiError, AppError},
-};
+use crate::error::{ApiError, AppError};
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
@@ -11,13 +8,14 @@ use axum::{
     Json, Router,
 };
 use sirius_core::rpc;
+use sirius_internal::executor::LocalExecutor;
 pub use sirius_internal::peer::{Failure, Identity, Operation, Outcome, Reply, Request};
 use std::sync::Arc;
 
 /// No layer that can answer a `peer_transport::PRE_DISPATCH_STATUSES` status after the handler
 /// starts (timeout, compression, admission, panic catching) may wrap this router: 1.3.0 callers
 /// fail authenticated reads over on those statuses.
-pub fn router(client: Arc<GameClient>, prefix: &str, token: String) -> Router {
+pub fn router(local: Arc<dyn LocalExecutor>, prefix: &str, token: String) -> Router {
     Router::new()
         .nest(
             prefix,
@@ -29,30 +27,28 @@ pub fn router(client: Arc<GameClient>, prefix: &str, token: String) -> Router {
                     crate::api::authorize,
                 )),
         )
-        .with_state(client)
+        .with_state(local)
 }
-/// HTTP errors are returned only before `call_peer`. Once it is invoked, every outcome must be
+/// HTTP errors are returned only before the execution. Once it has started, every outcome must be
 /// HTTP 200 with a typed `Failure`, because callers treat `PRE_DISPATCH_STATUSES` from this
 /// route as proof of non-execution.
 async fn query(
-    State(client): State<Arc<GameClient>>,
+    State(local): State<Arc<dyn LocalExecutor>>,
     Json(request): Json<Request>,
 ) -> Result<(StatusCode, Json<Reply>), ApiError> {
     if uuid::Uuid::parse_str(&request.request_id).is_err() || request.request_id.len() != 36 {
         return Err(AppError::InvalidRequest.into());
     }
-    let (route, input) = request.operation.rpc()?;
-    let identity = client.peer_identity()?;
+    let (route, _) = request.operation.rpc()?;
+    let identity = local.identity()?;
     let mut maintenance = None;
     let outcome = if identity != request.identity {
         Outcome::Failure {
             kind: Failure::IdentityMismatch {},
         }
     } else {
-        match client
-            .call_peer(route, input, &request.identity.protocol_sha256)
-            .await
-        {
+        let protocol = request.identity.protocol_sha256.clone();
+        match local.clone().run(&request.operation, Some(protocol)).await {
             Ok(mut data) => {
                 rpc::strip_account_fields(route, &mut data);
                 Outcome::Success { data }
@@ -65,7 +61,7 @@ async fn query(
     };
     // The shared observation may already reflect a later call; a failure's maintenance flag must
     // describe this call, because 1.2.4 callers map it to 503 `maintenance`.
-    let mut observation = client.observation().await;
+    let mut observation = local.observation().await;
     if let Some(maintenance) = maintenance {
         observation.maintenance = maintenance;
     }

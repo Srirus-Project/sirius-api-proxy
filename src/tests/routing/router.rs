@@ -1,9 +1,8 @@
 //! Failover, deadlines and admission against mocked peers.
 
 use crate::{
-    client::GameClient,
     error::AppError,
-    tests::support::{config, peer_http_server, routing_mock, routing_target},
+    tests::support::{config, peer_http_server, queries, routing_mock, routing_target},
 };
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
@@ -27,11 +26,11 @@ async fn node_routing_not_found_is_terminal_without_failover_or_cooldown() {
         cooldown_ms: 60000,
         ..Default::default()
     });
-    let front = GameClient::new(cfg).unwrap();
+    let front = queries(cfg);
     for n in 1..=2 {
         assert!(matches!(
             front
-                .public_call(crate::peer::Operation::Profile { profile_id: 1 })
+                .call(crate::peer::Operation::Profile { profile_id: 1 })
                 .await,
             Err(AppError::NotFound)
         ));
@@ -63,11 +62,11 @@ async fn node_routing_priorities_cooldown_single_probe_and_terminal_game_errors(
         cooldown_ms: 100,
         ..Default::default()
     });
-    let front = GameClient::new(cfg).unwrap();
+    let front = queries(cfg);
     for _ in 0..2 {
         assert_eq!(
             front
-                .public_call(crate::peer::Operation::Version {})
+                .call(crate::peer::Operation::Version {})
                 .await
                 .unwrap()["node"],
             "second"
@@ -77,11 +76,8 @@ async fn node_routing_priorities_cooldown_single_probe_and_terminal_game_errors(
     tokio::time::sleep(Duration::from_millis(120)).await;
     mode.store(4, Ordering::Relaxed);
     let copy = front.clone();
-    let probe = tokio::spawn(async move {
-        copy.public_call(crate::peer::Operation::Version {})
-            .await
-            .unwrap()
-    });
+    let probe =
+        tokio::spawn(async move { copy.call(crate::peer::Operation::Version {}).await.unwrap() });
     tokio::time::timeout(Duration::from_secs(2), async {
         while first_seen.load(Ordering::Relaxed) < 2 {
             tokio::task::yield_now().await;
@@ -93,7 +89,7 @@ async fn node_routing_priorities_cooldown_single_probe_and_terminal_game_errors(
     for _ in 0..5 {
         assert_eq!(
             front
-                .public_call(crate::peer::Operation::Announcements { tab: 0 })
+                .call(crate::peer::Operation::Announcements { tab: 0 })
                 .await
                 .unwrap()["node"],
             "second"
@@ -104,11 +100,11 @@ async fn node_routing_priorities_cooldown_single_probe_and_terminal_game_errors(
     let previous = second_seen.load(Ordering::Relaxed);
     mode.store(2, Ordering::Relaxed);
     assert!(matches!(
-        front.public_call(crate::peer::Operation::Version {}).await,
+        front.call(crate::peer::Operation::Version {}).await,
         Err(AppError::Grpc(14))
     ));
     assert_eq!(second_seen.load(Ordering::Relaxed), previous);
-    assert_eq!(front.node_status()["targets"][0]["failures"], 0);
+    assert_eq!(front.status()["targets"][0]["failures"], 0);
     a.abort();
     b.abort();
 }
@@ -132,10 +128,10 @@ async fn node_routing_does_not_replay_ambiguous_authenticated_query_but_can_skip
         ],
         ..Default::default()
     });
-    let front = GameClient::new(cfg).unwrap();
+    let front = queries(cfg);
     assert!(matches!(
         front
-            .public_call(crate::peer::Operation::Profile { profile_id: 1 })
+            .call(crate::peer::Operation::Profile { profile_id: 1 })
             .await,
         Err(AppError::Transport)
     ));
@@ -143,7 +139,7 @@ async fn node_routing_does_not_replay_ambiguous_authenticated_query_but_can_skip
     mode.store(3, Ordering::Relaxed);
     assert_eq!(
         front
-            .public_call(crate::peer::Operation::Profile { profile_id: 1 })
+            .call(crate::peer::Operation::Profile { profile_id: 1 })
             .await
             .unwrap()["node"],
         "second"
@@ -196,14 +192,14 @@ async fn node_routing_authenticated_read_fails_over_after_pre_dispatch_peer_stat
             cooldown_ms: 60000,
             ..Default::default()
         });
-        let front = GameClient::new(cfg).unwrap();
+        let front = queries(cfg);
         let result = front
-            .public_call(crate::peer::Operation::Profile { profile_id: 1 })
+            .call(crate::peer::Operation::Profile { profile_id: 1 })
             .await
             .unwrap();
         assert_eq!(result["node"], "second", "{status}");
         assert_eq!(first_seen.load(Ordering::Relaxed), 1);
-        let nodes = front.node_status();
+        let nodes = front.status();
         assert!(!result.to_string().contains("never-forward"));
         assert!(!nodes.to_string().contains("never-forward"));
         // Still a target fault: the node counts it and cools down.
@@ -237,11 +233,11 @@ async fn node_routing_ambiguous_peer_statuses_stay_terminal_for_authenticated_re
             ],
             ..Default::default()
         });
-        let front = GameClient::new(cfg).unwrap();
+        let front = queries(cfg);
         assert!(
             matches!(
                 front
-                    .public_call(crate::peer::Operation::Profile { profile_id: 1 })
+                    .call(crate::peer::Operation::Profile { profile_id: 1 })
                     .await,
                 Err(AppError::Transport)
             ),
@@ -251,7 +247,7 @@ async fn node_routing_ambiguous_peer_statuses_stay_terminal_for_authenticated_re
         // Anonymous reads already fail over on any target fault.
         assert_eq!(
             front
-                .public_call(crate::peer::Operation::Version {})
+                .call(crate::peer::Operation::Version {})
                 .await
                 .unwrap()["node"],
             "second"
@@ -279,16 +275,16 @@ async fn node_routing_total_deadline_stops_before_next_target_and_recovers_admis
         max_inflight: 1,
         ..Default::default()
     });
-    let front = GameClient::new(cfg).unwrap();
+    let front = queries(cfg);
     assert!(matches!(
-        front.public_call(crate::peer::Operation::Version {}).await,
+        front.call(crate::peer::Operation::Version {}).await,
         Err(AppError::Timeout)
     ));
     assert_eq!(seen.load(Ordering::Relaxed), 0);
     mode.store(0, Ordering::Relaxed);
     assert_eq!(
         front
-            .public_call(crate::peer::Operation::Version {})
+            .call(crate::peer::Operation::Version {})
             .await
             .unwrap()["node"],
         "first"
@@ -318,9 +314,9 @@ async fn node_routing_cancelled_request_releases_bounded_admission() {
             targets: vec![routing_target("remote", url, 0)],
             ..Default::default()
         });
-        let front = GameClient::new(cfg).unwrap();
+        let front = queries(cfg);
         let copy = front.clone();
-        let first = tokio::spawn(async move { copy.public_call(Operation::Version {}).await });
+        let first = tokio::spawn(async move { copy.call(Operation::Version {}).await });
         tokio::time::timeout(Duration::from_secs(2), async {
             while seen.load(Ordering::Relaxed) < 1 {
                 tokio::task::yield_now().await;
@@ -329,7 +325,7 @@ async fn node_routing_cancelled_request_releases_bounded_admission() {
         .await
         .unwrap();
         let copy = front.clone();
-        let second = tokio::spawn(async move { copy.public_call(second_operation()).await });
+        let second = tokio::spawn(async move { copy.call(second_operation()).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(seen.load(Ordering::Relaxed), 1);
         mode.store(0, Ordering::Relaxed);
@@ -366,13 +362,13 @@ async fn node_routing_coalesces_identical_public_reads_into_one_post() {
             targets: vec![routing_target("remote", url, 0)],
             ..Default::default()
         });
-        let front = GameClient::new(cfg).unwrap();
+        let front = queries(cfg);
         let calls = (0..10)
             .map(|_| {
                 let front = front.clone();
                 tokio::spawn(async move {
                     front
-                        .public_call(if ranking {
+                        .call(if ranking {
                             Operation::MusicRanking { music_id: 1 }
                         } else {
                             Operation::Version {}

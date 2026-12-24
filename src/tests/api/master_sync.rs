@@ -2,12 +2,12 @@
 
 use crate::{
     api,
-    client::GameClient,
+    region_runtime::publication_hub,
     tests::support::{
-        cdn_fixture, cdn_reply, client, config, fixture, git_output, master_fixture,
-        master_snapshot_directories, master_sync_config, notification_policy, peer_http_server,
-        registry_fixture, registry_scope, remote_master_config, remote_master_manifest,
-        retention_imports, retention_prune, Reply,
+        api_region, cdn_fixture, cdn_reply, config, fixture, git_output, idle_region,
+        master_fixture, master_snapshot_directories, master_sync_config, master_updater,
+        notification_policy, peer_http_server, registry_fixture, registry_scope,
+        remote_master_config, remote_master_manifest, retention_imports, retention_prune, Reply,
     },
 };
 use hyper::Request;
@@ -29,8 +29,8 @@ async fn master_scheduler_runs_checks_then_stops_without_overlapping_writers() {
     .await;
     let game = fixture(vec![Reply::version(), Reply::version(), Reply::version()]).await;
     let cfg = remote_master_config(&cdn, root.path());
-    let c = client(&game, cfg.clone());
-    let mut updater = MasterUpdater::new(&cfg, c.clone()).unwrap();
+    let c = api_region(&game, cfg.clone());
+    let mut updater = master_updater(&cfg, &c).unwrap();
     MasterUpdater::test_timing(
         &mut updater,
         Duration::from_secs(5),
@@ -40,7 +40,7 @@ async fn master_scheduler_runs_checks_then_stops_without_overlapping_writers() {
     let worker = tokio::spawn(updater.run(receiver));
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if c.master_update_status().await["result"]["action"] == "unchanged" {
+            if c.hub().update_status()["result"]["action"] == "unchanged" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -82,7 +82,7 @@ async fn master_sync_installs_reuses_verifies_and_repairs_without_game_credentia
     let calls = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = calls.clone();
     let app = api::router(
-        client(&game, cfg),
+        api_region(&game, cfg),
         "owner-read".into(),
         "owner-admin".into(),
     )
@@ -99,8 +99,8 @@ async fn master_sync_installs_reuses_verifies_and_repairs_without_game_credentia
     let (origin, server) = peer_http_server(app).await;
     let consumer = tempfile::tempdir().unwrap();
     let cfg = master_sync_config(origin, consumer.path().join("master"));
-    let front = GameClient::new(cfg.clone()).unwrap();
-    let sync = crate::master_sync::Syncer::new(&cfg, front.clone()).unwrap();
+    let hub = publication_hub(&cfg);
+    let sync = crate::master_sync::Syncer::new(&cfg, hub.clone()).unwrap();
     let first = sync.update_once().await.unwrap();
     assert_eq!(first["action"], "updated");
     assert_eq!(first["downloaded_files"], 1);
@@ -136,7 +136,7 @@ async fn master_sync_installs_reuses_verifies_and_repairs_without_game_credentia
     assert_eq!(update["reused_files"], 1);
     assert_eq!(calls.lock().unwrap().len(), 2);
     assert!(root.join(current).exists());
-    assert_eq!(front.master_update_status().await["mode"], "sync");
+    assert_eq!(hub.update_status()["mode"], "sync");
     assert!(game.received.lock().unwrap().is_empty());
     // A consumer can itself publish the same canonical content under its own snapshot UUID.
     let local: crate::master_registry::PublishedManifest = serde_json::from_slice(
@@ -171,35 +171,37 @@ async fn master_sync_rejects_wrong_scope_and_late_owner_change_preserving_instal
         }
         let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = seen.clone();
-        let app = api::router(client(&game, owner), "owner-read".into(), "admin".into()).layer(
-            axum::middleware::from_fn(
-                move |request: axum::extract::Request, next: axum::middleware::Next| {
-                    let count = count.clone();
-                    let input = input.clone();
-                    let output = output.clone();
-                    async move {
-                        if request.uri().path().ends_with("/manifest")
-                            && count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1
-                            && !wrong_scope
-                        {
-                            let (mut manifest, decoder, _) = master_fixture();
-                            manifest.version = "fixture-owner-v3".into();
-                            std::fs::write(
-                                input.join("MasterManifest.json"),
-                                serde_json::to_vec(&manifest).unwrap(),
-                            )
-                            .unwrap();
-                            crate::master::import_directory(&input, &output, &decoder).unwrap();
-                        }
-                        next.run(request).await
+        let app = api::router(
+            api_region(&game, owner),
+            "owner-read".into(),
+            "admin".into(),
+        )
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let count = count.clone();
+                let input = input.clone();
+                let output = output.clone();
+                async move {
+                    if request.uri().path().ends_with("/manifest")
+                        && count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1
+                        && !wrong_scope
+                    {
+                        let (mut manifest, decoder, _) = master_fixture();
+                        manifest.version = "fixture-owner-v3".into();
+                        std::fs::write(
+                            input.join("MasterManifest.json"),
+                            serde_json::to_vec(&manifest).unwrap(),
+                        )
+                        .unwrap();
+                        crate::master::import_directory(&input, &output, &decoder).unwrap();
                     }
-                },
-            ),
-        );
+                    next.run(request).await
+                }
+            },
+        ));
         let (origin, server) = peer_http_server(app).await;
         let cfg = master_sync_config(origin, consumer.clone());
-        let sync =
-            crate::master_sync::Syncer::new(&cfg, GameClient::new(cfg.clone()).unwrap()).unwrap();
+        let sync = crate::master_sync::Syncer::new(&cfg, publication_hub(&cfg)).unwrap();
         let error = sync.update_once().await.unwrap_err();
         if wrong_scope {
             assert!(matches!(error, crate::master_sync::Error::Integrity));
@@ -228,36 +230,36 @@ async fn master_sync_shutdown_and_corrupted_download_never_publish_and_writer_re
     let seen = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let (flag, count, blocked) = (mode.clone(), seen.clone(), gate.clone());
-    let app = api::router(client(&game, owner), "owner-read".into(), "admin".into()).layer(
-        axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let flag = flag.clone();
-                let count = count.clone();
-                let blocked = blocked.clone();
-                async move {
-                    count.fetch_add(1, Ordering::Relaxed);
-                    if flag.load(Ordering::Relaxed) == 1 {
-                        let _permit = blocked.acquire().await.unwrap();
-                    }
-                    if flag.load(Ordering::Relaxed) == 2
-                        && request.uri().path().contains("/tables/")
-                    {
-                        return axum::response::Response::builder()
-                            .header("content-type", "application/json")
-                            .body(axum::body::Body::from("[]"))
-                            .unwrap();
-                    }
-                    next.run(request).await
+    let app = api::router(
+        api_region(&game, owner),
+        "owner-read".into(),
+        "admin".into(),
+    )
+    .layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let flag = flag.clone();
+            let count = count.clone();
+            let blocked = blocked.clone();
+            async move {
+                count.fetch_add(1, Ordering::Relaxed);
+                if flag.load(Ordering::Relaxed) == 1 {
+                    let _permit = blocked.acquire().await.unwrap();
                 }
-            },
-        ),
-    );
+                if flag.load(Ordering::Relaxed) == 2 && request.uri().path().contains("/tables/") {
+                    return axum::response::Response::builder()
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from("[]"))
+                        .unwrap();
+                }
+                next.run(request).await
+            }
+        },
+    ));
     let (origin, server) = peer_http_server(app).await;
     let root = tempfile::tempdir().unwrap();
     let output = root.path().join("consumer");
     let cfg = master_sync_config(origin, output.clone());
-    let sync =
-        crate::master_sync::Syncer::new(&cfg, GameClient::new(cfg.clone()).unwrap()).unwrap();
+    let sync = crate::master_sync::Syncer::new(&cfg, publication_hub(&cfg)).unwrap();
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(sync.clone().run(receiver));
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -292,7 +294,7 @@ async fn master_sync_notifications_are_scoped_coalesced_and_fetch_verified_owner
     let mut owner_config = config();
     owner_config.master_directory = Some(output.clone());
     let (origin, server) = peer_http_server(api::router(
-        client(&game, owner_config),
+        api_region(&game, owner_config),
         "owner-read".into(),
         "owner-admin".into(),
     ))
@@ -300,8 +302,9 @@ async fn master_sync_notifications_are_scoped_coalesced_and_fetch_verified_owner
     let consumer = tempfile::tempdir().unwrap();
     let mut cfg = master_sync_config(origin, consumer.path().join("master"));
     cfg.master_sync.as_mut().unwrap().interval_seconds = 86400;
-    let front = GameClient::new(cfg.clone()).unwrap();
-    let app = api::router(front.clone(), "api".into(), "internal".into());
+    let front = idle_region(&cfg);
+    let hub = front.hub().clone();
+    let app = api::router(front, "api".into(), "internal".into());
     let hint = json!({"scope":registry_scope(),"content_sha256":"0".repeat(64)});
     let request = |token: &str, value: &Value| {
         Request::post("/internal/v1/master-data/sync")
@@ -364,11 +367,7 @@ async fn master_sync_notifications_are_scoped_coalesced_and_fetch_verified_owner
             .status(),
         413
     );
-    let disabled = api::router(
-        GameClient::new(config()).unwrap(),
-        "api".into(),
-        "internal".into(),
-    );
+    let disabled = api::router(idle_region(&config()), "api".into(), "internal".into());
     assert_eq!(
         disabled
             .oneshot(request("internal", &hint))
@@ -387,19 +386,19 @@ async fn master_sync_notifications_are_scoped_coalesced_and_fetch_verified_owner
             202
         );
     }
-    tokio::time::timeout(Duration::from_secs(1), front.master_sync_notified())
+    tokio::time::timeout(Duration::from_secs(1), hub.sync_requested())
         .await
         .unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_millis(30), front.master_sync_notified())
+        tokio::time::timeout(Duration::from_millis(30), hub.sync_requested())
             .await
             .is_err()
     );
-    let sync = crate::master_sync::Syncer::new(&cfg, front.clone()).unwrap();
+    let sync = crate::master_sync::Syncer::new(&cfg, hub.clone()).unwrap();
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(sync.run(receiver));
     tokio::time::timeout(Duration::from_secs(5), async {
-        while front.master_update_status().await["status"] != "ready" {
+        while hub.update_status()["status"] != "ready" {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -448,7 +447,7 @@ async fn master_notification_worker_wakes_verified_consumer_after_publication() 
     let (_root, input, output, _) = registry_fixture();
     let mut owner_cfg = config();
     owner_cfg.master_directory = Some(output.clone());
-    let owner = GameClient::new(owner_cfg.clone()).unwrap();
+    let owner = idle_region(&owner_cfg);
     let (origin, owner_server) = peer_http_server(api::router(
         owner.clone(),
         "owner-read".into(),
@@ -458,7 +457,7 @@ async fn master_notification_worker_wakes_verified_consumer_after_publication() 
     let consumer_root = tempfile::tempdir().unwrap();
     let mut cfg = master_sync_config(origin, consumer_root.path().join("master"));
     cfg.master_sync.as_mut().unwrap().interval_seconds = 86400;
-    let consumer = GameClient::new(cfg.clone()).unwrap();
+    let consumer = idle_region(&cfg);
     let (origin, consumer_server) = peer_http_server(api::router(
         consumer.clone(),
         "consumer-read".into(),
@@ -466,15 +465,15 @@ async fn master_notification_worker_wakes_verified_consumer_after_publication() 
     ))
     .await;
     owner_cfg.master_notify = Some(notification_policy(origin));
-    let syncer = crate::master_sync::Syncer::new(&cfg, consumer.clone()).unwrap();
-    let mut notifier = crate::master_notify::Worker::new(&owner_cfg, owner.clone()).unwrap();
+    let syncer = crate::master_sync::Syncer::new(&cfg, consumer.hub().clone()).unwrap();
+    let mut notifier = crate::master_notify::Worker::new(&owner_cfg, owner.hub().clone()).unwrap();
     // Exercise actual receiver acceptance and sender deduplication before worker start.
     assert_eq!(notifier.reconcile().await.unwrap(), 1);
     assert_eq!(notifier.reconcile().await.unwrap(), 0);
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let sync_task = tokio::spawn(syncer.run(receiver.clone()));
     tokio::time::timeout(Duration::from_secs(5), async {
-        while consumer.master_update_status().await["status"] != "ready" {
+        while consumer.hub().update_status()["status"] != "ready" {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -491,8 +490,8 @@ async fn master_notification_worker_wakes_verified_consumer_after_publication() 
     .unwrap();
     crate::master::import_directory(&input, &output, &decoder).unwrap();
     owner
-        .record_master_update(json!({"status":"ready","result":{"action":"updated"}}))
-        .await;
+        .hub()
+        .record_update(json!({"status":"ready","result":{"action":"updated"}}));
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let current = crate::master_registry::manifest(
@@ -528,7 +527,7 @@ async fn master_sync_propagates_owner_asset_version_without_redownloading_tables
     let mut owner_cfg = config();
     owner_cfg.master_directory = Some(output.clone());
     let app = api::router(
-        client(&owner_game, owner_cfg),
+        api_region(&owner_game, owner_cfg),
         "owner-read".into(),
         "owner-admin".into(),
     );
@@ -536,8 +535,7 @@ async fn master_sync_propagates_owner_asset_version_without_redownloading_tables
     let consumer = tempfile::tempdir().unwrap();
     let cfg = master_sync_config(origin, consumer.path().join("master"));
     let consumer_root = cfg.master_directory.clone().unwrap();
-    let sync =
-        crate::master_sync::Syncer::new(&cfg, GameClient::new(cfg.clone()).unwrap()).unwrap();
+    let sync = crate::master_sync::Syncer::new(&cfg, publication_hub(&cfg)).unwrap();
     let installed = |root: &std::path::Path| -> crate::master_registry::PublishedManifest {
         serde_json::from_slice(
             &crate::master_registry::manifest(root, None, registry_scope())
@@ -619,7 +617,7 @@ async fn master_sync_prunes_owner_and_consumer_independently() {
     let mut cfg = config();
     cfg.master_directory = Some(owner.clone());
     let app = api::router(
-        client(&game, cfg),
+        api_region(&game, cfg),
         "owner-read".into(),
         "owner-admin".into(),
     );

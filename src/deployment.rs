@@ -1,10 +1,17 @@
 //! Service assembly keeps each region's protocol, account and observations independent.
 use crate::{
-    api, client::GameClient, config::Config, error::AppError, master_update::MasterUpdater,
+    adapters::{GameMasterTargets, GameSnapshots},
+    api,
+    client::GameClient,
+    config::Config,
+    error::AppError,
+    master_update::MasterUpdater,
+    region_runtime::RegionRuntime,
 };
 use axum::Router;
 use serde::Deserialize;
 use sirius_core::secret::secret;
+use sirius_internal::paths;
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
 
 #[derive(Clone, Deserialize)]
@@ -354,38 +361,34 @@ impl DeploymentConfig {
             configs.into_iter().zip(tokens).zip(peer_tokens)
         {
             let client = GameClient::with_sdk_sessions(c.clone(), sdk_sessions.clone())?;
+            let region = RegionRuntime::new(c, client.clone())?;
+            let hub = region.hub();
             sdk_keepalives.extend(crate::sdk_keepalive::Worker::for_client(client.clone()));
             let dispatcher = if c.asset_dispatch.is_some() {
-                Some(crate::asset_dispatch::Worker::new(c, client.clone())?)
+                let snapshots = Box::new(GameSnapshots(client.clone()));
+                Some(crate::asset_dispatch::Worker::new(c, snapshots)?)
             } else {
                 None
             };
             if c.master_database.is_some() {
-                database_publishers.push(crate::master_database_worker::Worker::new(
-                    c,
-                    client.clone(),
-                )?);
+                database_publishers
+                    .push(crate::master_database_worker::Worker::new(c, hub.clone())?);
             }
             if c.master_git.is_some() {
-                git_publishers.push(crate::master_git_worker::Worker::new(c, client.clone())?);
+                git_publishers.push(crate::master_git_worker::Worker::new(c, hub.clone())?);
             }
             if c.master_notify.is_some() {
-                notifiers.push(crate::master_notify::Worker::new(c, client.clone())?);
+                notifiers.push(crate::master_notify::Worker::new(c, hub.clone())?);
             }
             if c.master_sync.is_some() {
-                syncers.push(crate::master_sync::Syncer::new(c, client.clone())?);
+                syncers.push(crate::master_sync::Syncer::new(c, hub.clone())?);
             }
             if c.master_update.is_some() {
-                updaters.push(MasterUpdater::new(c, client.clone())?);
+                let targets = Box::new(GameMasterTargets(client.clone()));
+                updaters.push(MasterUpdater::new(c, targets, hub.clone())?);
             }
-            let (api_prefix, internal_prefix) = if regional {
-                (
-                    format!("/api/v1/{}", c.region.name()),
-                    format!("/internal/v1/{}", c.region.name()),
-                )
-            } else {
-                ("/api/v1".into(), "/internal/v1".into())
-            };
+            let api_prefix = paths::public(c.region, regional);
+            let internal_prefix = paths::internal(c.region, regional);
             if let Some(worker) = dispatcher {
                 router = router.merge(crate::asset_dispatch_admin::router(
                     worker.control(),
@@ -396,13 +399,13 @@ impl DeploymentConfig {
             }
             if let Some(token) = peer_token {
                 router = router.merge(crate::peer::router(
-                    client.clone(),
+                    client,
                     &format!("{internal_prefix}/peer"),
                     token,
                 ));
             }
             router = router.merge(api::router_at(
-                client,
+                region,
                 public,
                 internal,
                 &api_prefix,

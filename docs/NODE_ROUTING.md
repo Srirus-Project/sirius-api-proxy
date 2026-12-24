@@ -110,4 +110,4 @@ identity queued at the executor is rejected before dispatch.
 
 Service routing is covered by local integration tests; multi-node failover has not been exercised
 in a production deployment. Library callers using `GameClient::call` deliberately
-retain local execution; public route handlers use `public_call`/`public_query`.
+retain local execution; public route handlers go through `node_routing::QueryService`.

@@ -11,7 +11,8 @@ use crate::{
         single_account_config, unavailable_reply, wait_for_requests, whoami_reply, Reply,
     },
 };
-use serde_json::json;
+use serde_json::{json, Value};
+use sirius_internal::{executor::LocalExecutor, peer::Operation};
 use sirius_testkit::{
     env::TempEnv,
     redis::{FakeRedis, Fault},
@@ -359,11 +360,9 @@ async fn quarantined_accounts_serve_retained_entries_only_within_stale_window() 
     assert!(value.get("myRank").is_none());
     tokio::time::sleep(Duration::from_millis(80)).await;
     // Stale inside the window: still answered, without a refresh.
-    let sha = c.peer_identity().unwrap().protocol_sha256;
+    let sha = c.identity().unwrap().protocol_sha256;
     assert_eq!(
-        c.call_peer(route, json!({"musicId":"1"}), &sha)
-            .await
-            .unwrap()["players"][0]["score"],
+        peer_call(&c, 1, &sha).await.unwrap()["players"][0]["score"],
         1
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -380,7 +379,7 @@ async fn quarantined_accounts_serve_retained_entries_only_within_stale_window() 
         Err(AppError::AccountUnavailable)
     ));
     assert!(matches!(
-        c.call_peer(route, json!({"musicId":"1"}), &sha).await,
+        peer_call(&c, 1, &sha).await,
         Err(AppError::PeerAccountUnavailable)
     ));
     assert_eq!(f.received.lock().unwrap().len(), 3);
@@ -428,6 +427,12 @@ async fn maintenance_bypasses_pre_admission_hits() {
     assert_eq!(f.received.lock().unwrap().len(), 4);
 }
 
+/// The music ranking as a peer with the bundle `sha` asks for it.
+async fn peer_call(c: &Arc<GameClient>, music_id: i64, sha: &str) -> Result<Value, AppError> {
+    let operation = Operation::MusicRanking { music_id };
+    c.clone().run(&operation, Some(sha.into())).await
+}
+
 #[tokio::test]
 async fn peer_cache_hit_requires_matching_schema() {
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -440,29 +445,20 @@ async fn peer_cache_hit_requires_matching_schema() {
     cfg.upstream.timeout_ms = 5000;
     cfg.response_cache = memory_cache(60_000);
     let c = client(&f, cfg);
-    let route = crate::client::MUSIC_RANKING;
-    let sha = c.peer_identity().unwrap().protocol_sha256;
-    c.call_peer(route, json!({"musicId":"1"}), &sha)
-        .await
-        .unwrap();
+    let sha = c.identity().unwrap().protocol_sha256;
+    peer_call(&c, 1, &sha).await.unwrap();
     let a = c.clone();
     let held = tokio::spawn(async move { profile_call(&a).await });
     wait_for_requests(&f, 3).await;
-    let value = tokio::time::timeout(
-        Duration::from_secs(1),
-        c.call_peer(route, json!({"musicId":"1"}), &sha),
-    )
-    .await
-    .expect("a matching schema is answered before admission")
-    .unwrap();
+    let value = tokio::time::timeout(Duration::from_secs(1), peer_call(&c, 1, &sha))
+        .await
+        .expect("a matching schema is answered before admission")
+        .unwrap();
     assert_eq!(value["players"][0]["score"], 1);
     assert!(value.get("myRank").is_none());
     // Another schema never reads the entry: it is admitted and refused there.
     let a = c.clone();
-    let mismatch = tokio::spawn(async move {
-        a.call_peer(route, json!({"musicId":"1"}), &"0".repeat(64))
-            .await
-    });
+    let mismatch = tokio::spawn(async move { peer_call(&a, 1, &"0".repeat(64)).await });
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!mismatch.is_finished());
     gate.add_permits(1);

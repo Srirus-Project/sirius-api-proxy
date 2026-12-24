@@ -7,12 +7,13 @@ use crate::{
     tests::support::{
         application_error_reply, body, client, config, fixture, maintenance_reply,
         master_version_reply, outgoing_peer_request, peer_executor_app, peer_http_server,
-        peer_request, peer_send, regional_config, signal_reply, single_account_config,
-        strict_single_account_config, Reply,
+        peer_request, peer_send, region_around, regional_config, signal_reply,
+        single_account_config, strict_single_account_config, Reply,
     },
 };
 use hyper::Request;
 use serde_json::json;
+use sirius_internal::executor::LocalExecutor;
 use std::time::Duration;
 use tower::ServiceExt;
 
@@ -28,7 +29,7 @@ async fn peer_queries_execute_local_rpc_and_return_typed_game_failure() {
     let f = fixture(vec![Reply::version(), failure]).await;
     let c = client(&f, config());
     let app = crate::peer::router(c.clone(), "/internal/v1/peer", "peer".into());
-    let request = peer_request(c.peer_identity().unwrap(), json!({"type":"version"}));
+    let request = peer_request(c.identity().unwrap(), json!({"type":"version"}));
     let response = peer_send(app.clone(), "peer", request.clone()).await;
     assert_eq!(response.status(), 200);
     let reply = body(response).await;
@@ -53,12 +54,13 @@ async fn peer_queries_execute_local_rpc_and_return_typed_game_failure() {
 async fn peer_auth_identity_allowlist_and_limits_reject_before_game_calls() {
     let f = fixture(vec![]).await;
     let c = client(&f, config());
-    let app = api::router(c.clone(), "api".into(), "internal".into()).merge(crate::peer::router(
+    let region = region_around(&config(), c.clone());
+    let app = api::router(region, "api".into(), "internal".into()).merge(crate::peer::router(
         c.clone(),
         "/internal/v1/peer",
         "peer".into(),
     ));
-    let request = peer_request(c.peer_identity().unwrap(), json!({"type":"version"}));
+    let request = peer_request(c.identity().unwrap(), json!({"type":"version"}));
     for token in ["", "api", "internal"] {
         assert_eq!(
             peer_send(app.clone(), token, request.clone())
@@ -104,13 +106,13 @@ async fn peer_auth_identity_allowlist_and_limits_reject_before_game_calls() {
         json!({"type":"event_deck","event_id":1,"player_id":"../bad"}),
         json!({"type":"announcements","tab":3}),
     ] {
-        let invalid = peer_request(c.peer_identity().unwrap(), operation);
+        let invalid = peer_request(c.identity().unwrap(), operation);
         assert!(peer_send(app.clone(), "peer", invalid)
             .await
             .status()
             .is_client_error());
     }
-    let unsupported = peer_request(c.peer_identity().unwrap(), json!({"type":"servers"}));
+    let unsupported = peer_request(c.identity().unwrap(), json!({"type":"servers"}));
     assert_eq!(
         body(peer_send(app.clone(), "peer", unsupported).await).await["outcome"]["kind"]["type"],
         "unsupported_operation"
@@ -128,7 +130,7 @@ async fn peer_global_regions_share_schema_but_never_identity_or_capabilities() {
     let c = client(&f, regional_config(Region::Hk));
     let app = crate::peer::router(c.clone(), "/internal/v1/peer", "hk-peer".into());
     for region in [Region::En, Region::Kr] {
-        let mut identity = c.peer_identity().unwrap();
+        let mut identity = c.identity().unwrap();
         assert_eq!(region.family(), identity.region.family());
         identity.region = region;
         let request = peer_request(identity, json!({"type":"version"}));
@@ -136,7 +138,7 @@ async fn peer_global_regions_share_schema_but_never_identity_or_capabilities() {
         assert_eq!(reply["outcome"]["kind"]["type"], "identity_mismatch");
     }
     let request = peer_request(
-        c.peer_identity().unwrap(),
+        c.identity().unwrap(),
         json!({"type":"profile","profile_id":1}),
     );
     let reply = body(peer_send(app, "hk-peer", request).await).await;
@@ -207,7 +209,7 @@ async fn peer_executor_answers_200_for_every_dispatched_outcome() {
         if expected["type"] == "timeout" {
             GameClient::set_test_timeout(&mut c, Duration::from_secs(1));
         }
-        let request = peer_request(c.peer_identity().unwrap(), operation);
+        let request = peer_request(c.identity().unwrap(), operation);
         let response = peer_send(peer_executor_app(c, directory.path()), "peer", request).await;
         assert_eq!(response.status(), 200, "{expected}");
         let reply = body(response).await;
@@ -225,7 +227,7 @@ async fn peer_executor_answers_200_for_every_dispatched_outcome() {
     cfg.endpoint = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
     let c = GameClient::for_test(cfg);
-    let request = peer_request(c.peer_identity().unwrap(), json!({"type":"version"}));
+    let request = peer_request(c.identity().unwrap(), json!({"type":"version"}));
     let response = peer_send(peer_executor_app(c, directory.path()), "peer", request).await;
     assert_eq!(response.status(), 200);
     assert_eq!(
@@ -243,7 +245,7 @@ async fn peer_transport_reaches_real_local_executor_with_exact_scope() {
     let f = fixture(vec![Reply::version()]).await;
     let game = client(&f, config());
     let request: crate::peer::Request = serde_json::from_value(peer_request(
-        game.peer_identity().unwrap(),
+        game.identity().unwrap(),
         json!({"type":"version"}),
     ))
     .unwrap();
@@ -313,7 +315,7 @@ async fn peer_executor_mismatch_keeps_the_game_failure_wire_format() {
     let c = client(&f, single_account_config());
     let app = crate::peer::router(c.clone(), "/internal/v1/peer", "peer".into());
     let request = peer_request(
-        c.peer_identity().unwrap(),
+        c.identity().unwrap(),
         json!({"type":"profile","profile_id":1}),
     );
     let reply = body(peer_send(app, "peer", request).await).await;

@@ -6,7 +6,8 @@ use crate::{
     error::AppError,
     tests::support::{
         body, client, empty_profile_reply, fixture, master_version_reply, pool_config,
-        profile_call, sent, sent_versions, signal_reply, single_account_config, Reply,
+        profile_call, region_around, sent, sent_versions, signal_reply, single_account_config,
+        Reply,
     },
 };
 use hyper::Request;
@@ -39,7 +40,11 @@ async fn pool_disables_failed_auth_without_replaying_request_or_changing_private
         c.call_account("missing", crate::client::WHOAMI).await,
         Err(AppError::NotFound)
     ));
-    let app = api::router(c, "public".into(), "private".into());
+    let app = api::router(
+        region_around(&pool_config(), c),
+        "public".into(),
+        "private".into(),
+    );
     for (path, method, token, expected) in [
         ("/internal/v1/accounts", "GET", "public", 401),
         ("/internal/v1/accounts/reload", "POST", "public", 401),
@@ -108,7 +113,7 @@ async fn path_faults_from_two_accounts_open_the_path_and_leave_accounts_healthy(
         empty_profile_reply(),
     ])
     .await;
-    let mut c = client(&f, cfg);
+    let mut c = client(&f, cfg.clone());
     GameClient::set_test_timeout(&mut c, Duration::from_millis(100));
     c.call(VERSION, json!({})).await.unwrap();
     let profile = || c.call(crate::client::PROFILE, json!({"playerProfileId":"1"}));
@@ -135,7 +140,11 @@ async fn path_faults_from_two_accounts_open_the_path_and_leave_accounts_healthy(
         Err(AppError::UpstreamUnavailable)
     ));
     assert_eq!(f.received.lock().unwrap().len(), 3);
-    let app = api::router(c.clone(), "api".into(), "internal".into());
+    let app = api::router(
+        region_around(&cfg, c.clone()),
+        "api".into(),
+        "internal".into(),
+    );
     let get = |path: &'static str, token: &'static str| {
         app.clone().oneshot(
             Request::get(path)
@@ -202,9 +211,14 @@ async fn mismatch_with_grpc_16_and_7_keeps_jp_account_enabled_and_refreshes_firs
             empty_profile_reply(),
         ])
         .await;
-        let c = client(&f, single_account_config());
+        let cfg = single_account_config();
+        let c = client(&f, cfg.clone());
         c.call(VERSION, json!({})).await.unwrap();
-        let app = api::router(c.clone(), "api".into(), "internal".into());
+        let app = api::router(
+            region_around(&cfg, c.clone()),
+            "api".into(),
+            "internal".into(),
+        );
         let get = |path: &'static str, token: &'static str| {
             app.clone().oneshot(
                 Request::get(path)

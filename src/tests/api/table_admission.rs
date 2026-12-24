@@ -2,10 +2,10 @@
 
 use crate::{
     api,
-    client::GameClient,
+    region_runtime::RegionRuntime,
     tests::support::{
-        client, conditional_get, config, fixture, master_database_config, regional_config,
-        registry_fixture, registry_scope, table_admission_get, Fixture,
+        api_region, conditional_get, config, fixture, idle_region, master_database_config,
+        regional_config, registry_fixture, registry_scope, table_admission_get, Fixture,
     },
 };
 use http_body_util::BodyExt;
@@ -27,8 +27,8 @@ async fn table_admission_proxy(
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let mut c = client(&f, cfg);
-    GameClient::set_test_table_gate(&mut c, gate);
+    let mut c = api_region(&f, cfg);
+    RegionRuntime::set_test_table_gate(&mut c, gate);
     let app = api::router(c, "api".into(), "internal".into());
     let manifest = crate::master_registry::manifest(&output, None, registry_scope()).unwrap();
     let manifest: crate::master_registry::PublishedManifest =
@@ -266,9 +266,9 @@ async fn master_database_table_admission_precedes_the_read() {
         connection,
         interval_seconds: 86400,
     });
-    let mut client = GameClient::new(cfg).unwrap();
-    GameClient::set_test_table_gate(&mut client, gate.clone());
-    let app = api::router(client, "read".into(), "admin".into());
+    let mut region = idle_region(&cfg);
+    RegionRuntime::set_test_table_gate(&mut region, gate.clone());
+    let app = api::router(region, "read".into(), "admin".into());
     let hash = "a".repeat(64);
     let table = format!("/api/v1/master-data/database/by-hash/{hash}/tables/MasterFixture");
     let manifest = format!("/api/v1/master-data/database/by-hash/{hash}/manifest");

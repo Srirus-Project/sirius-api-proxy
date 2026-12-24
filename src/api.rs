@@ -1,7 +1,7 @@
 use crate::{
-    client::{GameClient, PLAYER_DATA, WHOAMI},
     error::{ApiError, AppError},
     peer::Operation,
+    region_runtime::RegionRuntime,
 };
 use axum::{
     extract::{Path, Query, Request, State},
@@ -13,8 +13,11 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sirius_core::{
-    digest::hash_valid, family::Family, names::safe_component, region::Region,
-    rpc::strip_account_fields, scope::Scope,
+    digest::hash_valid,
+    family::Family,
+    names::safe_component,
+    region::Region,
+    rpc::{strip_account_fields, PLAYER_DATA, WHOAMI},
 };
 use sirius_http::{compression, health};
 use std::sync::Arc;
@@ -25,7 +28,7 @@ pub(crate) use sirius_http::bearer::authorize;
 /// one per-client token. Presenting both, duplicates, or a user token on a profile without
 /// client authorization is rejected. Internal routes never accept user tokens.
 async fn authorize_api(
-    State((token, client)): State<(Arc<str>, Arc<GameClient>)>,
+    State((token, region)): State<(Arc<str>, Arc<RegionRuntime>)>,
     request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
@@ -34,7 +37,7 @@ async fn authorize_api(
     if users == 0 {
         return authorize(State(token), request, next).await;
     }
-    let auth = client.client_auth().ok_or(AppError::Unauthorized)?;
+    let auth = region.client_auth().ok_or(AppError::Unauthorized)?;
     if users != 1 || headers.contains_key("authorization") {
         return Err(AppError::Unauthorized.into());
     }
@@ -45,9 +48,9 @@ async fn authorize_api(
     auth.authorize(value).await?;
     Ok(next.run(request).await)
 }
-pub fn router(client: Arc<GameClient>, api_token: String, internal_token: String) -> Router {
+pub fn router(region: Arc<RegionRuntime>, api_token: String, internal_token: String) -> Router {
     health_router().merge(router_at(
-        client,
+        region,
         api_token,
         internal_token,
         "/api/v1",
@@ -65,7 +68,7 @@ pub fn health_router() -> Router {
 }
 
 pub fn router_at(
-    client: Arc<GameClient>,
+    region: Arc<RegionRuntime>,
     api_token: String,
     internal_token: String,
     api_prefix: &str,
@@ -121,7 +124,7 @@ pub fn router_at(
             get(challenge_ranking),
         )
         .route_layer(middleware::from_fn_with_state(
-            (Arc::<str>::from(api_token), client.clone()),
+            (Arc::<str>::from(api_token), region.clone()),
             authorize_api,
         ));
     // Public reads only; internal account, identity and player-data output stays identity.
@@ -151,39 +154,39 @@ pub fn router_at(
     Router::new()
         .nest(api_prefix, api)
         .nest(internal_prefix, internal)
-        .with_state(client)
+        .with_state(region)
 }
 
 async fn master_sync_hint(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Json(hint): Json<crate::master_sync::UpdateHint>,
 ) -> Result<(axum::http::StatusCode, Json<Value>), ApiError> {
-    c.request_master_sync(&hint)?;
+    c.hub().request_sync(&hint)?;
     Ok((
         axum::http::StatusCode::ACCEPTED,
         Json(json!({"status":"accepted"})),
     ))
 }
 
-async fn nodes(State(c): State<Arc<GameClient>>) -> Json<Value> {
-    Json(c.node_status())
+async fn nodes(State(c): State<Arc<RegionRuntime>>) -> Json<Value> {
+    Json(c.queries().status())
 }
 async fn protocol_status(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
 ) -> Result<Json<crate::protocol::ProtocolStatus>, ApiError> {
-    Ok(Json(c.protocol_status()?))
+    Ok(Json(c.client().protocol_status()?))
 }
 async fn protocol_reload(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
 ) -> Result<Json<crate::protocol::ProtocolStatus>, ApiError> {
-    Ok(Json(c.reload_protocol().await?))
+    Ok(Json(c.client().reload_protocol().await?))
 }
 
 /// CURRENT-relative reads revalidate with a content ETag. Integrity, region and table
 /// checks all run before the conditional match, so corruption answers 503, never 304.
 /// Table reads (not the status document) pass the table read admission first.
 async fn master_document(
-    c: Arc<GameClient>,
+    c: Arc<RegionRuntime>,
     table: Option<String>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -191,7 +194,7 @@ async fn master_document(
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
         .to_path_buf();
-    let region = c.region();
+    let region = c.scope().region;
     let admission = match table {
         Some(_) => Some(c.table_reads().admit().await?),
         None => None,
@@ -219,13 +222,13 @@ async fn master_document(
     Ok(crate::master_admission::attach(admission, response))
 }
 async fn master_status(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     master_document(c, None, headers).await
 }
 async fn master_table(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(table): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -299,20 +302,22 @@ fn regions_body(selected: Region) -> Value {
     });
     json!({"selected": selected, "regions": regions})
 }
-async fn regions(State(c): State<Arc<GameClient>>) -> Json<Value> {
-    Json(regions_body(c.region()))
+async fn regions(State(c): State<Arc<RegionRuntime>>) -> Json<Value> {
+    Json(regions_body(c.scope().region))
 }
-async fn servers(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(c.public_call(Operation::Servers {}).await?))
+async fn servers(State(c): State<Arc<RegionRuntime>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.queries().call(Operation::Servers {}).await?))
 }
-async fn system(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
-    let execution = c.public_query(Operation::Version {}).await;
+async fn system(State(c): State<Arc<RegionRuntime>>) -> Result<Json<Value>, ApiError> {
+    let region = c.scope().region;
+    let platform = c.scope().platform;
+    let execution = c.queries().query(Operation::Version {}).await;
     match execution.result {
         Ok(_) => Ok(Json(
-            json!({"status":"available","region":c.region(),"area_id":c.region().area_id(),"platform":c.platform(),"protocol_family":c.region().family(),"supported_rpcs":c.supported_routes(),"observation":execution.observation}),
+            json!({"status":"available","region":region,"area_id":region.area_id(),"platform":platform,"protocol_family":region.family(),"supported_rpcs":c.client().supported_routes(),"observation":execution.observation}),
         )),
         Err(AppError::Grpc(_) | AppError::Maintenance(_)) => Ok(Json(
-            json!({"status":"unavailable","region":c.region(),"platform":c.platform(),"observation":execution.observation}),
+            json!({"status":"unavailable","region":region,"platform":platform,"observation":execution.observation}),
         )),
         Err(e) => Err(e.into()),
     }
@@ -324,70 +329,75 @@ struct ListQuery {
     tab: i32,
 }
 async fn announcements(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     if !(0..=2).contains(&q.tab) {
         return Err(AppError::InvalidRequest.into());
     }
     Ok(Json(
-        c.public_call(Operation::Announcements { tab: q.tab })
+        c.queries()
+            .call(Operation::Announcements { tab: q.tab })
             .await?,
     ))
 }
 async fn announcement(
-    State(c): State<Arc<GameClient>>,
-    Path(id): Path<i64>,
-) -> Result<Json<Value>, ApiError> {
-    if id <= 0 {
-        return Err(AppError::InvalidRequest.into());
-    }
-    Ok(Json(c.public_call(Operation::Announcement { id }).await?))
-}
-async fn profile(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     if id <= 0 {
         return Err(AppError::InvalidRequest.into());
     }
     Ok(Json(
-        c.public_call(Operation::Profile { profile_id: id }).await?,
+        c.queries().call(Operation::Announcement { id }).await?,
     ))
 }
-async fn snapshot(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(c.snapshot().await?))
+async fn profile(
+    State(c): State<Arc<RegionRuntime>>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    if id <= 0 {
+        return Err(AppError::InvalidRequest.into());
+    }
+    Ok(Json(
+        c.queries()
+            .call(Operation::Profile { profile_id: id })
+            .await?,
+    ))
+}
+async fn snapshot(State(c): State<Arc<RegionRuntime>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.client().snapshot().await?))
 }
 
-async fn accounts(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(c.account_status()?))
+async fn accounts(State(c): State<Arc<RegionRuntime>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.client().account_status()?))
 }
-async fn reload_accounts(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(c.reload_accounts().await?))
+async fn reload_accounts(State(c): State<Arc<RegionRuntime>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.client().reload_accounts().await?))
 }
 async fn named_account(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(c.call_account(&name, WHOAMI).await?))
+    Ok(Json(c.client().call_account(&name, WHOAMI).await?))
 }
 async fn named_player_data(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(c.call_account(&name, PLAYER_DATA).await?))
+    Ok(Json(c.client().call_account(&name, PLAYER_DATA).await?))
 }
 
-async fn account(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(c.call(WHOAMI, json!({})).await?))
+async fn account(State(c): State<Arc<RegionRuntime>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.client().call(WHOAMI, json!({})).await?))
 }
 
-async fn master_update_status(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(c.master_update_status().await))
+async fn master_update_status(State(c): State<Arc<RegionRuntime>>) -> Json<Value> {
+    Json(c.hub().update_status())
 }
 
-async fn player_data(State(c): State<Arc<GameClient>>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(c.call(PLAYER_DATA, json!({})).await?))
+async fn player_data(State(c): State<Arc<RegionRuntime>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(c.client().call(PLAYER_DATA, json!({})).await?))
 }
 
 #[derive(Deserialize)]
@@ -417,7 +427,7 @@ fn parse_ranks(raw: &str) -> Result<Vec<i32>, AppError> {
     Ok(values)
 }
 async fn event_ranking(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(id): Path<i64>,
     Query(q): Query<RankingQuery>,
 ) -> Result<Json<Value>, ApiError> {
@@ -426,15 +436,16 @@ async fn event_ranking(
     }
     let ranks = parse_ranks(&q.ranks)?;
     Ok(Json(
-        c.public_call(Operation::EventRanking {
-            event_id: id,
-            ranks,
-        })
-        .await?,
+        c.queries()
+            .call(Operation::EventRanking {
+                event_id: id,
+                ranks,
+            })
+            .await?,
     ))
 }
 async fn event_deck(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path((id, player)): Path<(i64, String)>,
 ) -> Result<Json<Value>, ApiError> {
     if id <= 0
@@ -447,15 +458,16 @@ async fn event_deck(
         return Err(AppError::InvalidRequest.into());
     }
     Ok(Json(
-        c.public_call(Operation::EventDeck {
-            event_id: id,
-            player_id: player,
-        })
-        .await?,
+        c.queries()
+            .call(Operation::EventDeck {
+                event_id: id,
+                player_id: player,
+            })
+            .await?,
     ))
 }
 async fn public_ranking(
-    c: Arc<GameClient>,
+    c: Arc<RegionRuntime>,
     id: i64,
     operation: Operation,
 ) -> Result<Json<Value>, ApiError> {
@@ -463,18 +475,18 @@ async fn public_ranking(
         return Err(AppError::InvalidRequest.into());
     }
     let (route, _) = operation.rpc()?;
-    let mut response = c.public_call(operation).await?;
+    let mut response = c.queries().call(operation).await?;
     strip_account_fields(route, &mut response);
     Ok(Json(response))
 }
 async fn music_ranking(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     public_ranking(c, id, Operation::MusicRanking { music_id: id }).await
 }
 async fn challenge_ranking(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     public_ranking(
@@ -488,7 +500,7 @@ async fn challenge_ranking(
 }
 
 async fn registry_response(
-    c: Arc<GameClient>,
+    c: Arc<RegionRuntime>,
     snapshot: Option<String>,
     table: Option<(String, String)>,
     headers: axum::http::HeaderMap,
@@ -497,11 +509,7 @@ async fn registry_response(
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
-    let scope = Scope {
-        region: c.region(),
-        environment: c.environment().into(),
-        platform: c.platform(),
-    };
+    let scope = c.scope().clone();
     let pinned = table.is_some();
     let admission = match table {
         Some(_) => Some(c.table_reads().admit().await?),
@@ -567,20 +575,20 @@ pub(crate) fn registry_document(
         .map_err(|_| AppError::MasterUnavailable)
 }
 async fn registry_current(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     registry_response(c, None, None, headers).await
 }
 async fn registry_manifest(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(snapshot): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     registry_response(c, Some(snapshot), None, headers).await
 }
 async fn registry_table(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path((snapshot, table, hash)): Path<(String, String, String)>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -598,7 +606,7 @@ fn history_limit() -> usize {
     20
 }
 async fn registry_history(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Response, ApiError> {
     if !(1..=100).contains(&query.limit)
@@ -613,11 +621,7 @@ async fn registry_history(
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
-    let scope = Scope {
-        region: c.region(),
-        environment: c.environment().into(),
-        platform: c.platform(),
-    };
+    let scope = c.scope().clone();
     let value = tokio::task::spawn_blocking(move || {
         crate::master_registry::history_page(&root, scope, query.limit, query.before.as_deref())
     })
@@ -637,7 +641,7 @@ async fn registry_history(
 }
 
 async fn registry_by_hash(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(hash): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -648,11 +652,7 @@ async fn registry_by_hash(
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
-    let scope = Scope {
-        region: c.region(),
-        environment: c.environment().into(),
-        platform: c.platform(),
-    };
+    let scope = c.scope().clone();
     let document = tokio::task::spawn_blocking(move || {
         crate::master_registry::manifest_by_hash(&root, scope, &hash)
     })
@@ -665,11 +665,11 @@ async fn registry_by_hash(
     Ok(registry_document(document, headers, false)?)
 }
 
-async fn master_database_status(State(c): State<Arc<GameClient>>) -> Json<Value> {
-    Json(c.master_database_status().await)
+async fn master_database_status(State(c): State<Arc<RegionRuntime>>) -> Json<Value> {
+    Json(c.hub().database_status())
 }
-async fn master_git_status(State(c): State<Arc<GameClient>>) -> Json<Value> {
-    Json(c.master_git_status().await)
+async fn master_git_status(State(c): State<Arc<RegionRuntime>>) -> Json<Value> {
+    Json(c.hub().git_status())
 }
 
 fn database_error(error: crate::master_database::Error) -> AppError {
@@ -679,15 +679,8 @@ fn database_error(error: crate::master_database::Error) -> AppError {
         _ => AppError::MasterUnavailable,
     }
 }
-fn database_scope(c: &GameClient) -> Scope {
-    Scope {
-        region: c.region(),
-        environment: c.environment().into(),
-        platform: c.platform(),
-    }
-}
 async fn database_response(
-    c: Arc<GameClient>,
+    c: Arc<RegionRuntime>,
     hash: Option<String>,
     table: Option<String>,
     headers: axum::http::HeaderMap,
@@ -697,16 +690,14 @@ async fn database_response(
     {
         return Err(AppError::InvalidRequest.into());
     }
-    let reader = c
-        .master_database_reader()
-        .ok_or(AppError::MasterUnavailable)?;
+    let reader = c.master_database().ok_or(AppError::MasterUnavailable)?;
     // The admission wait precedes the read deadline: worst case is both budgets in turn.
     let admission = match table {
         Some(_) => Some(c.table_reads().admit().await?),
         None => None,
     };
     let doc = reader
-        .document(&database_scope(&c), hash.as_deref(), table.as_deref())
+        .document(c.scope(), hash.as_deref(), table.as_deref())
         .await
         .map_err(database_error)?;
     // Manifests contain the first local snapshot UUID for retained content. Retention
@@ -715,20 +706,20 @@ async fn database_response(
     Ok(crate::master_admission::attach(admission, response))
 }
 async fn database_current(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     database_response(c, None, None, headers).await
 }
 async fn database_manifest(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(hash): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     database_response(c, Some(hash), None, headers).await
 }
 async fn database_table(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path((hash, table)): Path<(String, String)>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -742,17 +733,15 @@ struct DatabaseHistoryQuery {
     limit: usize,
 }
 async fn database_history(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Query(q): Query<DatabaseHistoryQuery>,
 ) -> Result<Response, ApiError> {
     if !(1..=200).contains(&q.limit) || q.before.is_some_and(|n| n <= 0) {
         return Err(AppError::InvalidRequest.into());
     }
-    let reader = c
-        .master_database_reader()
-        .ok_or(AppError::MasterUnavailable)?;
+    let reader = c.master_database().ok_or(AppError::MasterUnavailable)?;
     let page = reader
-        .history(&database_scope(&c), q.limit, q.before)
+        .history(c.scope(), q.limit, q.before)
         .await
         .map_err(database_error)?;
     Response::builder()
@@ -765,13 +754,13 @@ async fn database_history(
 }
 
 async fn registry_bundle_current(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     registry_bundle(c, None, headers).await
 }
 async fn registry_bundle_hash(
-    State(c): State<Arc<GameClient>>,
+    State(c): State<Arc<RegionRuntime>>,
     Path(hash): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -781,7 +770,7 @@ async fn registry_bundle_hash(
     registry_bundle(c, Some(hash), headers).await
 }
 async fn registry_bundle(
-    c: Arc<GameClient>,
+    c: Arc<RegionRuntime>,
     hash: Option<String>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -790,7 +779,7 @@ async fn registry_bundle(
         .master_directory()
         .ok_or(AppError::MasterUnavailable)?
         .to_owned();
-    let scope = database_scope(&c);
+    let scope = c.scope().clone();
     let region = scope.region;
     let source = root.clone();
     let document = tokio::task::spawn_blocking(move || match hash {

@@ -2,9 +2,12 @@
 
 use crate::{
     client::GameClient,
+    config::Config,
+    node_routing::QueryService,
     tests::support::{access_log_config, config},
 };
 use serde_json::{json, Value};
+use sirius_internal::executor::LocalExecutor;
 use sirius_testkit::env::TempEnv;
 use std::sync::Arc;
 
@@ -24,9 +27,15 @@ pub(crate) fn peer_executor_app(c: Arc<GameClient>, directory: &std::path::Path)
     )))
 }
 
+/// The public reads of a region with this routing. Its own client contacts no game.
+pub(crate) fn queries(cfg: Config) -> Arc<QueryService> {
+    let local = GameClient::new(cfg.clone()).unwrap();
+    Arc::new(QueryService::new(local, cfg.node_routing, cfg.region).unwrap())
+}
+
 pub(crate) fn outgoing_peer_request() -> crate::peer::Request {
     serde_json::from_value(peer_request(
-        GameClient::new(config()).unwrap().peer_identity().unwrap(),
+        GameClient::new(config()).unwrap().identity().unwrap(),
         json!({"type":"version"}),
     ))
     .unwrap()

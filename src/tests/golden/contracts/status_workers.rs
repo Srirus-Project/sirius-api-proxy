@@ -5,13 +5,14 @@ use super::{
 };
 use crate::{
     api,
-    client::GameClient,
     config::Config,
     region::Region,
+    region_runtime::RegionRuntime,
     tests::support::{
-        cdn_fixture, cdn_reply, client, fixture, maintenance_reply, master_fixture,
-        master_sync_settings, peer_http_server, regional_config, remote_master_config,
-        remote_master_manifest, standalone_registry_config, Reply, POSTGRES_TEST_LOCK,
+        api_region, cdn_fixture, cdn_reply, fixture, idle_region, maintenance_reply,
+        master_fixture, master_sync_settings, master_updater, peer_http_server, regional_config,
+        remote_master_config, remote_master_manifest, standalone_registry_config, Reply,
+        POSTGRES_TEST_LOCK,
     },
 };
 use serde_json::{Map, Value};
@@ -21,20 +22,20 @@ const RECORD: &str = "status-workers.json";
 
 /// The documents of one route, in the order in which a worker reports them.
 struct Reports {
-    game: Arc<GameClient>,
+    region: Arc<RegionRuntime>,
     route: &'static str,
     documents: Map<String, Value>,
 }
 impl Reports {
-    fn new(game: &Arc<GameClient>, route: &'static str) -> Self {
+    fn new(region: &Arc<RegionRuntime>, route: &'static str) -> Self {
         Self {
-            game: game.clone(),
+            region: region.clone(),
             route,
             documents: Map::new(),
         }
     }
     async fn keep(&mut self, name: &str) {
-        let app = api::router(self.game.clone(), "api".into(), "internal".into());
+        let app = api::router(self.region.clone(), "api".into(), "internal".into());
         let path = format!("/internal/v1/master-data/{}", self.route);
         let (status, document) = crate::tests::support::get_json(&app, &path, "internal").await;
         assert_eq!(status, 200);
@@ -84,9 +85,9 @@ async fn updater_status_documents_are_recorded() {
     ])
     .await;
     let cfg = remote_master_config(&cdn, root.path());
-    let game = client(&game, cfg.clone());
-    let updater = crate::master_update::MasterUpdater::new(&cfg, game.clone()).unwrap();
-    let mut reports = Reports::new(&game, "updater");
+    let region = api_region(&game, cfg.clone());
+    let updater = master_updater(&cfg, &region).unwrap();
+    let mut reports = Reports::new(&region, "updater");
     reports.keep("pending").await;
     updater.update_once().await.unwrap();
     reports.keep("updated").await;
@@ -108,9 +109,9 @@ async fn sync_status_documents_are_recorded() {
     let consumer = tempfile::tempdir().unwrap();
     let mut cfg = store_config(consumer.path());
     cfg.master_sync = Some(master_sync_settings(origin));
-    let game = GameClient::new(cfg.clone()).unwrap();
-    let syncer = crate::master_sync::Syncer::new(&cfg, game.clone()).unwrap();
-    let mut reports = Reports::new(&game, "updater");
+    let region = idle_region(&cfg);
+    let syncer = crate::master_sync::Syncer::new(&cfg, region.hub().clone()).unwrap();
+    let mut reports = Reports::new(&region, "updater");
     reports.keep("pending").await;
     begin(syncer.update_once()).await;
     reports.keep("running").await;
@@ -139,9 +140,9 @@ async fn git_status_documents_are_recorded() {
         ))
         .unwrap(),
     );
-    let game = GameClient::new(cfg.clone()).unwrap();
-    let mut worker = crate::master_git_worker::Worker::new(&cfg, game.clone()).unwrap();
-    let mut reports = Reports::new(&game, "git");
+    let region = idle_region(&cfg);
+    let mut worker = crate::master_git_worker::Worker::new(&cfg, region.hub().clone()).unwrap();
+    let mut reports = Reports::new(&region, "git");
     reports.keep("pending").await;
     let pointer = store.path().join("CURRENT");
     let snapshot = std::fs::read(&pointer).unwrap();
@@ -161,23 +162,24 @@ async fn git_status_documents_are_recorded() {
 fn database_worker(
     cfg: &mut Config,
     connection: crate::master_database::Config,
-) -> (Arc<GameClient>, crate::master_database_worker::Worker) {
+) -> (Arc<RegionRuntime>, crate::master_database_worker::Worker) {
     cfg.master_database = Some(crate::master_database_worker::Config {
         connection,
         interval_seconds: 3600,
     });
-    let game = GameClient::new(cfg.clone()).unwrap();
-    let worker = crate::master_database_worker::Worker::new(cfg, game.clone()).unwrap();
-    (game, worker)
+    let region = idle_region(cfg);
+    let hub = region.hub().clone();
+    let worker = crate::master_database_worker::Worker::new(cfg, hub).unwrap();
+    (region, worker)
 }
 
 #[tokio::test]
 async fn database_status_documents_without_a_database_are_recorded() {
     let store = master_store();
     let mut cfg = store_config(store.path());
-    let (game, mut worker) =
+    let (region, mut worker) =
         database_worker(&mut cfg, super::master_routes::unreachable_database());
-    let mut reports = Reports::new(&game, "database");
+    let mut reports = Reports::new(&region, "database");
     reports.keep("pending").await;
     begin(worker.update_once()).await;
     reports.keep("running").await;
@@ -196,8 +198,8 @@ async fn database_status_documents_after_a_publication_are_recorded() {
     let store = master_store();
     let mut cfg = store_config(store.path());
     cfg.environment = format!("contract-{}", uuid::Uuid::new_v4().simple());
-    let (game, mut worker) = database_worker(&mut cfg, test_database());
-    let mut reports = Reports::new(&game, "database");
+    let (region, mut worker) = database_worker(&mut cfg, test_database());
+    let mut reports = Reports::new(&region, "database");
     worker.update_once().await.unwrap();
     reports.keep("changed").await;
     worker.update_once().await.unwrap();

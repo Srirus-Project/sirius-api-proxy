@@ -10,6 +10,7 @@ use crate::{
 };
 use serde_json::json;
 use sirius_core::family::Family;
+use sirius_internal::{executor::LocalExecutor, peer::Operation};
 use std::{collections::BTreeMap, time::Duration};
 
 #[tokio::test]
@@ -171,7 +172,7 @@ async fn peer_rejects_stale_protocol_after_reload_before_dispatch() {
     cfg.protocol_directory = directory.path().into();
     let f = fixture(vec![]).await;
     let c = client(&f, cfg);
-    let old = c.peer_identity().unwrap();
+    let old = c.identity().unwrap();
     edit_version_proto(
         directory.path(),
         "string version = 1;",
@@ -181,7 +182,9 @@ async fn peer_rejects_stale_protocol_after_reload_before_dispatch() {
     // This calls the dispatch guard directly: a router's earlier identity check
     // alone is insufficient if a reload activates while admission is queued.
     assert!(matches!(
-        c.call_peer(VERSION, json!({}), &old.protocol_sha256).await,
+        c.clone()
+            .run(&Operation::Version {}, Some(old.protocol_sha256))
+            .await,
         Err(AppError::PeerIdentityMismatch)
     ));
     assert!(f.received.lock().unwrap().is_empty());

@@ -2,8 +2,7 @@
 
 use crate::{
     asset_dispatch::{Config as DispatchConfig, Target, Worker},
-    client::GameClient,
-    tests::support::config,
+    tests::support::{config, NoSnapshots},
 };
 use sirius_testkit::{capture::Capture, env::TempEnv};
 
@@ -32,7 +31,6 @@ fn log(origins: &[&str]) -> String {
             })
             .collect(),
     });
-    let game = GameClient::new(cfg.clone()).unwrap();
     let logs = Capture::default();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -42,7 +40,7 @@ fn log(origins: &[&str]) -> String {
     // the Global secrets.
     let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     tracing::subscriber::with_default(subscriber, || {
-        Worker::new(&cfg, game).unwrap();
+        Worker::new(&cfg, Box::new(NoSnapshots)).unwrap();
     });
     logs.text()
 }

@@ -1,33 +1,29 @@
 //! Formal-client manifest download flow. No ZIP candidates or automatic registration.
 use crate::{
-    client::GameClient,
     config::{Config, USER_AGENT},
     master::{self, Manifest, MasterDecoder, MasterError},
 };
 use chrono::Utc;
 use serde_json::{json, Value};
 use sirius_core::secret::secret;
+use sirius_master_pipeline::{
+    hub::PublicationHub,
+    target::{MasterTarget, MasterTargetSource, TargetError},
+};
 pub use sirius_net::download::Network;
 use sirius_net::{authorization::CdnAuthorization, download::DownloadError};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
-// Deliberately not Debug or Serialize: this holds a CDN password.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct MasterTarget {
-    pub version: String,
-    /// Asset version from the same VERSION response as `version`, when the game reported one.
-    pub resource_version: Option<String>,
-    pub root: String,
-    /// `None` only for an explicitly anonymous (Global) Master CDN: no Authorization header.
-    pub password: Option<String>,
-}
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
     #[error("Master updater configuration is invalid")]
     Config,
     #[error("Master version or approved CDN credential is unavailable")]
     Target,
+    /// The text, which the status document shows, is that of `Target`.
+    #[error("Master version or approved CDN credential is unavailable")]
+    Maintenance,
     #[error("Master CDN request failed")]
     Download,
     #[error("Master CDN returned HTTP {0}")]
@@ -38,6 +34,14 @@ pub enum UpdateError {
     Changed,
     #[error("Master validation or storage failed")]
     Master,
+}
+impl From<TargetError> for UpdateError {
+    fn from(error: TargetError) -> Self {
+        match error {
+            TargetError::Maintenance => Self::Maintenance,
+            TargetError::Unavailable => Self::Target,
+        }
+    }
 }
 impl From<MasterError> for UpdateError {
     fn from(_: MasterError) -> Self {
@@ -55,11 +59,22 @@ impl From<DownloadError> for UpdateError {
     }
 }
 
+/// `master_update.cdn_authorization` of the region.
+enum Access {
+    Basic {
+        username: String,
+    },
+    /// Only for the configured root and only without a credential for it. Another root that the
+    /// game announces is never followed.
+    Anonymous {
+        root: String,
+    },
+}
 pub struct MasterUpdater {
-    game: Arc<GameClient>,
+    source: Box<dyn MasterTargetSource>,
+    hub: Arc<PublicationHub>,
     http: reqwest::Client,
-    /// `None` for anonymous CDN access (`cdn_authorization: none`).
-    username: Option<String>,
+    access: Access,
     decoder: Arc<MasterDecoder>,
     output: PathBuf,
     region: crate::region::Region,
@@ -76,26 +91,35 @@ impl MasterUpdater {
         updater.deadline = deadline;
         updater.interval = interval;
     }
-    pub fn new(config: &Config, game: Arc<GameClient>) -> Result<Arc<Self>, UpdateError> {
+    pub fn new(
+        config: &Config,
+        source: Box<dyn MasterTargetSource>,
+        hub: Arc<PublicationHub>,
+    ) -> Result<Arc<Self>, UpdateError> {
         let update = config.master_update.as_ref().ok_or(UpdateError::Config)?;
         let output = config.master_directory.clone().ok_or(UpdateError::Config)?;
-        let username = match update.cdn_authorization {
+        let access = match update.cdn_authorization {
             CdnAuthorization::Basic => {
                 let name = update.username_env.as_ref().ok_or(UpdateError::Config)?;
                 let username = secret(name).map_err(|_| UpdateError::Config)?;
                 if username.contains(':') {
                     return Err(UpdateError::Config);
                 }
-                Some(username)
+                Access::Basic { username }
             }
             CdnAuthorization::None => {
                 if update.username_env.is_some()
                     || !config.region.master_supported()
                     || !config.region.family().allows_anonymous_cdn()
+                    || config
+                        .cdn_credential_env
+                        .contains_key(&config.default_cdn_root)
                 {
                     return Err(UpdateError::Config);
                 }
-                None
+                Access::Anonymous {
+                    root: config.default_cdn_root.clone(),
+                }
             }
         };
         let key =
@@ -104,9 +128,10 @@ impl MasterUpdater {
             master::key_from_hex(&secret(&update.iv_hex_env).map_err(|_| UpdateError::Config)?)?;
         let http = update.network.client(USER_AGENT)?;
         Ok(Arc::new(Self {
-            game,
+            source,
+            hub,
             http,
-            username,
+            access,
             decoder: Arc::new(MasterDecoder::new(&key, iv)),
             output,
             region: config.region,
@@ -117,6 +142,19 @@ impl MasterUpdater {
             retention: config.master_retention,
         }))
     }
+    /// What the game announces now, if this updater may read it from the CDN.
+    async fn target(&self) -> Result<MasterTarget, UpdateError> {
+        let target = self.source.current().await?;
+        let approved = match &self.access {
+            Access::Basic { .. } => target.password.is_some(),
+            Access::Anonymous { root } => target.root == *root && target.password.is_none(),
+        };
+        if approved {
+            Ok(target)
+        } else {
+            Err(UpdateError::Target)
+        }
+    }
     async fn download(
         &self,
         target: &MasterTarget,
@@ -124,9 +162,11 @@ impl MasterUpdater {
         limit: u64,
     ) -> Result<Vec<u8>, UpdateError> {
         let url = format!("{}/master/{}/{}", target.root, target.version, name);
-        let basic = match (&self.username, &target.password) {
-            (Some(username), Some(password)) => Some((username.as_str(), password.as_str())),
-            (None, None) => None,
+        let basic = match (&self.access, &target.password) {
+            (Access::Basic { username }, Some(password)) => {
+                Some((username.as_str(), password.as_str()))
+            }
+            (Access::Anonymous { .. }, None) => None,
             // Never mix an authenticated target with an anonymous updater or vice versa.
             _ => return Err(UpdateError::Target),
         };
@@ -140,9 +180,8 @@ impl MasterUpdater {
             .await
             .map_err(|_| UpdateError::Timeout)?;
         let started = Utc::now();
-        self.game
-            .record_master_update(json!({"status":"running","started_at":started}))
-            .await;
+        self.hub
+            .record_update(json!({"status":"running","started_at":started}));
         let mut result = tokio::time::timeout_at(deadline, self.update())
             .await
             .unwrap_or(Err(UpdateError::Timeout));
@@ -162,16 +201,12 @@ impl MasterUpdater {
                 json!({"status":"failed","started_at":started,"completed_at":Utc::now(),"error":error.to_string()})
             }
         };
-        self.game.record_master_update(status).await;
+        self.hub.record_update(status);
         result
     }
     async fn update(&self) -> Result<Value, UpdateError> {
         let _writer = master::WriterLock::acquire(&self.output)?;
-        let target = self
-            .game
-            .refresh_master_target()
-            .await
-            .map_err(|_| UpdateError::Target)?;
+        let target = self.target().await?;
         // Installed JSON is independently usable during maintenance/download failures.
         let output = self.output.clone();
         let version = target.version.clone();
@@ -243,12 +278,7 @@ impl MasterUpdater {
         })
         .await
         .map_err(|_| UpdateError::Master)??;
-        let latest = self
-            .game
-            .refresh_master_target()
-            .await
-            .map_err(|_| UpdateError::Target)?;
-        if latest != target {
+        if self.target().await? != target {
             return Err(UpdateError::Changed);
         }
         // No await between the final comparison and publication: cancellation cannot

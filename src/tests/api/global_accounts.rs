@@ -8,6 +8,7 @@ use crate::{
     tests::support::{
         body, count,
         global::{env, status},
+        region_around,
         sdk::{identity_file, UID},
     },
 };
@@ -26,7 +27,11 @@ async fn account_identity_comes_from_player_login_and_whoami_is_never_sent() {
     );
     e.cfg.accounts[0].global_identity_file = Some(pinned);
     let c = GameClient::for_test(e.cfg.clone());
-    let app = api::router(c.clone(), "api".into(), "internal".into());
+    let app = api::router(
+        region_around(&e.cfg, c.clone()),
+        "api".into(),
+        "internal".into(),
+    );
     for path in [
         "/internal/v1/accounts/kr-guest/identity",
         "/internal/v1/account",
@@ -72,7 +77,11 @@ async fn account_identity_comes_from_player_login_and_whoami_is_never_sent() {
 async fn public_global_operations_use_the_verified_routes() {
     let e = env(Region::En).await;
     let c = GameClient::for_test(e.cfg.clone());
-    let app = api::router(c.clone(), "api".into(), "internal".into());
+    let app = api::router(
+        region_around(&e.cfg, c.clone()),
+        "api".into(),
+        "internal".into(),
+    );
     let get = |path: &'static str| {
         let app = app.clone();
         async move {

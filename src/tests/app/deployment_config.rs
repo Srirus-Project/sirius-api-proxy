@@ -9,6 +9,7 @@ use crate::{
 };
 use hyper::Request;
 use serde_json::json;
+use sirius_internal::executor::LocalExecutor;
 use std::collections::BTreeMap;
 use tower::ServiceExt;
 
@@ -104,10 +105,7 @@ async fn peer_deployment_is_opt_in_and_has_independent_region_credentials() {
         .unwrap()
         .router;
     let request = peer_request(
-        GameClient::new(cfg.clone())
-            .unwrap()
-            .peer_identity()
-            .unwrap(),
+        GameClient::new(cfg.clone()).unwrap().identity().unwrap(),
         json!({"type":"version"}),
     );
     assert_eq!(

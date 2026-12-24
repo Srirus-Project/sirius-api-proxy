@@ -1,10 +1,9 @@
 //! Retryable database publication independent of installed Master files and other consumers.
-use crate::{
-    client::GameClient, config::Config as GameConfig, error::AppError, master_database as db,
-};
+use crate::{config::Config as GameConfig, error::AppError, master_database as db};
 use serde::Deserialize;
 use serde_json::json;
 use sirius_core::scope::Scope;
+use sirius_master_pipeline::hub::PublicationHub;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,11 +98,11 @@ pub struct Worker {
     config: Config,
     source: PathBuf,
     scope: Scope,
-    game: Arc<GameClient>,
+    hub: Arc<PublicationHub>,
     last_success: Option<db::Receipt>,
 }
 impl Worker {
-    pub fn new(config: &GameConfig, game: Arc<GameClient>) -> Result<Self, AppError> {
+    pub fn new(config: &GameConfig, hub: Arc<PublicationHub>) -> Result<Self, AppError> {
         config.validate()?;
         validate_tokens(&[config])?;
         Ok(Self {
@@ -115,24 +114,19 @@ impl Worker {
                 .master_directory
                 .clone()
                 .ok_or(AppError::Config("Master directory is required"))?,
-            scope: Scope {
-                region: config.region,
-                environment: config.environment.clone(),
-                platform: config.platform(),
-            },
-            game,
+            scope: config.scope(),
+            hub,
             last_success: None,
         })
     }
     pub async fn update_once(&mut self) -> Result<db::Receipt, db::Error> {
-        self.game
-            .record_master_database(json!({"status":"running","last_success":self.last_success}))
-            .await;
+        self.hub
+            .record_database(json!({"status":"running","last_success":self.last_success}));
         let result = db::publish(&self.config.connection, &self.source, self.scope.clone()).await;
         match &result {
             Ok(receipt) => {
                 self.last_success = Some(receipt.clone());
-                self.game.record_master_database(json!({"status":"ready","checked_at":chrono::Utc::now(),"last_success":receipt})).await;
+                self.hub.record_database(json!({"status":"ready","checked_at":chrono::Utc::now(),"last_success":receipt}));
             }
             Err(error) => {
                 let code = match error {
@@ -145,7 +139,7 @@ impl Worker {
                     db::Error::Timeout => "timeout",
                     db::Error::Integrity => "integrity",
                 };
-                self.game.record_master_database(json!({"status":"failed","checked_at":chrono::Utc::now(),"error_code":code,"last_success":self.last_success})).await;
+                self.hub.record_database(json!({"status":"failed","checked_at":chrono::Utc::now(),"error_code":code,"last_success":self.last_success}));
                 tracing::warn!(
                     error_code = code,
                     "Master database publication failed; installed Master is unchanged"
@@ -160,10 +154,9 @@ impl Worker {
                 break;
             }
             tokio::select! { biased; _=stop.changed()=>break, _=self.update_once()=>{} }
-            tokio::select! { biased; _=stop.changed()=>break, _=self.game.master_database_notified()=>{}, _=tokio::time::sleep(Duration::from_secs(self.config.interval_seconds))=>{} }
+            tokio::select! { biased; _=stop.changed()=>break, _=self.hub.installed_for_database()=>{}, _=tokio::time::sleep(Duration::from_secs(self.config.interval_seconds))=>{} }
         }
-        self.game
-            .record_master_database(json!({"status":"stopped","last_success":self.last_success}))
-            .await;
+        self.hub
+            .record_database(json!({"status":"stopped","last_success":self.last_success}));
     }
 }

@@ -1,6 +1,6 @@
 //! Resubmission rules of the worker.
 
-use crate::tests::support::{client, config, fixture, peer_http_server};
+use crate::tests::support::{config, peer_http_server, NoSnapshots};
 use serde_json::{json, Value};
 use sirius_testkit::updater::Updater;
 
@@ -11,7 +11,6 @@ async fn dispatch_submissions(statuses: Vec<u16>, rounds: usize) -> (Value, usiz
     let updater = Updater::answering(statuses);
     let (origin, server) = peer_http_server(updater.router()).await;
     let directory = tempfile::tempdir().unwrap();
-    let game = fixture(vec![]).await;
     let mut cfg = config();
     let token = format!("SIRIUS_DISPATCH_TEST_{}", uuid::Uuid::new_v4().simple());
     std::env::set_var(&token, "dispatch-only-token");
@@ -32,7 +31,7 @@ async fn dispatch_submissions(statuses: Vec<u16>, rounds: usize) -> (Value, usiz
             require_publication: false,
         }],
     });
-    let mut worker = Worker::new(&cfg, client(&game, cfg.clone())).unwrap();
+    let mut worker = Worker::new(&cfg, Box::new(NoSnapshots)).unwrap();
     worker
         .observe(&crate::resources::ResourceSnapshot {
             schema_version: 2,

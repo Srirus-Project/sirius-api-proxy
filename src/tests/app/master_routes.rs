@@ -3,7 +3,7 @@
 use crate::{
     api,
     tests::support::{
-        body, client, config, fixture, master_fixture, registry_fixture, registry_scope,
+        api_region, body, config, fixture, master_fixture, registry_fixture, registry_scope,
         standalone_registry_config, unpack_master_bundle, BUNDLE_TEST_LOCK,
     },
 };
@@ -40,7 +40,7 @@ async fn master_history_reports_resource_version() {
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(client(&f, cfg), "api".into(), "internal".into());
+    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
     let response = app
         .oneshot(
             Request::get("/api/v1/master-data/history")
@@ -81,7 +81,7 @@ async fn master_bundle_file_http_auth_pinned_hash_conditional_and_corruption() {
     let game = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(source.clone());
-    let proxy = api::router(client(&game, cfg), "owner-read".into(), "admin".into());
+    let proxy = api::router(api_region(&game, cfg), "owner-read".into(), "admin".into());
     let standalone = standalone_registry_config(source.clone())
         .prepare()
         .unwrap()

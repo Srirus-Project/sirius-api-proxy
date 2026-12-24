@@ -1,7 +1,7 @@
 //! A game service that synchronizes from the registry.
 
 use crate::{
-    client::GameClient,
+    region_runtime::publication_hub,
     tests::support::{
         compression_on, decoded, large_registry_fixture, master_database_config, master_fixture,
         master_sync_config, negotiated, peer_http_server, registry_fixture, registry_owner_config,
@@ -76,11 +76,8 @@ async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
     let (origin, server) = peer_http_server(app.clone()).await;
     let consumer = tempfile::tempdir().unwrap();
     let consumer_config = master_sync_config(origin, consumer.path().join("master"));
-    let sync = crate::master_sync::Syncer::new(
-        &consumer_config,
-        GameClient::new(consumer_config.clone()).unwrap(),
-    )
-    .unwrap();
+    let sync = crate::master_sync::Syncer::new(&consumer_config, publication_hub(&consumer_config))
+        .unwrap();
     assert_eq!(sync.update_once().await.unwrap()["action"], "updated");
     assert_eq!(sync.update_once().await.unwrap()["action"], "unchanged");
     let (mut next, decoder, _) = master_fixture();
@@ -282,7 +279,7 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
     let consumer = tempfile::tempdir().unwrap();
     let mut cc = master_sync_config(origin, consumer.path().join("master"));
     cc.environment = cfg.scope.environment.clone();
-    let sync = crate::master_sync::Syncer::new(&cc, GameClient::new(cc.clone()).unwrap()).unwrap();
+    let sync = crate::master_sync::Syncer::new(&cc, publication_hub(&cc)).unwrap();
     assert_eq!(sync.update_once().await.unwrap()["action"], "updated");
     assert_eq!(sync.update_once().await.unwrap()["action"], "unchanged");
     let key = serde_json::to_string(&cfg.scope).unwrap();
@@ -375,11 +372,8 @@ async fn standalone_registry_compression_public_only() {
     let (origin, server) = peer_http_server(app).await;
     let consumer = tempfile::tempdir().unwrap();
     let consumer_config = master_sync_config(origin, consumer.path().join("master"));
-    let sync = crate::master_sync::Syncer::new(
-        &consumer_config,
-        GameClient::new(consumer_config.clone()).unwrap(),
-    )
-    .unwrap();
+    let sync = crate::master_sync::Syncer::new(&consumer_config, publication_hub(&consumer_config))
+        .unwrap();
     assert_eq!(sync.update_once().await.unwrap()["action"], "updated");
     assert_eq!(
         crate::master::read_current(&consumer.path().join("master"), Some("MasterFixture"))

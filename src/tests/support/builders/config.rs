@@ -1,7 +1,11 @@
-//! Regional configurations, accounts and clients.
+//! Regional configurations, accounts, clients and what is built around a client.
 
-use crate::{client::GameClient, config::Config, error::AppError, tests::support::Fixture};
+use crate::{
+    client::GameClient, config::Config, error::AppError, region_runtime::RegionRuntime,
+    tests::support::Fixture,
+};
 use serde_json::{json, Value};
+use sirius_internal::{executor::LocalExecutor, peer::Operation};
 use sirius_testkit::env::TempEnv;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -49,6 +53,27 @@ pub(crate) fn config() -> Config {
 pub(crate) fn client(f: &Fixture, mut cfg: Config) -> Arc<GameClient> {
     cfg.endpoint = f.url.clone();
     GameClient::for_test(cfg)
+}
+
+/// What the API serves for a region with the client of [`client`].
+pub(crate) fn api_region(f: &Fixture, cfg: Config) -> Arc<RegionRuntime> {
+    region_around(&cfg, client(f, cfg.clone()))
+}
+/// The same for a region that contacts no game in the test.
+pub(crate) fn idle_region(cfg: &Config) -> Arc<RegionRuntime> {
+    region_around(cfg, GameClient::new(cfg.clone()).unwrap())
+}
+/// The same around a client that the test uses on its own, too.
+pub(crate) fn region_around(cfg: &Config, client: Arc<GameClient>) -> Arc<RegionRuntime> {
+    RegionRuntime::new(cfg, client).unwrap()
+}
+
+/// A public read on this node, as a region without routing makes it.
+pub(crate) async fn public_call(
+    c: &Arc<GameClient>,
+    operation: Operation,
+) -> Result<Value, AppError> {
+    c.clone().run(&operation, None).await
 }
 
 pub(crate) fn account_config() -> Config {

@@ -6,7 +6,7 @@ use crate::{
     config::Config,
     region::Region,
     tests::support::{
-        client, config, fixture, get_json, global_snapshot_config, global_version_reply,
+        api_region, config, fixture, get_json, global_snapshot_config, global_version_reply,
         pool_config, regional_config, routing_target, Reply,
     },
 };
@@ -20,7 +20,7 @@ const RECORD: &str = "status-service.json";
 /// The answer of a client with this configuration. Only the version call contacts a game.
 async fn answer(cfg: Config, path: &str, replies: Vec<Reply>) -> Value {
     let game = fixture(replies).await;
-    let app = api::router(client(&game, cfg), "api".into(), "internal".into());
+    let app = api::router(api_region(&game, cfg), "api".into(), "internal".into());
     let token = if path.starts_with("/internal") {
         "internal"
     } else {
@@ -56,7 +56,7 @@ async fn region_documents_keep_their_bytes() {
     let recorded = recorded_json(RECORD);
     for region in [Region::Jp, Region::En] {
         let app = api::router(
-            client(&game, regional_config(region)),
+            api_region(&game, regional_config(region)),
             "api".into(),
             "internal".into(),
         );

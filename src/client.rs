@@ -17,10 +17,15 @@ use hyper_util::{
 use serde_json::{json, Value};
 pub use sirius_core::rpc::*;
 use sirius_core::{
-    digest::digest, names::safe_version, secret::secret, single_flight::SingleFlight,
+    digest::digest, future::BoxFuture, names::safe_version, secret::secret,
+    single_flight::SingleFlight,
 };
 pub use sirius_internal::observation::Observation;
-use sirius_internal::{hint::UpdateHint, peer, snapshot::ResourceSnapshot};
+use sirius_internal::{
+    executor::LocalExecutor,
+    peer::{Identity, Operation, CONTRACT_VERSION},
+    snapshot::ResourceSnapshot,
+};
 use sirius_net::{authorization::CdnAuthorization, proxy::http_proxy};
 use std::{
     collections::BTreeMap,
@@ -35,12 +40,7 @@ use crate::{
 };
 
 struct State {
-    master_git: Value,
-    master_database: Value,
-    master_update: Value,
     observation: Observation,
-    /// Master data version and asset version taken together from one VERSION response.
-    master_pair: Option<(String, Option<String>)>,
     snapshot: Option<ResourceSnapshot>,
     snapshot_stale: bool,
     cdn_root: String,
@@ -61,6 +61,8 @@ struct State {
     /// `CLIENT_UPDATE_REQUIRED` was logged and no gRPC success has been seen since.
     client_update_required: bool,
 }
+/// `x-sirius-error-code` of every call while the game is under maintenance.
+const UNDER_MAINTENANCE: &str = "UNDER_MAINTENANCE";
 /// Wait between Master version refreshes that failed or did not change the version.
 const VERSION_RETRY: Duration = Duration::from_secs(30);
 /// Outcome of the response-cache lookup that runs before admission.
@@ -83,15 +85,50 @@ enum VersionNeed {
         wait: bool,
     },
 }
+/// The Master data that the game announced in one VERSION answer. What other calls observe after
+/// that answer does not get into it, so calls that fail at the same time do not matter.
+///
+/// Deliberately not Debug or Serialize: this holds a CDN password.
+pub struct AnnouncedMaster {
+    /// Safe as a path component.
+    pub version: String,
+    /// Asset version of the same answer, when the game reported one.
+    pub resource_version: Option<String>,
+    pub cdn_root: String,
+    /// The configured password of that root, unless the game announced another one.
+    pub cdn_password: Option<String>,
+}
+/// What a VERSION answer says beside its body.
+#[derive(Clone)]
+struct Announcement {
+    version: String,
+    resource_version: Option<String>,
+    cdn: Cdn,
+    maintenance: bool,
+}
+/// The CDN as of one answer. What its headers leave out is as earlier answers announced it.
+#[derive(Clone)]
+struct Cdn {
+    root: String,
+    credential_valid: bool,
+}
+/// The outcome of a call. Identical calls at the same time share it.
+#[derive(Clone)]
+struct Answer {
+    value: Value,
+    /// Only for VERSION.
+    announcement: Option<Announcement>,
+}
+impl From<Value> for Answer {
+    fn from(value: Value) -> Self {
+        Self {
+            value,
+            announcement: None,
+        }
+    }
+}
 
 pub struct GameClient {
-    master_sync_wake: tokio::sync::Notify,
-    master_git_wake: tokio::sync::Notify,
-    master_database_wake: tokio::sync::Notify,
-    master_database_reader: Option<crate::master_database::Reader>,
-    client_auth: Option<crate::client_auth::Authenticator>,
-    master_publication_wake: tokio::sync::Notify,
-    node_routing: Option<crate::node_routing::Router>,
     config: Config,
     http: Client<crate::transport::TlsConnector, Full<Bytes>>,
     protocol: RwLock<Arc<ProtocolBundle>>,
@@ -101,8 +138,8 @@ pub struct GameClient {
     state: Mutex<State>,
     /// Anonymous call slots while `session_lock` is true (accounts use their own lock).
     anonymous_calls: tokio::sync::Semaphore,
-    /// Shared executions of identical in-flight public reads (see `coalesces`).
-    flights: SingleFlight<Result<Arc<Value>, AppError>>,
+    /// Shared executions of identical in-flight public reads (see `shares_execution`).
+    flights: SingleFlight<Result<Arc<Answer>, AppError>>,
     protocol_calls: AsyncRwLock<()>,
     bootstrap_lock: Mutex<()>,
     timeout: Duration,
@@ -118,8 +155,6 @@ pub struct GameClient {
     path: PathHealth,
     /// Global: health of the SDK login path (present with `sdk`).
     sdk_path: Option<PathHealth>,
-    /// Master table read admission, shared by every region of the process.
-    table_reads: crate::master_admission::Gate,
     /// Global SDK sessions, shared by every region of the deployment.
     sdk_sessions: Arc<crate::sdk_session::SdkSessions>,
     /// SDK origins that were accepted at the start; account reloads check against the same.
@@ -138,6 +173,15 @@ struct UpstreamAttempt<'a> {
     outcome: Option<Option<Outcome>>,
     /// The response's `x-sirius-error-code` (only `[A-Z0-9_]`).
     code: Option<String>,
+    announcement: Option<Announcement>,
+}
+/// The end of one attempt.
+struct Exchange {
+    result: Result<Value, AppError>,
+    /// The response's `x-sirius-error-code` (only `[A-Z0-9_]`).
+    code: Option<String>,
+    /// Only for a successful VERSION.
+    announcement: Option<Announcement>,
 }
 impl UpstreamAttempt<'_> {
     fn fault(&mut self, error: &AppError) {
@@ -241,11 +285,7 @@ impl GameClient {
             .filter_map(|(root, name)| secret(name).ok().map(|s| (root.clone(), s)))
             .collect::<BTreeMap<_, _>>();
         let state = State {
-            master_database: json!({"status": if config.master_database.is_some() {"pending"} else {"disabled"}}),
-            master_git: json!({"status": if config.master_git.is_some() {"pending"} else {"disabled"}}),
-            master_update: json!({"status": if config.master_update.is_some() || config.master_sync.is_some() {"pending"} else {"disabled"}}),
             observation: Observation::default(),
-            master_pair: None,
             snapshot: None,
             snapshot_stale: true,
             cdn_root: config.default_cdn_root.clone(),
@@ -267,32 +307,7 @@ impl GameClient {
         let inflight = tokio::sync::Semaphore::new(config.upstream.max_inflight);
         let anonymous_calls = tokio::sync::Semaphore::new(config.upstream.anonymous_slots());
         let response_cache = crate::response_cache::Cache::new(config.response_cache.clone())?;
-        let node_routing = config
-            .node_routing
-            .clone()
-            .map(|routing| crate::node_routing::Router::new(routing, config.region))
-            .transpose()?;
-        let client_auth = config
-            .client_auth
-            .as_ref()
-            .map(|auth| {
-                let protected = crate::master_notify::protected_tokens(&[&config]);
-                crate::client_auth::Authenticator::new(auth, config.region, &protected)
-            })
-            .transpose()?;
         Ok(Arc::new(Self {
-            client_auth,
-            master_sync_wake: tokio::sync::Notify::new(),
-            master_publication_wake: tokio::sync::Notify::new(),
-            master_git_wake: tokio::sync::Notify::new(),
-            master_database_wake: tokio::sync::Notify::new(),
-            master_database_reader: config
-                .master_database
-                .as_ref()
-                .map(|c| crate::master_database::Reader::new(&c.connection))
-                .transpose()
-                .map_err(|_| AppError::Config("invalid Master database read configuration"))?,
-            node_routing,
             config,
             http,
             accounts: std::sync::Mutex::new(accounts),
@@ -312,16 +327,9 @@ impl GameClient {
             sdk,
             path,
             sdk_path,
-            table_reads: crate::master_admission::Gate::tables(),
             sdk_sessions,
             origins,
         }))
-    }
-    pub(crate) fn table_reads(&self) -> &crate::master_admission::Gate {
-        &self.table_reads
-    }
-    pub(crate) fn client_auth(&self) -> Option<&crate::client_auth::Authenticator> {
-        self.client_auth.as_ref()
     }
     #[cfg(test)]
     pub(crate) fn for_test(config: Config) -> Arc<Self> {
@@ -345,10 +353,6 @@ impl GameClient {
     #[cfg(test)]
     pub(crate) fn set_test_timeout(client: &mut Arc<Self>, duration: Duration) {
         Arc::get_mut(client).unwrap().timeout = duration;
-    }
-    #[cfg(test)]
-    pub(crate) fn set_test_table_gate(client: &mut Arc<Self>, gate: crate::master_admission::Gate) {
-        Arc::get_mut(client).unwrap().table_reads = gate;
     }
     /// Moves the version freshness deadline and the refresh retry window `by` into the past.
     #[cfg(test)]
@@ -411,7 +415,6 @@ impl GameClient {
             .write()
             .map_err(|_| AppError::ProtocolDefinition)? = Arc::new(candidate);
         state.observation = Observation::default();
-        state.master_pair = None;
         state.global_version = None;
         state.version_fresh_until = None;
         state.version_suspect = false;
@@ -431,114 +434,36 @@ impl GameClient {
     pub fn environment(&self) -> &str {
         &self.config.environment
     }
-    pub(crate) fn request_master_sync(&self, hint: &UpdateHint) -> Result<(), AppError> {
-        if self.config.master_sync.is_none() {
-            return Err(AppError::MasterUnavailable);
-        }
-        if hint.scope.region != self.config.region
-            || hint.scope.environment != self.config.environment
-            || hint.scope.platform != self.config.platform()
-            || hint.content_sha256.len() != 64
-            || !hint.content_sha256.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(AppError::InvalidRequest);
-        }
-        // Notify retains at most one pending permit: bursts cannot create unbounded jobs.
-        self.master_sync_wake.notify_one();
-        Ok(())
-    }
-    pub(crate) async fn master_sync_notified(&self) {
-        self.master_sync_wake.notified().await;
-    }
-    pub fn master_directory(&self) -> Option<&std::path::Path> {
-        self.config.master_directory.as_deref()
-    }
     pub async fn observation(&self) -> Observation {
         self.state.lock().await.observation.clone()
     }
-    pub async fn master_update_status(&self) -> Value {
-        self.state.lock().await.master_update.clone()
-    }
-    pub(crate) fn master_database_reader(&self) -> Option<&crate::master_database::Reader> {
-        self.master_database_reader.as_ref()
-    }
-    pub async fn master_database_status(&self) -> Value {
-        self.state.lock().await.master_database.clone()
-    }
-    pub(crate) async fn record_master_database(&self, value: Value) {
-        self.state.lock().await.master_database = value;
-    }
-    pub(crate) async fn master_database_notified(&self) {
-        self.master_database_wake.notified().await;
-    }
-    pub async fn master_git_status(&self) -> Value {
-        self.state.lock().await.master_git.clone()
-    }
-    pub(crate) async fn record_master_git(&self, value: Value) {
-        self.state.lock().await.master_git = value;
-    }
-    pub(crate) async fn master_git_notified(&self) {
-        self.master_git_wake.notified().await;
-    }
-    pub(crate) async fn master_publication_notified(&self) {
-        self.master_publication_wake.notified().await;
-    }
-    pub(crate) async fn record_master_update(&self, value: Value) {
-        let published = value["status"] == "ready" && value["result"]["action"] == "updated";
-        self.state.lock().await.master_update = value;
-        if published {
-            self.master_publication_wake.notify_one();
-            self.master_git_wake.notify_one();
-            self.master_database_wake.notify_one();
+    /// Asks the game for its Master data. The answer may be shared with identical calls, but what
+    /// other calls observe in the meantime is left out.
+    pub async fn announced_master(self: &Arc<Self>) -> Result<AnnouncedMaster, AppError> {
+        let answer = self
+            .call_selected(VERSION, json!({}), None, None, None)
+            .await?;
+        let announced = answer.announcement.ok_or(AppError::MasterUnavailable)?;
+        // The game can say so in a successful answer, too.
+        if announced.maintenance {
+            return Err(AppError::Maintenance(0));
         }
-    }
-    pub(crate) async fn refresh_master_target(
-        self: &Arc<Self>,
-    ) -> Result<crate::master_update::MasterTarget, AppError> {
-        self.call(VERSION, json!({})).await?;
-        let state = self.state.lock().await;
-        // Both versions come from the same VERSION response; never pair a master version
-        // with an asset version from another observation.
-        let (version, resource_version) = state
-            .master_pair
-            .as_ref()
-            .filter(|(v, _)| safe_version(v))
-            .ok_or(AppError::MasterUnavailable)?;
-        if state.observation.grpc_status != Some(0) || state.observation.maintenance {
+        if !safe_version(&announced.version) {
             return Err(AppError::MasterUnavailable);
         }
-        let anonymous = self
-            .config
-            .master_update
-            .as_ref()
-            .is_some_and(|u| u.cdn_authorization == CdnAuthorization::None);
-        let password = if anonymous {
-            // Anonymous access applies only to the configured Global root without a
-            // credential reference; a server-announced different root is never followed.
-            if !self.config.region.master_supported()
-                || !self.config.region.family().allows_anonymous_cdn()
-                || state.cdn_root != self.config.default_cdn_root
-                || self.config.cdn_credential_env.contains_key(&state.cdn_root)
-            {
-                return Err(AppError::MasterUnavailable);
-            }
-            None
-        } else {
-            if !state.credential_valid {
-                return Err(AppError::MasterUnavailable);
-            }
-            Some(
-                self.cdn_secrets
-                    .get(&state.cdn_root)
-                    .ok_or(AppError::MasterUnavailable)?
-                    .clone(),
-            )
-        };
-        Ok(crate::master_update::MasterTarget {
-            version: version.clone(),
-            resource_version: resource_version.clone(),
-            root: state.cdn_root.clone(),
-            password,
+        let Cdn {
+            root,
+            credential_valid,
+        } = announced.cdn;
+        Ok(AnnouncedMaster {
+            version: announced.version,
+            resource_version: announced.resource_version,
+            cdn_password: self
+                .cdn_secrets
+                .get(&root)
+                .filter(|_| credential_valid)
+                .cloned(),
+            cdn_root: root,
         })
     }
     pub async fn refresh_resource_snapshot(self: &Arc<Self>) -> Result<ResourceSnapshot, AppError> {
@@ -718,54 +643,9 @@ impl GameClient {
         }
         self.account_status()
     }
-    pub fn node_status(&self) -> Value {
-        self.node_routing
-            .as_ref()
-            .map_or_else(|| json!({"enabled":false}), |router| router.status())
-    }
-    pub async fn public_query(
-        self: &Arc<Self>,
-        operation: peer::Operation,
-    ) -> crate::node_routing::Execution {
-        if let Some(router) = &self.node_routing {
-            return router.call(self, operation).await;
-        }
-        let result = match operation.rpc() {
-            Ok((route, input)) => self.call(route, input).await,
-            Err(e) => Err(e),
-        };
-        crate::node_routing::Execution {
-            result,
-            observation: self.observation().await,
-        }
-    }
-    pub async fn public_call(
-        self: &Arc<Self>,
-        operation: peer::Operation,
-    ) -> Result<Value, AppError> {
-        self.public_query(operation).await.result
-    }
-    pub fn peer_identity(&self) -> Result<peer::Identity, AppError> {
-        Ok(peer::Identity {
-            contract_version: peer::CONTRACT_VERSION,
-            region: self.region(),
-            environment: self.environment().into(),
-            platform: self.platform(),
-            client_version: self.config.client_version.clone(),
-            protocol_sha256: self.protocol_status()?.sha256,
-        })
-    }
-    pub(crate) async fn call_peer(
-        self: &Arc<Self>,
-        route: &str,
-        input: Value,
-        expected_protocol: &str,
-    ) -> Result<Value, AppError> {
-        self.call_selected(route, input, None, None, Some(expected_protocol))
-            .await
-    }
     pub async fn call(self: &Arc<Self>, route: &str, input: Value) -> Result<Value, AppError> {
-        self.call_selected(route, input, None, None, None).await
+        let answer = self.call_selected(route, input, None, None, None).await?;
+        Ok(answer.value)
     }
     pub async fn call_account(
         self: &Arc<Self>,
@@ -775,8 +655,10 @@ impl GameClient {
         if !matches!(route, WHOAMI | PLAYER_DATA) {
             return Err(AppError::InvalidRequest);
         }
-        self.call_selected(route, json!({}), Some(name), None, None)
-            .await
+        let answer = self
+            .call_selected(route, json!({}), Some(name), None, None)
+            .await?;
+        Ok(answer.value)
     }
     fn call_selected<'a>(
         self: &'a Arc<Self>,
@@ -785,8 +667,7 @@ impl GameClient {
         name: Option<&'a str>,
         refresh_key: Option<String>,
         expected_protocol: Option<&'a str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, AppError>> + Send + 'a>>
-    {
+    ) -> BoxFuture<'a, Result<Answer, AppError>> {
         Box::pin(async move {
             if !ROUTES.contains(&route) && route != SERVER_LIST {
                 return Err(AppError::InvalidRequest);
@@ -807,7 +688,7 @@ impl GameClient {
                     .cached_before_admission(route, &input, expected_protocol, deadline)
                     .await
                 {
-                    Precheck::Hit(value) => return Ok(value),
+                    Precheck::Hit(value) => return Ok(value.into()),
                     Precheck::Miss(key) => checked = Some(key),
                     Precheck::Skipped => {}
                 }
@@ -815,7 +696,7 @@ impl GameClient {
             // Identical public reads share one execution, before admission, the protocol barrier
             // and account selection, so a joined caller holds none of them. Named-account and
             // cache-refresh calls always run on their own.
-            if name.is_none() && refresh_key.is_none() && self.coalesces(route) {
+            if name.is_none() && refresh_key.is_none() && self.shares_execution(route) {
                 let key = self.flight_key(route, &input, expected_protocol)?;
                 return self
                     .flights
@@ -832,13 +713,13 @@ impl GameClient {
                             )
                             .await;
                         // A shared outcome never carries account-relative ranking fields.
-                        if let Ok(value) = &mut result {
-                            strip_account_fields(route, value);
+                        if let Ok(answer) = &mut result {
+                            strip_account_fields(route, &mut answer.value);
                         }
                         result.map(Arc::new)
                     })
                     .await
-                    .map(|value| Value::clone(&value));
+                    .map(|answer| Answer::clone(&answer));
             }
             self.call_admitted(
                 route,
@@ -854,7 +735,7 @@ impl GameClient {
     }
     /// Public reads that share one execution among identical concurrent callers. Rankings spend
     /// a game account, so they join only with `upstream.coalesce_public_reads`.
-    pub(crate) fn coalesces(&self, route: &str) -> bool {
+    fn shares_execution(&self, route: &str) -> bool {
         match route {
             VERSION | SERVER_LIST | ANNOUNCEMENTS | ANNOUNCEMENT => true,
             EVENT_RANKING | MUSIC_RANKING | CHALLENGE_RANKING => {
@@ -1031,7 +912,7 @@ impl GameClient {
         expected_protocol: Option<&str>,
         checked: Option<String>,
         deadline: tokio::time::Instant,
-    ) -> Result<Value, AppError> {
+    ) -> Result<Answer, AppError> {
         let family = self.config.region.family();
         let identity_only = family.logs_in_through_sdk() && route == WHOAMI;
         let result = async {
@@ -1106,16 +987,16 @@ impl GameClient {
                                     account.map(|a| a.name.clone()),
                                 );
                             }
-                            return Ok(cached.value);
+                            return Ok(cached.value.into());
                         }
                     } else if let Some(value) = self.read_cached(key, route, deadline).await {
-                        return Ok(value);
+                        return Ok(value.into());
                     }
                 }
                 let _fill = if let Some(key) = &cache_key {
                     let guard = self.response_cache.fill_guard(key).await;
                     if let Some(value) = self.read_cached(key, route, deadline).await {
-                        return Ok(value);
+                        return Ok(value.into());
                     }
                     Some(guard)
                 } else {
@@ -1166,49 +1047,46 @@ impl GameClient {
                 };
                 if identity_only {
                     let auth = auth.ok_or(AppError::AccountUnavailable)?;
-                    return Ok(json!({ "playerId": auth.player_id }));
+                    return Ok(json!({ "playerId": auth.player_id }).into());
                 }
                 account_attempted = authenticated(route);
                 if route == PLAYER_DATA && family.answers_whoami() {
                     // The identity check reports its own application code, so a version signal
                     // on it does not count against the account.
-                    let (checked, code) = self
+                    let Exchange { result, code, .. } = self
                         .execute_once(&protocol, WHOAMI, json!({}), auth.as_ref(), deadline)
                         .await;
-                    if let Err(error) = checked {
-                        let failed = Err(error);
+                    if let Err(error) = result {
                         if let Some(lease) = &lease {
-                            self.report_lease(lease, &failed, code.as_deref());
+                            self.report_lease(lease, &Err(error.clone()), code.as_deref());
                         }
                         account_attempted = false;
-                        return failed;
+                        return Err(error);
                     }
                 }
-                let (response, code) = if authenticated(route) {
+                let answered = if authenticated(route) {
                     // Authenticated reads are never replayed.
-                    let (response, code) = self
+                    let mut answered = self
                         .execute_once(&protocol, route, input, auth.as_ref(), deadline)
                         .await;
-                    if target_not_found(family, route, &response, code.as_deref()) {
+                    let code = answered.code.as_deref();
+                    if target_not_found(family, route, &answered.result, code) {
                         // The session worked; the looked-up player does not exist on this
                         // server (on Global including players of another region).
-                        (Err(AppError::NotFound), None)
-                    } else {
-                        (response, code)
+                        answered.result = Err(AppError::NotFound);
+                        answered.code = None;
                     }
+                    answered
                 } else {
-                    (
-                        self.execute(&protocol, route, input, None, deadline).await,
-                        None,
-                    )
+                    self.execute(&protocol, route, input, None, deadline).await
                 };
                 if account_attempted {
                     if let Some(lease) = &lease {
-                        self.report_lease(lease, &response, code.as_deref());
+                        self.report_lease(lease, &answered.result, answered.code.as_deref());
                     }
                     account_attempted = false;
                 }
-                let mut value = response?;
+                let mut value = answered.result?;
                 if let Some(key) = cache_key {
                     // Account-relative ranking fields must never enter shared response storage.
                     strip_account_fields(route, &mut value);
@@ -1220,13 +1098,17 @@ impl GameClient {
                     )
                     .await;
                 }
-                Ok(value)
+                Ok(Answer {
+                    value,
+                    announcement: answered.announcement,
+                })
             })
             .await
             .unwrap_or(Err(AppError::Timeout));
+            // Only the deadline leaves an attempt unreported.
             if account_attempted {
-                if let Some(lease) = &lease {
-                    self.report_lease(lease, &result, None);
+                if let (Some(lease), Err(error)) = (&lease, &result) {
+                    self.report_lease(lease, &Err(error.clone()), None);
                 }
             }
             result
@@ -1302,6 +1184,7 @@ impl GameClient {
                 self.admit_path(ticket)?;
                 self.execute(protocol, VERSION, json!({}), None, deadline)
                     .await
+                    .result
                     .map(drop)
             }
             VersionNeed::Refresh { .. } => {
@@ -1316,7 +1199,7 @@ impl GameClient {
                     self.execute(protocol, VERSION, json!({}), None, until),
                 )
                 .await
-                .unwrap_or(Err(AppError::Timeout));
+                .map_or(Err(AppError::Timeout), |answered| answered.result);
                 if let Err(error) = refreshed {
                     self.state.lock().await.version_retry_at =
                         Some(tokio::time::Instant::now() + VERSION_RETRY);
@@ -1356,6 +1239,7 @@ impl GameClient {
             sent: true,
             outcome: None,
             code: None,
+            announcement: None,
         };
         let outcome = tokio::time::timeout_at(deadline, sdk.cache_login(&g.identity.device, &base))
             .await
@@ -1555,7 +1439,7 @@ impl GameClient {
             credential: String::new(),
             bid: Some(sdk_account.uid.clone()),
         };
-        let (result, code) = self
+        let Exchange { result, code, .. } = self
             .execute_once(protocol, PLAYER_LOGIN, request, Some(&login_auth), deadline)
             .await;
         let session = match &result {
@@ -1660,7 +1544,7 @@ impl GameClient {
             },
         });
         if show_player_id {
-            summary["player_id"] = identity["playerId"].clone();
+            summary["player_id"] = identity.value["playerId"].clone();
         }
         Ok(summary)
     }
@@ -1727,7 +1611,7 @@ impl GameClient {
         input: Value,
         auth: Option<&Auth>,
         deadline: tokio::time::Instant,
-    ) -> Result<Value, AppError> {
+    ) -> Exchange {
         let attempts = if matches!(route, VERSION | ANNOUNCEMENTS | ANNOUNCEMENT | SERVER_LIST) {
             self.config.upstream.anonymous_attempts
         } else {
@@ -1735,17 +1619,20 @@ impl GameClient {
         };
         let mut attempt = 0;
         loop {
-            let (result, code) = self
+            let answered = self
                 .execute_once(protocol, route, input.clone(), auth, deadline)
                 .await;
             attempt += 1;
             // A version signal would repeat with the same headers; the next call refreshes.
             if attempt >= attempts
-                || !matches!(result, Err(AppError::Transport | AppError::Grpc(14)))
-                || version_signal(code.as_deref())
+                || !matches!(
+                    answered.result,
+                    Err(AppError::Transport | AppError::Grpc(14))
+                )
+                || version_signal(answered.code.as_deref())
                 || self.state.lock().await.observation.maintenance
             {
-                return result;
+                return answered;
             }
             // Keep retries inside the logical call's deadline, protocol generation and permit.
             let delay = self
@@ -1756,7 +1643,7 @@ impl GameClient {
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
     }
-    /// One unary call. Also returns the response's `x-sirius-error-code` (only `[A-Z0-9_]`).
+    /// One unary call.
     async fn execute_once(
         &self,
         protocol: &ProtocolBundle,
@@ -1764,7 +1651,7 @@ impl GameClient {
         input: Value,
         auth: Option<&Auth>,
         deadline: tokio::time::Instant,
-    ) -> (Result<Value, AppError>, Option<String>) {
+    ) -> Exchange {
         let mut attempt = UpstreamAttempt {
             client: self,
             sdk: false,
@@ -1773,11 +1660,16 @@ impl GameClient {
             sent: false,
             outcome: None,
             code: None,
+            announcement: None,
         };
         let result = self
             .execute_once_inner(protocol, route, input, auth, deadline, &mut attempt)
             .await;
-        (result, attempt.code.take())
+        Exchange {
+            result,
+            code: attempt.code.take(),
+            announcement: attempt.announcement.take(),
+        }
     }
     async fn execute_once_inner(
         &self,
@@ -1897,7 +1789,8 @@ impl GameClient {
             Some(14) if attempt.code.is_none() => Outcome::Fault(AppError::Grpc(14).code()),
             Some(_) => Outcome::Healthy,
         }));
-        self.observe(&metadata, status, master_version.as_deref())
+        let cdn = self
+            .observe(&metadata, status, master_version.as_deref())
             .await;
         if !http_ok || !content_ok {
             return Err(AppError::Protocol);
@@ -1905,7 +1798,7 @@ impl GameClient {
         let status = status.ok_or(AppError::Protocol)?;
         if status != 0 {
             // Maintenance is a game-wide state, not an account or node fault (503, no retry).
-            if attempt.code.as_deref() == Some("UNDER_MAINTENANCE") {
+            if attempt.code.as_deref() == Some(UNDER_MAINTENANCE) {
                 return Err(AppError::Maintenance(status));
             }
             return Err(AppError::Grpc(status));
@@ -1988,20 +1881,31 @@ impl GameClient {
                 state.snapshot_stale = true;
             }
             state.observation.resource_version = body_resource;
-            state.master_pair = Some((version.to_string(), asset));
+            attempt.announcement = Some(Announcement {
+                version: version.to_string(),
+                resource_version: asset,
+                cdn,
+                maintenance: attempt.code.as_deref() == Some(UNDER_MAINTENANCE),
+            });
         }
         self.promote_snapshot(&metadata, &protocol.status.version)
             .await;
         Ok(value)
     }
     /// Records a gRPC answer; `sent_version` is the `x-master-version` the request carried.
-    async fn observe(&self, md: &HeaderMap, status: Option<u16>, sent_version: Option<&str>) {
+    /// Returns the CDN as of this answer.
+    async fn observe(
+        &self,
+        md: &HeaderMap,
+        status: Option<u16>,
+        sent_version: Option<&str>,
+    ) -> Cdn {
         let mut s = self.state.lock().await;
         s.observation.observed_at = Some(Utc::now());
         s.observation.grpc_status = status;
         s.observation.application_code = application_code(md);
         s.observation.maintenance =
-            s.observation.application_code.as_deref() == Some("UNDER_MAINTENANCE");
+            s.observation.application_code.as_deref() == Some(UNDER_MAINTENANCE);
         let region = self.config.region.name();
         match s.observation.application_code.as_deref() {
             // Only a mismatch for the version still in use: a late answer to a replaced header
@@ -2053,6 +1957,10 @@ impl GameClient {
             if !s.credential_valid {
                 s.snapshot_stale = true;
             }
+        }
+        Cdn {
+            root: s.cdn_root.clone(),
+            credential_valid: s.credential_valid,
         }
     }
     /// Builds the Global (schema 3) snapshot for the latest VERSION observation. The catalog
@@ -2228,6 +2136,45 @@ impl GameClient {
             cdn_authorization: None,
         });
         s.snapshot_stale = false;
+    }
+}
+/// Executes the operations of the peer contract, for this node and for its peers.
+impl LocalExecutor for GameClient {
+    fn identity(&self) -> Result<Identity, AppError> {
+        Ok(Identity {
+            contract_version: CONTRACT_VERSION,
+            region: self.region(),
+            environment: self.environment().into(),
+            platform: self.platform(),
+            client_version: self.config.client_version.clone(),
+            protocol_sha256: self.protocol_status()?.sha256,
+        })
+    }
+    fn protocol_generation(&self) -> Result<u64, AppError> {
+        Ok(self.protocol_status()?.generation)
+    }
+    fn supports(&self, operation: &Operation) -> bool {
+        self.supported_routes().contains(&operation.route())
+    }
+    fn coalesces(&self, operation: &Operation) -> bool {
+        self.shares_execution(operation.route())
+    }
+    fn observation(&self) -> BoxFuture<'_, Observation> {
+        Box::pin(self.observation())
+    }
+    fn run(
+        self: Arc<Self>,
+        operation: &Operation,
+        protocol_sha256: Option<String>,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        let rpc = operation.rpc();
+        Box::pin(async move {
+            let (route, input) = rpc?;
+            let answer = self
+                .call_selected(route, input, None, None, protocol_sha256.as_deref())
+                .await?;
+            Ok(answer.value)
+        })
     }
 }
 /// `x-sirius-error-code` when it is a bounded `[A-Z0-9_]` code; anything else is ignored.

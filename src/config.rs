@@ -3,6 +3,7 @@ use serde::Deserialize;
 use sirius_core::{
     family::Family,
     names::{cdn_root, https_root},
+    scope::Scope,
 };
 pub use sirius_net::authorization::CdnAuthorization;
 use sirius_net::download::Network;
@@ -258,6 +259,14 @@ fn default_catalog_hash_ttl() -> u64 {
 impl Config {
     pub fn platform(&self) -> crate::region::Platform {
         self.platform.unwrap_or(self.region.default_platform())
+    }
+    /// What the Master data of this region belongs to.
+    pub(crate) fn scope(&self) -> Scope {
+        Scope {
+            region: self.region,
+            environment: self.environment.clone(),
+            platform: self.platform(),
+        }
     }
     pub fn protocol_path(&self) -> std::path::PathBuf {
         match self.region.family() {

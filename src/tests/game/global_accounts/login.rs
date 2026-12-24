@@ -8,7 +8,7 @@ use crate::{
     tests::support::{
         config, count,
         global::{env, global_pool, status},
-        paths,
+        paths, public_call,
         sdk::{ACCESS_KEY, ID_TOKEN, REFRESHED_ID_TOKEN, UDID, UID, UNITY_ID},
     },
 };
@@ -238,9 +238,12 @@ async fn looked_up_player_not_found_keeps_the_session_and_answers_not_found() {
             .unwrap()
             .push_back((2, "PLAYER_NOT_FOUND"));
         assert!(matches!(
-            c.public_call(crate::peer::Operation::Profile {
-                profile_id: 99999999999
-            })
+            public_call(
+                &c,
+                crate::peer::Operation::Profile {
+                    profile_id: 99999999999
+                }
+            )
             .await,
             Err(AppError::NotFound)
         ));
@@ -260,9 +263,12 @@ async fn looked_up_player_not_found_keeps_the_session_and_answers_not_found() {
         .unwrap()
         .push_back((16, "TOKEN_ILLEGAL"));
     assert!(matches!(
-        c.public_call(crate::peer::Operation::Profile {
-            profile_id: 99999999999
-        })
+        public_call(
+            &c,
+            crate::peer::Operation::Profile {
+                profile_id: 99999999999
+            }
+        )
         .await,
         Err(AppError::Grpc(16))
     ));

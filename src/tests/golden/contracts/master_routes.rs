@@ -7,10 +7,10 @@
 use super::{assert_recorded, contract_scope, master_store};
 use crate::{
     api,
-    client::GameClient,
     master_admission::Gate,
+    region_runtime::RegionRuntime,
     tests::support::{
-        client, conditional_get, config, fixture, master_database_config,
+        api_region, conditional_get, config, fixture, master_database_config,
         standalone_registry_config, Fixture,
     },
 };
@@ -100,9 +100,9 @@ pub(super) async fn services(connection: crate::master_database::Config) -> Serv
         connection: connection.clone(),
         interval_seconds: 3600,
     });
-    let mut proxy = client(&game, cfg);
+    let mut proxy = api_region(&game, cfg);
     let api_gate = gate();
-    GameClient::set_test_table_gate(&mut proxy, api_gate.clone());
+    RegionRuntime::set_test_table_gate(&mut proxy, api_gate.clone());
     let app = crate::error::json_client_errors(api::router(proxy, "api".into(), "internal".into()));
     let api = |name, prefix| Routes {
         name,

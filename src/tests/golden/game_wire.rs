@@ -12,7 +12,7 @@ use crate::{
     peer::Operation,
     region::Region,
     tests::support::{
-        copy_tree, framed, global, global_version_reply, lf, master_version_reply,
+        copy_tree, framed, global, global_version_reply, lf, master_version_reply, public_call,
         sdk::{device, ACCESS_KEY, APP_KEY, ID_TOKEN, REFRESHED_ID_TOKEN, UID},
         signal_reply, single_account_config, whoami_reply, Reply,
     },
@@ -137,12 +137,12 @@ impl Recorder {
     /// The calls of both families. The second profile is refused for its Master version.
     async fn calls(mut self, client: &Arc<GameClient>, account: &str) -> Vec<Step> {
         for name in ["version, first call", "version, known already"] {
-            self.step(name, client.public_call(Operation::Version {}))
+            self.step(name, public_call(client, Operation::Version {}))
                 .await
                 .unwrap();
         }
         let servers = self
-            .step("server list", client.public_call(Operation::Servers {}))
+            .step("server list", public_call(client, Operation::Servers {}))
             .await;
         assert_eq!(servers.is_ok(), client.region().family() == Family::Global);
         // Beyond the integers that a JSON number keeps exactly.
@@ -182,7 +182,7 @@ impl Recorder {
                 },
             ),
         ] {
-            self.step(name, client.public_call(operation))
+            self.step(name, public_call(client, operation))
                 .await
                 .unwrap();
         }
@@ -194,11 +194,11 @@ impl Recorder {
         let refused = self
             .step(
                 "profile, refused with MASTER_VERSION_MISMATCH",
-                client.public_call(profile()),
+                public_call(client, profile()),
             )
             .await;
         assert!(refused.is_err());
-        self.step("profile after the refusal", client.public_call(profile()))
+        self.step("profile after the refusal", public_call(client, profile()))
             .await
             .unwrap();
         self.steps

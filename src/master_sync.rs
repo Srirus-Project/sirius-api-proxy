@@ -1,6 +1,5 @@
 //! Owner-to-consumer Master synchronization using pinned plaintext manifests.
 use crate::{
-    client::GameClient,
     error::AppError,
     master::{self, MasterError},
     master_registry::{self, PublishedManifest},
@@ -10,6 +9,7 @@ use serde_json::{json, Value};
 use sirius_core::{scope::Scope, secret::secret};
 pub use sirius_internal::hint::UpdateHint;
 use sirius_internal::paths;
+use sirius_master_pipeline::hub::PublicationHub;
 use sirius_net::{
     client::http_client,
     origin::Origin,
@@ -83,14 +83,15 @@ pub struct Syncer {
     root: reqwest::Url,
     scope: Scope,
     output: PathBuf,
-    game: Option<Arc<GameClient>>,
+    /// Absent for a registry owner, which reports its synchronization itself.
+    hub: Option<Arc<PublicationHub>>,
     gate: Mutex<()>,
     retention: Option<master_registry::Retention>,
 }
 impl Syncer {
     pub fn new(
         config: &crate::config::Config,
-        game: Arc<GameClient>,
+        hub: Arc<PublicationHub>,
     ) -> Result<Arc<Self>, AppError> {
         config.validate()?;
         let policy = config
@@ -99,16 +100,12 @@ impl Syncer {
             .ok_or(AppError::Config("Master sync is not configured"))?;
         Self::construct(
             policy,
-            Scope {
-                region: config.region,
-                environment: config.environment.clone(),
-                platform: config.platform(),
-            },
+            config.scope(),
             config
                 .master_directory
                 .clone()
                 .ok_or(AppError::Config("Master sync output is required"))?,
-            Some(game),
+            Some(hub),
             config.master_retention,
         )
     }
@@ -126,7 +123,7 @@ impl Syncer {
         policy: Config,
         scope: Scope,
         output: PathBuf,
-        game: Option<Arc<GameClient>>,
+        hub: Option<Arc<PublicationHub>>,
         retention: Option<master_registry::Retention>,
     ) -> Result<Arc<Self>, AppError> {
         policy.validate()?;
@@ -161,7 +158,7 @@ impl Syncer {
             root,
             scope,
             output,
-            game,
+            hub,
             gate: Mutex::new(()),
             retention,
         }))
@@ -202,9 +199,8 @@ impl Syncer {
             tokio::time::Instant::now() + Duration::from_secs(self.config.timeout_seconds);
         let mut result = tokio::time::timeout_at(deadline, async {
             let _gate = self.gate.lock().await;
-            if let Some(game) = &self.game {
-                game.record_master_update(json!({"mode":"sync","status":"running"}))
-                    .await;
+            if let Some(hub) = &self.hub {
+                hub.record_update(json!({"mode":"sync","status":"running"}));
             }
             self.update(deadline).await
         })
@@ -218,8 +214,8 @@ impl Syncer {
                 value["pruned_snapshots"] = json!(pruned);
             }
         }
-        if let Some(game) = &self.game {
-            game.record_master_update(match &result {Ok(v)=>json!({"mode":"sync","status":"ready","completed_at":chrono::Utc::now(),"result":v}),Err(e)=>json!({"mode":"sync","status":"failed","error":e.to_string()})}).await;
+        if let Some(hub) = &self.hub {
+            hub.record_update(match &result {Ok(v)=>json!({"mode":"sync","status":"ready","completed_at":chrono::Utc::now(),"result":v}),Err(e)=>json!({"mode":"sync","status":"failed","error":e.to_string()})});
         }
         result
     }
@@ -347,7 +343,7 @@ impl Syncer {
             }}
             tokio::select! {biased;
                 _=shutdown.changed()=>break,
-                _=async { match &self.game { Some(game)=>game.master_sync_notified().await, None=>std::future::pending().await } }=>{},
+                _=async { match &self.hub { Some(hub)=>hub.sync_requested().await, None=>std::future::pending().await } }=>{},
                 _=tokio::time::sleep(Duration::from_secs(self.config.interval_seconds))=>{}
             }
         }

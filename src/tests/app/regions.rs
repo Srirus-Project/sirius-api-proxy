@@ -11,6 +11,7 @@ use crate::{
 use http_body_util::BodyExt;
 use hyper::Request;
 use serde_json::{json, Value};
+use sirius_internal::executor::LocalExecutor;
 use std::collections::BTreeMap;
 use tower::ServiceExt;
 
@@ -361,7 +362,7 @@ async fn peer_executor_non_200_statuses_occur_only_before_dispatch() {
     let observed = peer_rejection_statuses(
         peer_executor_app(c.clone(), directory.path()),
         "peer",
-        c.peer_identity().unwrap(),
+        c.identity().unwrap(),
     )
     .await;
     // The constant and the executor cannot drift apart.
@@ -375,10 +376,7 @@ async fn peer_executor_non_200_statuses_occur_only_before_dispatch() {
     cfg.peer_token_env = Some(name);
     cfg.access_log = Some(access_log_config(directory.path().join("deployed.log")));
     cfg.http_compression = Some(crate::http_compression::Config { enabled: true });
-    let identity = GameClient::new(cfg.clone())
-        .unwrap()
-        .peer_identity()
-        .unwrap();
+    let identity = GameClient::new(cfg.clone()).unwrap().identity().unwrap();
     let app = crate::error::json_client_errors(
         DeploymentConfig::Single(Box::new(cfg))
             .prepare()

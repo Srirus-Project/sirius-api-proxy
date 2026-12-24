@@ -2,7 +2,7 @@
 
 use crate::{
     config::Config,
-    tests::support::{client, config, fixture, peer_http_server, Reply},
+    tests::support::{client, config, dispatch_worker, fixture, peer_http_server, Reply},
 };
 use http_body_util::BodyExt;
 use hyper::Request;
@@ -154,11 +154,10 @@ fn dispatch_status_counts(status: &Value, expected: Value) {
 
 #[tokio::test]
 async fn asset_dispatch_status_reports_pending_idle_and_stop_reasons() {
-    use crate::asset_dispatch::Worker;
     let h = dispatch_status_harness(axum::Router::new(), 7).await;
     let game = fixture(vec![]).await;
     let gc = client(&game, h.cfg.clone());
-    let worker = Worker::new(&h.cfg, gc.clone()).unwrap();
+    let worker = dispatch_worker(&h.cfg, &gc).unwrap();
     let app = dispatch_status_admin(&worker);
     let status = dispatch_status(&app, &h.secrets).await;
     assert_eq!(status["status"], "pending");
@@ -218,7 +217,7 @@ async fn asset_dispatch_status_reports_pending_idle_and_stop_reasons() {
     assert!(status["next_cycle_at"].is_null());
     assert_eq!(status["last_reconcile"]["result"], "completed");
     // A worker dropped without a final status (never run, or its task died) reads as exited.
-    let worker = Worker::new(&h.cfg, gc).unwrap();
+    let worker = dispatch_worker(&h.cfg, &gc).unwrap();
     let app = dispatch_status_admin(&worker);
     assert_eq!(dispatch_status(&app, &h.secrets).await["status"], "pending");
     drop(worker);
@@ -229,7 +228,6 @@ async fn asset_dispatch_status_reports_pending_idle_and_stop_reasons() {
 
 #[tokio::test]
 async fn asset_dispatch_status_answers_while_reconciling() {
-    use crate::asset_dispatch::Worker;
     let release = Arc::new(tokio::sync::Notify::new());
     let updater = Updater::held_by(release.clone()).router();
     let h = dispatch_status_harness(updater, 10).await;
@@ -237,7 +235,7 @@ async fn asset_dispatch_status_answers_while_reconciling() {
         .header("x-asset-version", r#"{"version":"r1","iOS":"hash1"}"#)
         .header("x-sirius-cred", "fixture-cdn-secret")])
     .await;
-    let worker = Worker::new(&h.cfg, client(&game, h.cfg.clone())).unwrap();
+    let worker = dispatch_worker(&h.cfg, &client(&game, h.cfg.clone())).unwrap();
     let app = dispatch_status_admin(&worker);
     let (stop, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(rx));
@@ -262,10 +260,9 @@ async fn asset_dispatch_status_answers_while_reconciling() {
 
 #[tokio::test]
 async fn asset_dispatch_status_readable_after_storage_stop() {
-    use crate::asset_dispatch::Worker;
     let h = dispatch_status_harness(axum::Router::new(), 10).await;
     let game = fixture(vec![]).await;
-    let mut worker = Worker::new(&h.cfg, client(&game, h.cfg.clone())).unwrap();
+    let mut worker = dispatch_worker(&h.cfg, &client(&game, h.cfg.clone())).unwrap();
     worker.observe(&dispatch_status_snapshot("r1")).unwrap();
     let app = dispatch_status_admin(&worker);
     // A non-empty directory in place of the ledger fails the next commit on every platform.
@@ -296,7 +293,6 @@ async fn asset_dispatch_status_readable_after_storage_stop() {
 
 #[tokio::test]
 async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
-    use crate::asset_dispatch::Worker;
     let h = dispatch_status_harness(axum::Router::new(), 2).await;
     {
         let mut store =
@@ -327,7 +323,7 @@ async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
         .header("x-asset-version", r#"{"version":"r1","iOS":"hash1"}"#)
         .header("x-sirius-cred", "fixture-cdn-secret")])
     .await;
-    let worker = Worker::new(&h.cfg, client(&game, h.cfg.clone())).unwrap();
+    let worker = dispatch_worker(&h.cfg, &client(&game, h.cfg.clone())).unwrap();
     let app = dispatch_status_admin(&worker);
     let (stop, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(rx));
@@ -343,7 +339,6 @@ async fn asset_dispatch_status_counts_capacity_and_bucketed_failure_codes() {
 
 #[tokio::test]
 async fn asset_dispatch_status_counts_busy_retries_and_transport_errors() {
-    use crate::asset_dispatch::Worker;
     for (script, after) in [
         (
             vec![429, 202],
@@ -354,7 +349,7 @@ async fn asset_dispatch_status_counts_busy_retries_and_transport_errors() {
         let updater = Updater::answering(script).router();
         let h = dispatch_status_harness(updater, 10).await;
         let game = fixture(vec![]).await;
-        let mut worker = Worker::new(&h.cfg, client(&game, h.cfg.clone())).unwrap();
+        let mut worker = dispatch_worker(&h.cfg, &client(&game, h.cfg.clone())).unwrap();
         let app = dispatch_status_admin(&worker);
         worker.observe(&dispatch_status_snapshot("r1")).unwrap();
         worker.reconcile().await.unwrap();
@@ -386,7 +381,7 @@ async fn asset_dispatch_status_counts_busy_retries_and_transport_errors() {
 
 #[tokio::test]
 async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
-    use crate::asset_dispatch::{Config as DispatchConfig, Target, Worker};
+    use crate::asset_dispatch::{Config as DispatchConfig, Target};
     let directory = tempfile::tempdir().unwrap();
     let updater = Updater::default();
     let (origin, remote) = peer_http_server(updater.router()).await;
@@ -415,7 +410,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
         }],
     });
     let gc = client(&game, cfg.clone());
-    let worker = Worker::new(&cfg, gc.clone()).unwrap();
+    let worker = dispatch_worker(&cfg, &gc).unwrap();
     let admin = crate::asset_dispatch_admin::router(
         worker.control(),
         "/internal/v1/asset-dispatch",
@@ -459,7 +454,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     let snapshot = gc.snapshot().await.unwrap();
     assert_eq!(snapshot["stale"], false);
     updater.complete(json!({"verification":{"region":"jp","environment":"release","platform":"iOS","resource_version":"r1","platform_hash":"hash1","catalog_sha256":"a".repeat(64),"catalog_verified":true,"full_catalog":true},"export":{"full_export":true,"retained":true,"files":1,"bytes":10},"publication_id":null}));
-    let mut restarted = Worker::new(&cfg, gc.clone()).unwrap();
+    let mut restarted = dispatch_worker(&cfg, &gc).unwrap();
     restarted.reconcile().await.unwrap();
     restarted.reconcile().await.unwrap();
     let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -513,7 +508,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     let ambiguous = outbox.observe(identity).unwrap();
     outbox.begin_send(&ambiguous).unwrap();
     drop(outbox);
-    let mut restarted = Worker::new(&cfg, gc.clone()).unwrap();
+    let mut restarted = dispatch_worker(&cfg, &gc).unwrap();
     restarted.reconcile().await.unwrap();
     assert_eq!(updater.submissions().len(), 2);
     let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -527,7 +522,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     let mut outbox = crate::asset_outbox::Outbox::open(path.parent().unwrap(), 100).unwrap();
     outbox.adopt(&ambiguous, &wrong_id).unwrap();
     drop(outbox);
-    let mut restarted = Worker::new(&cfg, gc.clone()).unwrap();
+    let mut restarted = dispatch_worker(&cfg, &gc).unwrap();
     restarted.reconcile().await.unwrap();
     let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(
@@ -553,7 +548,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
         .archive_completed(&archived_key, &archived_job)
         .unwrap();
     drop(outbox);
-    let mut restarted = Worker::new(&cfg, gc.clone()).unwrap();
+    let mut restarted = dispatch_worker(&cfg, &gc).unwrap();
     let mut original = newer.clone();
     original.resource_version = "r1".into();
     original.platform_hash = "hash1".into();
@@ -564,7 +559,7 @@ async fn automatic_asset_dispatch_submits_once_and_reconciles_after_restart() {
     assert!(value["entries"].get(&archived_key).is_none());
     drop(restarted);
     cfg.environment = "review".into();
-    assert!(Worker::new(&cfg, gc).is_err());
+    assert!(dispatch_worker(&cfg, &gc).is_err());
     remote.abort();
     for headers in updater.received() {
         assert_eq!(headers["authorization"], "Bearer dispatch-only-token");

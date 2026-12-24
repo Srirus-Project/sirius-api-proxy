@@ -3,8 +3,9 @@ use reqwest::{header, StatusCode};
 use serde::Deserialize;
 use sirius_core::scope::Scope;
 use sirius_internal::{hint::UpdateHint, paths};
+use sirius_master_pipeline::hub::PublicationHub;
 use sirius_net::{client::http_client, origin::Origin, response::read_body, token::ServiceToken};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -127,7 +128,7 @@ impl Config {
         {
             return Err(bad_config());
         }
-        self.validate_policy(&scope(config))
+        self.validate_policy(&config.scope())
     }
     /// Checks independent of the service assembly that owns the published state.
     pub(crate) fn validate_policy(&self, scope: &Scope) -> Result<(), crate::error::AppError> {
@@ -172,13 +173,6 @@ impl Config {
 }
 fn bad_config() -> crate::error::AppError {
     crate::error::AppError::Config("invalid Master notification configuration")
-}
-fn scope(config: &crate::config::Config) -> Scope {
-    Scope {
-        region: config.region,
-        environment: config.environment.clone(),
-        platform: config.platform(),
-    }
 }
 /// Check all deployment profiles before any background task can transmit credentials.
 pub(crate) fn validate_tokens(
@@ -262,12 +256,12 @@ pub struct Worker {
     directory: std::path::PathBuf,
     scope: Scope,
     interval: Duration,
-    game: std::sync::Arc<crate::client::GameClient>,
+    hub: Arc<PublicationHub>,
 }
 impl Worker {
     pub fn new(
         config: &crate::config::Config,
-        game: std::sync::Arc<crate::client::GameClient>,
+        hub: Arc<PublicationHub>,
     ) -> Result<Self, crate::error::AppError> {
         config.validate()?;
         validate_tokens(&[config])?;
@@ -278,14 +272,14 @@ impl Worker {
                 "Master notifications are not configured",
             ))?;
         Ok(Self {
-            targets: Targets::new(policy, scope(config))?,
+            targets: Targets::new(policy, config.scope())?,
             directory: config
                 .master_directory
                 .clone()
                 .expect("validated directory"),
-            scope: scope(config),
+            scope: config.scope(),
             interval: Duration::from_secs(policy.interval_seconds),
-            game,
+            hub,
         })
     }
     /// Reconcile the durable committed pointer; never modify publication state.
@@ -318,7 +312,7 @@ impl Worker {
             tokio::select! {
                 biased;
                 _ = shutdown.changed() => break,
-                _ = self.game.master_publication_notified() => {},
+                _ = self.hub.installed_for_notices() => {},
                 _ = tokio::time::sleep(self.interval) => {},
             }
         }

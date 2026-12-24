@@ -2,15 +2,17 @@
 
 use crate::{
     api,
-    client::{GameClient, VERSION},
+    client::VERSION,
     error::AppError,
     tests::support::{
-        account_config, body, client, config, empty_profile_reply, fixture, peer_http_server,
-        peer_request, peer_send, protocol_failure_reply, routing_mock, routing_target, Reply,
+        account_config, api_region, body, client, config, empty_profile_reply, fixture,
+        idle_region, peer_http_server, peer_request, peer_send, protocol_failure_reply,
+        routing_mock, routing_target, Reply,
     },
 };
 use hyper::Request;
 use serde_json::json;
+use sirius_internal::{executor::LocalExecutor, peer::Operation};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -27,11 +29,11 @@ async fn open_path_answers_peers_unavailable_before_dispatch_and_routing_fails_o
     }
     let sha = c.protocol_status().unwrap().sha256;
     assert!(matches!(
-        c.call_peer(VERSION, json!({}), &sha).await,
+        c.clone().run(&Operation::Version {}, Some(sha)).await,
         Err(AppError::PeerAccountUnavailable)
     ));
     let app = crate::peer::router(c.clone(), "/internal/v1/peer", "peer".into());
-    let request = peer_request(c.peer_identity().unwrap(), json!({"type":"version"}));
+    let request = peer_request(c.identity().unwrap(), json!({"type":"version"}));
     let reply = body(peer_send(app, "peer", request).await).await;
     assert_eq!(
         reply["outcome"],
@@ -54,12 +56,14 @@ async fn open_path_answers_peers_unavailable_before_dispatch_and_routing_fails_o
         targets: vec![routing_target("remote", url, 10)],
         ..Default::default()
     });
-    let front = client(&local, cfg);
+    let region = api_region(&local, cfg);
+    let front = region.client();
     for _ in 0..2 {
         assert!(front.call(VERSION, json!({})).await.is_err());
     }
-    assert!(front
-        .public_call(crate::peer::Operation::Profile { profile_id: 1 })
+    assert!(region
+        .queries()
+        .call(crate::peer::Operation::Profile { profile_id: 1 })
         .await
         .is_ok());
     assert_eq!(local.received.lock().unwrap().len(), 2);
@@ -88,8 +92,9 @@ async fn node_routing_public_system_uses_remote_observation_without_contaminatin
         targets: vec![routing_target("remote", url, 10)],
         ..Default::default()
     });
-    let front = client(&local, cfg);
-    let app = api::router(front.clone(), "api".into(), "internal".into());
+    let region = api_region(&local, cfg);
+    let front = region.client().clone();
+    let app = api::router(region, "api".into(), "internal".into());
     let result = app
         .oneshot(
             Request::get("/api/v1/system")
@@ -126,9 +131,10 @@ async fn node_routing_local_account_rejection_fails_over_before_game_dispatch() 
         targets: vec![routing_target("remote", url, 10)],
         ..Default::default()
     });
-    let front = client(&local, cfg);
+    let front = api_region(&local, cfg);
     assert!(front
-        .public_call(crate::peer::Operation::Profile { profile_id: 1 })
+        .queries()
+        .call(crate::peer::Operation::Profile { profile_id: 1 })
         .await
         .is_ok());
     assert!(local.received.lock().unwrap().is_empty());
@@ -154,14 +160,15 @@ async fn node_routing_real_executor_token_or_path_mismatch_fails_over_to_local()
             targets: vec![routing_target("remote", url, 0)],
             ..Default::default()
         });
-        let front = client(&local, cfg);
+        let front = api_region(&local, cfg);
         assert!(front
-            .public_call(crate::peer::Operation::Profile { profile_id: 1 })
+            .queries()
+            .call(crate::peer::Operation::Profile { profile_id: 1 })
             .await
             .is_ok());
         assert!(upstream.received.lock().unwrap().is_empty());
         assert_eq!(local.received.lock().unwrap().len(), 2);
-        assert_eq!(front.node_status()["targets"][0]["failures"], 1);
+        assert_eq!(front.queries().status()["targets"][0]["failures"], 1);
         server.abort();
     }
 }
@@ -177,25 +184,28 @@ async fn node_routing_local_priority_tie_and_incoming_peer_never_forward() {
         targets: vec![routing_target("remote", url, 0)],
         ..Default::default()
     });
-    let front = client(&local, cfg.clone());
+    let front = api_region(&local, cfg.clone());
     assert_eq!(
         front
-            .public_call(crate::peer::Operation::Version {})
+            .queries()
+            .call(crate::peer::Operation::Version {})
             .await
             .unwrap()["version"],
         "master-fixture"
     );
     cfg.node_routing.as_mut().unwrap().targets[0].priority = -1;
-    let front = client(&local, cfg);
+    let front = api_region(&local, cfg);
     assert_eq!(
         front
-            .public_call(crate::peer::Operation::Version {})
+            .queries()
+            .call(crate::peer::Operation::Version {})
             .await
             .unwrap()["node"],
         "remote"
     );
+    let front = front.client();
     let app = crate::peer::router(front.clone(), "/internal/v1/peer", "peer".into());
-    let request = peer_request(front.peer_identity().unwrap(), json!({"type":"version"}));
+    let request = peer_request(front.identity().unwrap(), json!({"type":"version"}));
     assert_eq!(peer_send(app, "peer", request).await.status(), 200);
     assert_eq!(seen.load(Ordering::Relaxed), 1);
     assert_eq!(local.received.lock().unwrap().len(), 2);
@@ -217,11 +227,7 @@ async fn node_routing_public_ranking_strips_remote_account_fields() {
         targets: vec![routing_target("remote", url, 0)],
         ..Default::default()
     });
-    let app = api::router(
-        GameClient::new(cfg).unwrap(),
-        "api".into(),
-        "internal".into(),
-    );
+    let app = api::router(idle_region(&cfg), "api".into(), "internal".into());
     let response = app
         .oneshot(
             Request::get("/api/v1/songs/1/rankings")

@@ -1,18 +1,21 @@
 //! Ordered, bounded node selection for verified public reads only.
-use crate::{
-    client::{GameClient, Observation},
-    error::AppError,
-    peer::{self, Failure, Operation, Outcome},
-    peer_transport,
-};
+use crate::{error::AppError, peer_transport};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sirius_core::{rpc, secret::secret, single_flight::SingleFlight};
+use sirius_internal::{
+    executor::LocalExecutor,
+    observation::Observation,
+    peer::{self, Failure, Operation, Outcome},
+};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::time::Instant;
+
+mod service;
+pub(crate) use service::QueryService;
 
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -311,27 +314,27 @@ impl Router {
                 "cooldown_remaining_ms":health.open_until.map_or(0,|until|until.saturating_duration_since(Instant::now()).as_millis() as u64)})
         }).collect::<Vec<_>>()})
     }
-    pub async fn call(&self, client: &Arc<GameClient>, operation: Operation) -> Execution {
-        let (route, input) = match operation.rpc() {
-            Ok(v) => v,
+    pub async fn call(&self, local: &Arc<dyn LocalExecutor>, operation: Operation) -> Execution {
+        let route = match operation.rpc() {
+            Ok((route, _)) => route,
             Err(e) => return Execution::error(e),
         };
-        if !client.supported_routes().contains(&route) {
+        if !local.supports(&operation) {
             return Execution::error(AppError::UnsupportedRegionOperation);
         }
-        let identity = match client.peer_identity() {
+        let identity = match local.identity() {
             Ok(v) => v,
             Err(e) => return Execution::error(e),
         };
         let deadline = Instant::now() + Duration::from_millis(self.config.timeout_ms);
-        if !client.coalesces(route) {
+        if !local.coalesces(&operation) {
             return self
-                .call_inner(client, operation, route, input, identity, deadline)
+                .call_inner(local, operation, route, identity, deadline)
                 .await;
         }
         // Identical public reads share one routed execution (one admission, one peer POST)
         // before any target is chosen. The request ID is per execution and not part of the key.
-        let key = match flight_key(client, &identity, &operation) {
+        let key = match flight_key(local.as_ref(), &identity, &operation) {
             Ok(v) => v,
             Err(e) => return Execution::error(e),
         };
@@ -342,7 +345,7 @@ impl Router {
                 Execution::error(AppError::Timeout),
                 || async {
                     let mut execution = self
-                        .call_inner(client, operation, route, input, identity, deadline)
+                        .call_inner(local, operation, route, identity, deadline)
                         .await;
                     if let Ok(value) = &mut execution.result {
                         rpc::strip_account_fields(route, value);
@@ -354,10 +357,9 @@ impl Router {
     }
     async fn call_inner(
         &self,
-        client: &Arc<GameClient>,
+        local: &Arc<dyn LocalExecutor>,
         operation: Operation,
         route: &'static str,
-        input: Value,
         identity: peer::Identity,
         deadline: Instant,
     ) -> Execution {
@@ -419,9 +421,10 @@ impl Router {
                     }
                 }
             } else {
+                let protocol = request.identity.protocol_sha256.clone();
                 let result = tokio::time::timeout_at(
                     deadline,
-                    client.call_peer(route, input.clone(), &request.identity.protocol_sha256),
+                    local.clone().run(&request.operation, Some(protocol)),
                 )
                 .await
                 .unwrap_or(Err(AppError::Timeout));
@@ -434,7 +437,7 @@ impl Router {
                 (
                     Execution {
                         result,
-                        observation: client.observation().await,
+                        observation: local.observation().await,
                     },
                     safe,
                 )
@@ -507,13 +510,13 @@ pub(crate) fn target_fault(error: &AppError) -> bool {
 /// Identity of a shared routed execution: the caller identity (including the protocol hash),
 /// the protocol generation and the operation.
 fn flight_key(
-    client: &GameClient,
+    local: &dyn LocalExecutor,
     identity: &peer::Identity,
     operation: &Operation,
 ) -> Result<[u8; 32], AppError> {
     use sha2::{Digest, Sha256};
     let scope = json!({"schema":1,"identity":identity,
-        "protocol_generation":client.protocol_status()?.generation,"operation":operation});
+        "protocol_generation":local.protocol_generation()?,"operation":operation});
     let bytes = serde_json::to_vec(&scope).map_err(|_| AppError::Protocol)?;
     Ok(Sha256::digest(bytes).into())
 }

@@ -9,6 +9,7 @@ use crate::{
 };
 use hyper::Request;
 use serde_json::{json, Value};
+use sirius_internal::executor::LocalExecutor;
 use std::collections::BTreeMap;
 use tower::ServiceExt;
 
@@ -140,10 +141,7 @@ async fn multi_region_compression_is_root_only_and_peer_stays_identity() {
     let peer = format!("SIRIUS_TEST_PEER_{}", uuid::Uuid::new_v4().simple());
     std::env::set_var(&peer, "compression-peer");
     jp.peer_token_env = Some(peer);
-    let identity = GameClient::new(jp.clone())
-        .unwrap()
-        .peer_identity()
-        .unwrap();
+    let identity = GameClient::new(jp.clone()).unwrap().identity().unwrap();
     let mut m = MultiConfig {
         logging: None,
         tls: None,

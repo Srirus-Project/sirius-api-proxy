@@ -3,14 +3,14 @@ use crate::{
     asset_dispatch_admin::{DispatchStatus, ObservationStatus, ReconcileStatus},
     asset_jobs::{self, Operation, Request, Status},
     asset_outbox::{Entry, Identity, Outbox, State},
-    client::GameClient,
     config::Config as GameConfig,
     error::AppError,
     resources::ResourceSnapshot,
 };
 use serde::Deserialize;
 use sirius_core::digest::digest;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use sirius_dispatch::source::SnapshotSource;
+use std::{path::PathBuf, time::Duration};
 use tokio::sync::watch;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,7 +125,7 @@ struct Remote {
     client: asset_jobs::Client,
 }
 pub struct Worker {
-    game: Arc<GameClient>,
+    source: Box<dyn SnapshotSource>,
     region: crate::region::Region,
     environment: String,
     platform: String,
@@ -177,7 +177,7 @@ fn target_label(entry: &Entry) -> &str {
 impl Worker {
     pub fn new(
         config: &GameConfig,
-        game: Arc<GameClient>,
+        source: Box<dyn SnapshotSource>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let cfg = config
             .asset_dispatch
@@ -233,7 +233,7 @@ impl Worker {
             region: config.region,
             environment: config.environment.clone(),
             platform: config.platform().name().into(),
-            game,
+            source,
             config: cfg,
             outbox,
             remotes,
@@ -457,7 +457,8 @@ impl Worker {
                 s.cycle_started_at = Some(chrono::Utc::now());
                 s.next_cycle_at = None;
             });
-            let snapshot = tokio::select! {r=self.game.refresh_resource_snapshot()=>r,_=stop.changed()=>return "shutdown"};
+            let snapshot =
+                tokio::select! {r=self.source.refresh()=>r,_=stop.changed()=>return "shutdown"};
             let (result, resource_version) = match snapshot {
                 Ok(snapshot) => match self.observe(&snapshot) {
                     Ok(()) => ("recorded", Some(snapshot.resource_version)),

@@ -15,7 +15,9 @@ mod path_health;
 
 pub mod region;
 
+pub mod adapters;
 pub mod deployment;
+pub mod region_runtime;
 
 pub mod accounts;
 

@@ -1,14 +1,13 @@
 //! Retries, proxies, TLS and deadlines of CDN downloads.
 
 use crate::tests::support::{
-    cdn_fixture, cdn_reply, client, fixture, master_fixture, remote_master_config,
-    remote_master_manifest, tunnel_proxy, untrusted_tls_fixture, Reply,
+    api_region, cdn_fixture, cdn_reply, fixture, master_fixture, master_updater,
+    remote_master_config, remote_master_manifest, tunnel_proxy, untrusted_tls_fixture, Reply,
 };
 use std::{collections::BTreeMap, time::Duration};
 
 #[tokio::test]
 async fn master_network_retries_only_transient_downloads_and_keeps_integrity_failures_terminal() {
-    use crate::master_update::MasterUpdater;
     for (status, retry) in [
         (429, true),
         (503, true),
@@ -34,7 +33,7 @@ async fn master_network_retries_only_transient_downloads_and_keeps_integrity_fai
         let network = &mut cfg.master_update.as_mut().unwrap().network;
         network.attempts = 3;
         network.retry_delay_ms = 1;
-        let result = MasterUpdater::new(&cfg, client(&game, cfg.clone()))
+        let result = master_updater(&cfg, &api_region(&game, cfg.clone()))
             .unwrap()
             .update_once()
             .await;
@@ -52,7 +51,7 @@ async fn master_network_retries_only_transient_downloads_and_keeps_integrity_fai
     let game = fixture(vec![Reply::version()]).await;
     let mut cfg = remote_master_config(&cdn, root.path());
     cfg.master_update.as_mut().unwrap().network.attempts = 3;
-    assert!(MasterUpdater::new(&cfg, client(&game, cfg.clone()))
+    assert!(master_updater(&cfg, &api_region(&game, cfg.clone()))
         .unwrap()
         .update_once()
         .await
@@ -63,7 +62,6 @@ async fn master_network_retries_only_transient_downloads_and_keeps_integrity_fai
 
 #[tokio::test]
 async fn master_proxy_is_independent_of_game_transport_and_never_falls_back() {
-    use crate::master_update::MasterUpdater;
     for reject in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let direct = cdn_fixture(vec![]).await;
@@ -89,7 +87,7 @@ async fn master_proxy_is_independent_of_game_transport_and_never_falls_back() {
         network.proxy_url_env = Some(url_env.clone());
         network.proxy_authorization_env = Some(auth_env.clone());
         network.attempts = 3;
-        let result = MasterUpdater::new(&cfg, client(&game, cfg.clone()))
+        let result = master_updater(&cfg, &api_region(&game, cfg.clone()))
             .unwrap()
             .update_once()
             .await;
@@ -120,7 +118,7 @@ async fn master_proxy_is_independent_of_game_transport_and_never_falls_back() {
 
 #[tokio::test]
 async fn master_request_timeout_retries_but_whole_update_deadline_bounds_backoff() {
-    use crate::master_update::{MasterUpdater, UpdateError};
+    use crate::master_update::UpdateError;
     for whole_deadline in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let mut delayed = cdn_reply(remote_master_manifest());
@@ -149,7 +147,7 @@ async fn master_request_timeout_retries_but_whole_update_deadline_bounds_backoff
         }
         let result = tokio::time::timeout(
             Duration::from_secs(3),
-            MasterUpdater::new(&cfg, client(&game, cfg.clone()))
+            master_updater(&cfg, &api_region(&game, cfg.clone()))
                 .unwrap()
                 .update_once(),
         )
@@ -171,7 +169,6 @@ async fn master_request_timeout_retries_but_whole_update_deadline_bounds_backoff
 
 #[tokio::test]
 async fn master_proxy_and_origin_tls_reject_untrusted_certificates() {
-    use crate::master_update::MasterUpdater;
     for proxy_tls in [false, true] {
         let (url, rejected) = untrusted_tls_fixture().await;
         let root = tempfile::tempdir().unwrap();
@@ -187,7 +184,7 @@ async fn master_proxy_and_origin_tls_reject_untrusted_certificates() {
         let url_env = format!("MASTER_TLS_PROXY_{}", uuid::Uuid::new_v4().simple());
         std::env::set_var(&url_env, if proxy_tls { &url } else { &tunnel.url });
         cfg.master_update.as_mut().unwrap().network.proxy_url_env = Some(url_env.clone());
-        assert!(MasterUpdater::new(&cfg, client(&game, cfg.clone()))
+        assert!(master_updater(&cfg, &api_region(&game, cfg.clone()))
             .unwrap()
             .update_once()
             .await
@@ -207,7 +204,7 @@ async fn master_proxy_and_origin_tls_reject_untrusted_certificates() {
 
 #[tokio::test]
 async fn master_update_deadline_includes_waiting_for_another_update() {
-    use crate::master_update::{MasterUpdater, UpdateError};
+    use crate::master_update::UpdateError;
     let root = tempfile::tempdir().unwrap();
     let mut delayed = cdn_reply(remote_master_manifest());
     delayed.delay = Duration::from_secs(3);
@@ -219,7 +216,7 @@ async fn master_update_deadline_includes_waiting_for_another_update() {
         .unwrap()
         .network
         .update_timeout_seconds = 1;
-    let updater = MasterUpdater::new(&cfg, client(&game, cfg.clone())).unwrap();
+    let updater = master_updater(&cfg, &api_region(&game, cfg.clone())).unwrap();
     let first = updater.clone();
     let first = tokio::spawn(async move { first.update_once().await });
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -240,7 +237,6 @@ async fn master_update_deadline_includes_waiting_for_another_update() {
 
 #[tokio::test]
 async fn master_proxy_invalid_secrets_fail_before_any_network_request() {
-    use crate::master_update::MasterUpdater;
     let root = tempfile::tempdir().unwrap();
     let cdn = cdn_fixture(vec![]).await;
     let game = fixture(vec![]).await;
@@ -255,14 +251,14 @@ async fn master_proxy_invalid_secrets_fail_before_any_network_request() {
         "https://localhost/#private-token",
     ] {
         std::env::set_var(&name, value);
-        let error = MasterUpdater::new(&cfg, client(&game, cfg.clone()))
+        let error = master_updater(&cfg, &api_region(&game, cfg.clone()))
             .err()
             .unwrap()
             .to_string();
         assert_eq!(error, "Master updater configuration is invalid");
     }
     std::env::remove_var(name);
-    assert!(MasterUpdater::new(&cfg, client(&game, cfg.clone())).is_err());
+    assert!(master_updater(&cfg, &api_region(&game, cfg.clone())).is_err());
     assert!(cdn.received.lock().unwrap().is_empty());
     assert!(game.received.lock().unwrap().is_empty());
 }

@@ -5,9 +5,9 @@ use crate::{
     client::VERSION,
     error::AppError,
     tests::support::{
-        account_config, announcements_reply, client, config, empty_profile_reply, fixture,
-        grpc_reply, maintenance_reply, pool_config, protocol_failure_reply, unavailable_reply,
-        wait_for_requests, Reply,
+        account_config, announcements_reply, api_region, client, config, empty_profile_reply,
+        fixture, grpc_reply, maintenance_reply, pool_config, protocol_failure_reply,
+        unavailable_reply, wait_for_requests, Reply,
     },
 };
 use serde_json::json;
@@ -170,7 +170,8 @@ async fn cancelled_calls_and_queue_timeouts_record_no_path_fault() {
         timeout_ms: 200,
         ..Default::default()
     });
-    let c = client(&f, cfg);
+    let region = api_region(&f, cfg);
+    let c = region.client();
     c.call(VERSION, json!({})).await.unwrap();
     let a = c.clone();
     let first = tokio::spawn(async move {
@@ -179,7 +180,9 @@ async fn cancelled_calls_and_queue_timeouts_record_no_path_fault() {
     });
     wait_for_requests(&f, 2).await;
     assert!(matches!(
-        c.public_call(crate::peer::Operation::Profile { profile_id: 2 })
+        region
+            .queries()
+            .call(crate::peer::Operation::Profile { profile_id: 2 })
             .await,
         Err(AppError::Timeout)
     ));

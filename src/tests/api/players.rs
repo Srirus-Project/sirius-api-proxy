@@ -5,15 +5,16 @@ use crate::{
     client::VERSION,
     error::AppError,
     tests::support::{
-        account_config, application_error_reply, body, client, config, empty_profile_reply,
-        fixture, framed, message, peer_request, peer_send, pool, strict_single_account_config,
-        whoami_reply, Reply,
+        account_config, api_region, application_error_reply, body, client, config,
+        empty_profile_reply, fixture, framed, message, peer_request, peer_send, pool,
+        strict_single_account_config, whoami_reply, Reply,
     },
 };
 use http_body_util::BodyExt;
 use hyper::Request;
 use prost_reflect::DynamicMessage;
 use serde_json::{json, Value};
+use sirius_internal::executor::LocalExecutor;
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -31,8 +32,7 @@ async fn profile_uses_public_id_and_only_profile_receives_account_headers() {
         json!({"playerProfile":{"id":"player-x","profileId":"9007199254740993","name":"Example"}}),
     ));
     let f = fixture(vec![Reply::version(), reply]).await;
-    let c = client(&f, cfg);
-    let app = api::router(c, "api".into(), "internal".into());
+    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
     let response = app
         .oneshot(
             Request::get("/api/v1/players/by-profile-id/9007199254740993")
@@ -99,7 +99,7 @@ async fn ranking_http_routes_encode_ids_and_strip_service_account_results() {
         reply.bytes = framed(message(response_name, response_json));
         let f = fixture(vec![Reply::version(), reply]).await;
         let app = api::router(
-            client(&f, account_config()),
+            api_region(&f, account_config()),
             "api".into(),
             "internal".into(),
         );
@@ -132,7 +132,7 @@ async fn ranking_http_routes_encode_ids_and_strip_service_account_results() {
 async fn invalid_ranking_requests_never_reach_game() {
     let f = fixture(vec![]).await;
     let app = api::router(
-        client(&f, account_config()),
+        api_region(&f, account_config()),
         "api".into(),
         "internal".into(),
     );
@@ -178,7 +178,7 @@ async fn private_account_data_checks_identity_and_stays_internal() {
     ])
     .await;
     let app = api::router(
-        client(&f, account_config()),
+        api_region(&f, account_config()),
         "api".into(),
         "internal".into(),
     );
@@ -265,7 +265,7 @@ async fn jp_looked_up_player_not_found_answers_404_and_keeps_the_account() {
     ])
     .await;
     let app = api::router(
-        client(&f, strict_single_account_config()),
+        api_region(&f, strict_single_account_config()),
         "api".into(),
         "internal".into(),
     );
@@ -296,7 +296,7 @@ async fn jp_looked_up_player_not_found_answers_404_and_keeps_the_account() {
     let c = client(&f, strict_single_account_config());
     let app = crate::peer::router(c.clone(), "/internal/v1/peer", "peer".into());
     let request = peer_request(
-        c.peer_identity().unwrap(),
+        c.identity().unwrap(),
         json!({"type":"profile","profile_id":1}),
     );
     let response = peer_send(app, "peer", request).await;

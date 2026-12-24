@@ -5,8 +5,8 @@ use super::{
     master_routes::unreachable_database, master_store, recorder::Recorder,
 };
 use crate::{
-    client::GameClient,
     region::Region,
+    region_runtime::publication_hub,
     registry_service::Backend,
     tests::support::{
         notification_policy, regional_config, registry_owner_config, standalone_registry_config,
@@ -52,8 +52,7 @@ async fn api_announces_the_installed_snapshot() {
         interval_seconds: 3600,
     });
     cfg.master_notify = Some(notification_policy(consumer.origin.clone()));
-    let game = GameClient::new(cfg.clone()).unwrap();
-    let mut worker = crate::master_notify::Worker::new(&cfg, game).unwrap();
+    let mut worker = crate::master_notify::Worker::new(&cfg, publication_hub(&cfg)).unwrap();
     assert_eq!(worker.reconcile().await.unwrap(), 1);
     assert_recorded(RECORD, "api", &consumer.received());
 }

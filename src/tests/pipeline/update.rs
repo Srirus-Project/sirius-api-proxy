@@ -1,16 +1,17 @@
 //! The CDN updater: download, verification, installation and pruning.
 
 use crate::tests::support::{
-    cdn_fixture, cdn_reply, client, fixture, framed, global_master_config, global_version_reply,
-    master_fixture, master_snapshot_directories, message, regional_config, registry_scope,
-    remote_master_config, remote_master_manifest, Reply,
+    api_region, cdn_fixture, cdn_reply, fixture, framed, global_master_config,
+    global_version_reply, grpc_reply, master_fixture, master_snapshot_directories, master_updater,
+    message, paths, regional_config, registry_scope, remote_master_config, remote_master_manifest,
+    wait_for_requests, Reply,
 };
 use serde_json::{json, Value};
-use std::time::Duration;
+use sirius_core::rpc::{ANNOUNCEMENTS, VERSION};
+use std::{sync::Arc, time::Duration};
 
 #[tokio::test]
 async fn remote_master_flow_downloads_verifies_publishes_and_skips_unchanged_version() {
-    use crate::master_update::MasterUpdater;
     let root = tempfile::tempdir().unwrap();
     let cdn = cdn_fixture(vec![
         cdn_reply(remote_master_manifest()),
@@ -19,8 +20,8 @@ async fn remote_master_flow_downloads_verifies_publishes_and_skips_unchanged_ver
     .await;
     let game = fixture(vec![Reply::version(), Reply::version(), Reply::version()]).await;
     let cfg = remote_master_config(&cdn, root.path());
-    let c = client(&game, cfg.clone());
-    let updater = MasterUpdater::new(&cfg, c.clone()).unwrap();
+    let c = api_region(&game, cfg.clone());
+    let updater = master_updater(&cfg, &c).unwrap();
     let result = updater.update_once().await.unwrap();
     assert_eq!(result["action"], "updated");
     assert_eq!(result["receipt"]["source"], "remote");
@@ -33,7 +34,7 @@ async fn remote_master_flow_downloads_verifies_publishes_and_skips_unchanged_ver
     let pointer = std::fs::read(root.path().join("CURRENT")).unwrap();
     assert_eq!(updater.update_once().await.unwrap()["action"], "unchanged");
     assert_eq!(std::fs::read(root.path().join("CURRENT")).unwrap(), pointer);
-    let status = c.master_update_status().await;
+    let status = c.hub().update_status();
     assert_eq!(status["status"], "ready");
     assert!(!status.to_string().contains("fixture-cdn-secret"));
     let seen = cdn.received.lock().unwrap();
@@ -63,7 +64,6 @@ async fn remote_master_flow_downloads_verifies_publishes_and_skips_unchanged_ver
 
 #[tokio::test]
 async fn remote_master_errors_preserve_installed_snapshot_and_clean_staging() {
-    use crate::master_update::MasterUpdater;
     for mode in [
         "corrupt",
         "manifest-version",
@@ -129,16 +129,16 @@ async fn remote_master_errors_preserve_installed_snapshot_and_clean_staging() {
         let cdn = cdn_fixture(cdn_replies).await;
         let game = fixture(vec![first, second]).await;
         let cfg = remote_master_config(&cdn, root.path());
-        let c = client(&game, cfg.clone());
+        let c = api_region(&game, cfg.clone());
         assert!(
-            MasterUpdater::new(&cfg, c.clone())
+            master_updater(&cfg, &c)
                 .unwrap()
                 .update_once()
                 .await
                 .is_err(),
             "{mode}"
         );
-        assert_eq!(c.master_update_status().await["status"], "failed");
+        assert_eq!(c.hub().update_status()["status"], "failed");
         assert_eq!(
             std::fs::read_to_string(root.path().join("CURRENT")).unwrap(),
             original.snapshot,
@@ -151,6 +151,52 @@ async fn remote_master_errors_preserve_installed_snapshot_and_clean_staging() {
     }
 }
 
+/// Announcements that the game refuses, and a password that nobody configured, arrive between the
+/// VERSION answer and the updater that waits for it.
+#[tokio::test]
+async fn a_call_that_fails_beside_version_does_not_fail_the_update() {
+    let root = tempfile::tempdir().unwrap();
+    let cdn = cdn_fixture(vec![
+        cdn_reply(remote_master_manifest()),
+        cdn_reply(master_fixture().2.to_vec()),
+    ])
+    .await;
+    let version = || Reply::version().header("x-sirius-cred", "fixture-cdn-secret");
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let first = Reply {
+        gate: Some(gate.clone()),
+        ..version()
+    };
+    let refusal = grpc_reply("13").header("x-sirius-cred", "unconfigured-password");
+    let game = fixture(vec![first, refusal, version()]).await;
+    let cfg = remote_master_config(&cdn, root.path());
+    let region = api_region(&game, cfg.clone());
+    let updater = master_updater(&cfg, &region).unwrap();
+    let client = region.client();
+    // The updater joins a VERSION call that runs already. So the answer is complete before the
+    // updater goes on, and the refusal comes in between.
+    let leader = tokio::spawn({
+        let client = client.clone();
+        async move { client.call(VERSION, json!({})).await }
+    });
+    wait_for_requests(&game, 1).await;
+    let mut update = std::pin::pin!(updater.update_once());
+    assert!(futures::poll!(update.as_mut()).is_pending());
+    gate.add_permits(1);
+    leader.await.unwrap().unwrap();
+    assert!(client
+        .call(ANNOUNCEMENTS, json!({"selectedTab": 0}))
+        .await
+        .is_err());
+    assert_eq!(client.observation().await.grpc_status, Some(13));
+
+    let updated = update.await.unwrap();
+    assert_eq!(updated["action"], "updated");
+    assert_eq!(updated["receipt"]["version"], "master-fixture");
+    assert_eq!(region.hub().update_status()["status"], "ready");
+    assert_eq!(paths(&game), [VERSION, ANNOUNCEMENTS, VERSION]);
+}
+
 #[tokio::test]
 async fn remote_master_deadline_releases_writer_and_never_publishes() {
     use crate::master_update::{MasterUpdater, UpdateError};
@@ -160,8 +206,8 @@ async fn remote_master_deadline_releases_writer_and_never_publishes() {
     let cdn = cdn_fixture(vec![delayed]).await;
     let game = fixture(vec![Reply::version()]).await;
     let cfg = remote_master_config(&cdn, root.path());
-    let c = client(&game, cfg.clone());
-    let mut updater = MasterUpdater::new(&cfg, c.clone()).unwrap();
+    let c = api_region(&game, cfg.clone());
+    let mut updater = master_updater(&cfg, &c).unwrap();
     MasterUpdater::test_timing(
         &mut updater,
         Duration::from_millis(100),
@@ -172,7 +218,7 @@ async fn remote_master_deadline_releases_writer_and_never_publishes() {
         Err(UpdateError::Timeout)
     ));
     assert!(!root.path().join("CURRENT").exists());
-    assert_eq!(c.master_update_status().await["status"], "failed");
+    assert_eq!(c.hub().update_status()["status"], "failed");
     assert!(crate::master::WriterLock::acquire(root.path()).is_ok());
 }
 
@@ -201,8 +247,8 @@ async fn remote_master_repairs_missing_table_in_matching_version() {
     .await;
     let game = fixture(vec![Reply::version(), Reply::version()]).await;
     let cfg = remote_master_config(&cdn, root.path());
-    let c = client(&game, cfg.clone());
-    let result = crate::master_update::MasterUpdater::new(&cfg, c)
+    let c = api_region(&game, cfg.clone());
+    let result = master_updater(&cfg, &c)
         .unwrap()
         .update_once()
         .await
@@ -224,7 +270,7 @@ async fn remote_master_repairs_missing_table_in_matching_version() {
 
 #[tokio::test]
 async fn master_update_records_asset_version_from_the_same_version_observation() {
-    use crate::{master_registry as registry, master_update::MasterUpdater};
+    use crate::master_registry as registry;
     let asset = |version: &str| {
         Reply::version().header(
             "x-asset-version",
@@ -266,8 +312,8 @@ async fn master_update_records_asset_version_from_the_same_version_observation()
     ])
     .await;
     let cfg = remote_master_config(&cdn, root.path());
-    let c = client(&game, cfg.clone());
-    let updater = MasterUpdater::new(&cfg, c.clone()).unwrap();
+    let c = api_region(&game, cfg.clone());
+    let updater = master_updater(&cfg, &c).unwrap();
     assert_eq!(updater.update_once().await.unwrap()["action"], "unchanged");
     assert_eq!(
         std::fs::read_to_string(root.path().join("CURRENT")).unwrap(),
@@ -300,7 +346,7 @@ async fn master_update_records_asset_version_from_the_same_version_observation()
     let current = std::fs::read(root.path().join("CURRENT")).unwrap();
     let fresh = tempfile::tempdir().unwrap();
     let cfg = remote_master_config(&cdn, fresh.path());
-    let changed = MasterUpdater::new(&cfg, client(&game, cfg.clone()))
+    let changed = master_updater(&cfg, &api_region(&game, cfg.clone()))
         .unwrap()
         .update_once()
         .await;
@@ -318,7 +364,7 @@ async fn master_update_records_asset_version_from_the_same_version_observation()
 
 #[tokio::test]
 async fn jp_master_download_still_requires_its_credential_and_global_ignores_announced_roots() {
-    use crate::{master_update::MasterUpdater, region::Region};
+    use crate::region::Region;
     let root = tempfile::tempdir().unwrap();
     // JP without the referenced CDN secret never contacts the CDN.
     let cdn = cdn_fixture(vec![]).await;
@@ -326,8 +372,8 @@ async fn jp_master_download_still_requires_its_credential_and_global_ignores_ann
     let mut cfg = remote_master_config(&cdn, &root.path().join("jp"));
     let reference = cfg.cdn_credential_env.values().next().unwrap().clone();
     std::env::remove_var(&reference);
-    let c = client(&game, cfg.clone());
-    let updater = MasterUpdater::new(&cfg, c).unwrap();
+    let c = api_region(&game, cfg.clone());
+    let updater = master_updater(&cfg, &c).unwrap();
     assert!(matches!(
         updater.update_once().await,
         Err(crate::master_update::UpdateError::Target)
@@ -339,8 +385,8 @@ async fn jp_master_download_still_requires_its_credential_and_global_ignores_ann
     update.username_env = None;
     for region in [Region::Jp, Region::Cn] {
         cfg.region = region;
-        let c = client(&game, regional_config(Region::Jp));
-        assert!(MasterUpdater::new(&cfg, c).is_err());
+        let c = api_region(&game, regional_config(Region::Jp));
+        assert!(master_updater(&cfg, &c).is_err());
     }
     // Global anonymous access follows only the configured root, never a server-announced one.
     let cdn = cdn_fixture(vec![]).await;
@@ -348,8 +394,8 @@ async fn jp_master_download_still_requires_its_credential_and_global_ignores_ann
         .header("x-sirius-env", "https://elsewhere.example/prod/en_x")])
     .await;
     let cfg = global_master_config(Region::En, &cdn.url, &root.path().join("en"));
-    let c = client(&game, cfg.clone());
-    let updater = MasterUpdater::new(&cfg, c).unwrap();
+    let c = api_region(&game, cfg.clone());
+    let updater = master_updater(&cfg, &c).unwrap();
     assert!(matches!(
         updater.update_once().await,
         Err(crate::master_update::UpdateError::Target)
@@ -359,7 +405,7 @@ async fn jp_master_download_still_requires_its_credential_and_global_ignores_ann
 
 #[tokio::test]
 async fn master_updater_prunes_after_settled_result_including_unchanged_cycles() {
-    use crate::{master_registry::Retention, master_update::MasterUpdater};
+    use crate::master_registry::Retention;
     let root = tempfile::tempdir().unwrap();
     let input = tempfile::tempdir().unwrap();
     let (mut manifest, decoder, bytes) = master_fixture();
@@ -389,12 +435,12 @@ async fn master_updater_prunes_after_settled_result_including_unchanged_cycles()
     .await;
     let mut cfg = remote_master_config(&cdn, root.path());
     cfg.master_retention = Some(Retention { keep_snapshots: 2 });
-    let c = client(&game, cfg.clone());
-    let updater = MasterUpdater::new(&cfg, c.clone()).unwrap();
+    let c = api_region(&game, cfg.clone());
+    let updater = master_updater(&cfg, &c).unwrap();
     let result = updater.update_once().await.unwrap();
     assert_eq!(result["action"], "updated");
     assert_eq!(result["pruned_snapshots"], 1);
-    let status = c.master_update_status().await;
+    let status = c.hub().update_status();
     assert_eq!(status["status"], "ready");
     assert_eq!(status["result"]["pruned_snapshots"], 1);
     assert_eq!(master_snapshot_directories(root.path()).len(), 2);
@@ -408,12 +454,12 @@ async fn master_updater_prunes_after_settled_result_including_unchanged_cycles()
     // Without retention the result shape is that of 1.2.x.
     let mut plain = cfg.clone();
     plain.master_retention = None;
-    let result = MasterUpdater::new(&plain, c.clone())
+    let result = master_updater(&plain, &c)
         .unwrap()
         .update_once()
         .await
         .unwrap();
     assert_eq!(result["action"], "unchanged");
     assert!(result.get("pruned_snapshots").is_none());
-    assert_eq!(c.master_update_status().await["status"], "ready");
+    assert_eq!(c.hub().update_status()["status"], "ready");
 }

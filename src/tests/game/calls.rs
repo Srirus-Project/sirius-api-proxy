@@ -5,8 +5,8 @@ use crate::{
     error::AppError,
     tests::support::{
         account_config, announcements_reply, client, config, copy_protocol_bundle,
-        edit_version_proto, empty_profile_reply, fixture, framed, message, ranking_reply,
-        unavailable_reply, wait_for_requests, whoami_reply, Reply,
+        edit_version_proto, empty_profile_reply, fixture, framed, message, public_call,
+        ranking_reply, unavailable_reply, wait_for_requests, whoami_reply, Reply,
     },
 };
 use serde_json::json;
@@ -261,7 +261,7 @@ async fn identical_anonymous_reads_share_one_rpc_without_response_cache() {
                     if n % 2 == 0 {
                         c.call(VERSION, json!({})).await
                     } else {
-                        c.public_call(crate::peer::Operation::Version {}).await
+                        public_call(&c, crate::peer::Operation::Version {}).await
                     }
                 })
             })

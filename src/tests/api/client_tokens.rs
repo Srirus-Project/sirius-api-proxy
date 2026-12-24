@@ -2,9 +2,8 @@
 
 use crate::{
     api,
-    client::GameClient,
     tests::support::{
-        client_auth_config, client_token, config, master_database_config, CLIENT_KEY,
+        client_auth_config, client_token, config, idle_region, master_database_config, CLIENT_KEY,
         POSTGRES_TEST_LOCK,
     },
 };
@@ -24,11 +23,7 @@ async fn client_tokens_are_fail_closed_and_never_reach_internal_routes() {
         builder.body(Body::empty()).unwrap()
     };
     // A profile without client_auth rejects user tokens instead of ignoring them.
-    let plain = api::router(
-        GameClient::for_test(config()),
-        "read".into(),
-        "admin".into(),
-    );
+    let plain = api::router(idle_region(&config()), "read".into(), "admin".into());
     let token = client_token(
         CLIENT_KEY.as_bytes(),
         json!({"alg":"HS256"}),
@@ -57,8 +52,8 @@ async fn client_tokens_are_fail_closed_and_never_reach_internal_routes() {
     // database access, and a well-formed token yields 503 rather than open access.
     let mut cfg = config();
     cfg.client_auth = Some(client_auth_config(1));
-    let client = GameClient::for_test(cfg);
-    let app = api::router(client.clone(), "read".into(), "admin".into());
+    let region = idle_region(&cfg);
+    let app = api::router(region.clone(), "read".into(), "admin".into());
     assert_eq!(
         status(
             app.clone(),
@@ -89,7 +84,7 @@ async fn client_tokens_are_fail_closed_and_never_reach_internal_routes() {
         .await,
         503
     );
-    assert_eq!(client.client_auth().unwrap().cached_entries(), 0);
+    assert_eq!(region.client_auth().unwrap().cached_entries(), 0);
     for headers in [
         vec![
             ("x-sirius-token", token.as_str()),
@@ -149,10 +144,10 @@ async fn client_tokens_check_credentials_region_grants_and_cache_against_postgre
         let mut auth = client_auth_config(port);
         auth.cache_seconds = cache_seconds;
         cfg.client_auth = Some(auth);
-        let client = GameClient::for_test(cfg);
+        let region = idle_region(&cfg);
         (
-            client.clone(),
-            api::router(client, "read".into(), "admin".into()),
+            region.clone(),
+            api::router(region, "read".into(), "admin".into()),
         )
     };
     let status = |app: axum::Router, token: String| async move {
@@ -166,7 +161,7 @@ async fn client_tokens_check_credentials_region_grants_and_cache_against_postgre
         .unwrap()
         .status()
     };
-    let (client, app) = build(60);
+    let (region, app) = build(60);
     assert_eq!(status(app.clone(), token("granted", "secret-a")).await, 200);
     // Wrong at one place, too short, too long.
     for wrong in ["secret-x", "secret-", "secret-aa"] {
@@ -177,7 +172,7 @@ async fn client_tokens_check_credentials_region_grants_and_cache_against_postgre
         status(app.clone(), token("elsewhere", "secret-b")).await,
         403
     );
-    assert_eq!(client.client_auth().unwrap().cached_entries(), 1);
+    assert_eq!(region.client_auth().unwrap().cached_entries(), 1);
     // Revocation takes effect after the cache lifetime; with caching disabled, immediately.
     sqlx::query("DELETE FROM sirius_api_user_regions WHERE user_id = 'granted'")
         .execute(&mut conn)

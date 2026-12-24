@@ -3,7 +3,7 @@
 use crate::{
     api,
     tests::support::{
-        body, client, config, fixture, master_fixture, registry_fixture, registry_scope,
+        api_region, body, config, fixture, master_fixture, registry_fixture, registry_scope,
         retention_chain, retention_prune,
     },
 };
@@ -17,7 +17,7 @@ async fn master_publication_history_http_is_authorized_bounded_and_local() {
     let game = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output);
-    let app = api::router(client(&game, cfg), "api".into(), "internal".into());
+    let app = api::router(api_region(&game, cfg), "api".into(), "internal".into());
     for (query, token, expected) in [
         ("", "wrong", 401),
         ("?limit=0", "api", 400),
@@ -61,7 +61,7 @@ async fn master_history_pages_follow_commits_across_new_publications_and_reject_
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(client(&f, cfg), "api".into(), "internal".into());
+    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
     let get = |query: &str, token: &str| {
         Request::get(format!("/api/v1/master-data/history?{query}"))
             .header("authorization", format!("Bearer {token}"))
@@ -175,7 +175,7 @@ async fn retention_history_pages_stop_at_boundary() {
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(client(&f, cfg), "api".into(), "internal".into());
+    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
     let get = |query: String| {
         Request::get(format!("/api/v1/master-data/history{query}"))
             .header("authorization", "Bearer api")
@@ -224,7 +224,7 @@ async fn retention_by_hash_and_pinned_reads_return_404_for_pruned_content() {
     let f = fixture(vec![]).await;
     let mut cfg = config();
     cfg.master_directory = Some(output.clone());
-    let app = api::router(client(&f, cfg), "api".into(), "internal".into());
+    let app = api::router(api_region(&f, cfg), "api".into(), "internal".into());
     for (path, expected) in [
         (format!("by-hash/{pruned_hash}/manifest"), 404),
         (format!("by-hash/{kept_hash}/manifest"), 200),
