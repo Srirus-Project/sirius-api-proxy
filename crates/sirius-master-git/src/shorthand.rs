@@ -9,7 +9,7 @@ use std::path::Path;
 pub async fn commit(source: &Path, destination: &Path, scope: Scope) -> Result<Receipt, Error> {
     commit_with_policy(source, destination, scope, &CommitPolicy::default()).await
 }
-pub async fn commit_with_policy(
+pub(crate) async fn commit_with_policy(
     source: &Path,
     destination: &Path,
     scope: Scope,

@@ -59,7 +59,7 @@ pub async fn migrate_history(
 /// migrated by an earlier release would be refused as an integrity conflict. The 1.3.0
 /// `retention_boundary` is omitted when false, so plans of never-pruned directories keep
 /// their 1.2 digest.
-pub fn migration_plan_digest(history: &History) -> Result<String, Error> {
+pub(crate) fn migration_plan_digest(history: &History) -> Result<String, Error> {
     #[derive(Serialize)]
     struct PlanV1<'a> {
         schema_version: u32,

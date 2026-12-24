@@ -36,5 +36,5 @@ pub use remote::Remote;
 #[cfg(any(test, feature = "test-support"))]
 pub use {
     layout::version_document,
-    shorthand::{adopt, commit, commit_with_policy, publish},
+    shorthand::{adopt, commit, publish},
 };

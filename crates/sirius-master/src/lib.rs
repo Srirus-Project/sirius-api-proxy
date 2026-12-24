@@ -29,7 +29,4 @@ mod tests;
 
 /// For tests that check the records of the chain or measure the cipher alone.
 #[cfg(any(test, feature = "test-support"))]
-pub use {
-    chain::{retention_boundary, Publication},
-    rijndael::Rijndael256,
-};
+pub use {chain::retention_boundary, rijndael::Rijndael256};

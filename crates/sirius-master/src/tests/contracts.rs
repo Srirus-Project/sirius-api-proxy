@@ -1,12 +1,12 @@
 //! Published manifests and the files of an installed snapshot, byte for byte.
 
 use crate::{
+    chain::Publication,
     fixtures::contract_scope,
     manifest::Manifest,
     published::{self, PublishedManifest},
     snapshot::ImportReceipt,
     tables::Inventory,
-    Publication,
 };
 use sirius_core::{region::Region, scope::Scope};
 use sirius_testkit::contracts::{

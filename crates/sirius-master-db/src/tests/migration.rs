@@ -1,7 +1,9 @@
 //! Migration of the file history into the database.
 
 use super::{master_database_config, test_database};
-use crate::{migrate_history, migration_plan_digest, publish, Error, MigrationReceipt, Reader};
+use crate::{
+    migrate::migration_plan_digest, migrate_history, publish, Error, MigrationReceipt, Reader,
+};
 use serde_json::{json, Value};
 use sirius_core::{digest::digest, scope::Scope};
 use sirius_master::{

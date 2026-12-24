@@ -28,7 +28,3 @@ pub use reader::Reader;
 pub mod fixtures;
 #[cfg(test)]
 mod tests;
-
-/// For the test that compares the digest with an independent vector.
-#[cfg(any(test, feature = "test-support"))]
-pub use migrate::migration_plan_digest;

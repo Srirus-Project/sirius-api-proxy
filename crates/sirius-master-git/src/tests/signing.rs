@@ -1,7 +1,7 @@
 //! SSH and OpenPGP signatures and commit identity.
 
 #[cfg(unix)]
-use crate::{commit_with_policy, Identity};
+use crate::{shorthand::commit_with_policy, Identity};
 use crate::{CommitPolicy, Signing, SigningFormat};
 #[cfg(unix)]
 use sirius_master::{
