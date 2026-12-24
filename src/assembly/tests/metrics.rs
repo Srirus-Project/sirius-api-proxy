@@ -13,8 +13,9 @@ use sirius_master::admission::Gate;
 use sirius_testkit::{
     env::TempEnv,
     http::{get_json, negotiated},
+    paths::workspace_root,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs};
 
 fn with_token(token: &str) -> metrics::Config {
     let token_env = TempEnv::new("SIRIUS_TEST_METRICS", token).keep();
@@ -32,10 +33,27 @@ fn single(metrics: Option<metrics::Config>) -> DeploymentConfig {
 #[tokio::test]
 async fn a_process_collects_the_metrics_of_one_service() {
     let prepared = single(Some(with_token("metrics"))).prepare().unwrap();
+    let refused = get_json(&prepared.router, "/api/v1/announcements", "other").await;
+    assert_eq!(refused.0, 401);
     let headers = [("authorization", "Bearer metrics")];
     let (status, _, text) = negotiated(&prepared.router, "GET", "/metrics", &headers).await;
     let text = String::from_utf8(text).unwrap();
     assert_eq!(status, 200);
+    for series in [
+        "# HELP sirius_bearer_checks_total Checks of a bearer token by their result.",
+        // From an event, and from a look at the region for this scrape.
+        r#"sirius_bearer_checks_total{route="/api/v1/announcements",result="unauthorized"} 1"#,
+        r#"sirius_upstream_path_state{region="jp",path="game"} 0"#,
+    ] {
+        assert!(text.contains(&format!("{series}\n")), "{series} in {text}");
+    }
+    let documented = fs::read_to_string(workspace_root().join("docs/METRICS.md")).unwrap();
+    for metric in text.lines().filter_map(|line| line.strip_prefix("# TYPE ")) {
+        let (name, kind) = metric.split_once(' ').unwrap();
+        // A histogram without buckets.
+        assert_ne!(kind, "summary", "{name}");
+        assert!(documented.contains(&format!("\n| `{name}` | ")), "{name}");
+    }
     let build =
         format!("sirius_build_info{{service=\"sirius-api-proxy\",version=\"{VERSION}\"}} 1\n");
     assert!(text.contains(&build), "{text}");

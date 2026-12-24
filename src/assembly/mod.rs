@@ -73,6 +73,7 @@ impl DeploymentConfig {
         )?;
         let mut router = health::router(API_NAME, VERSION);
         let mut workers = WorkerSet::default();
+        let mut refreshes = Vec::new();
         for (profile, tokens) in regions.iter().zip(accepted.regions) {
             // What a part says about its start is about this region.
             let span = tracing::info_span!("region", region = profile.config.region.name());
@@ -80,9 +81,10 @@ impl DeploymentConfig {
             let region = span.in_scope(build)?;
             router = router.merge(region.router);
             workers.append(region.workers);
+            refreshes.push(metrics::refresh_region(region.state));
         }
         if let Some((token, reader)) = metrics {
-            router = router.merge(metrics_router(token, metrics::scrape(reader)));
+            router = router.merge(metrics_router(token, metrics::scrape(reader, refreshes)));
         }
         if let Some(config) = process.access_log {
             router = AccessLog::new(config.clone())?.wrap(router);
@@ -120,7 +122,7 @@ pub(crate) fn prepare_registry_behind(
         service: REGISTRY_NAME,
         version: VERSION,
         tables,
-        scrape: reader.map(metrics::scrape),
+        scrape: reader.map(|reader| metrics::scrape(reader, Vec::new())),
     };
     sirius_registry::prepare(config, secrets, program)
 }

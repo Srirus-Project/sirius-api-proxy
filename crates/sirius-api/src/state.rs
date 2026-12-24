@@ -78,6 +78,11 @@ impl RegionState {
             scope,
         })
     }
+    /// Writes the metrics of the region that change without an event. To be called before each scrape.
+    pub fn record_metrics(&self) {
+        self.client.record_metrics();
+        self.queries.record_metrics();
+    }
 }
 
 /// The snapshots that are installed on this node.

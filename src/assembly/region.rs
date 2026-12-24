@@ -22,6 +22,8 @@ use std::{error::Error, fmt, sync::Arc};
 pub(super) struct Region {
     pub router: Router,
     pub workers: WorkerSet,
+    /// The part that the metrics have to look at.
+    pub state: RegionState,
 }
 
 /// `tokens` are those that the callers of this region present.
@@ -67,7 +69,11 @@ fn parts(
         ))
         .merge(router::internal(&state, &internal_prefix, tokens.internal));
     let router = request_id::in_region(router, config.region.name());
-    Ok(Region { router, workers })
+    Ok(Region {
+        router,
+        workers,
+        state,
+    })
 }
 
 /// The game of a region and the hub of its workers for a command that does one thing. Refuses what
