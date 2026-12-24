@@ -1,0 +1,157 @@
+//! The running worker, and what it refuses at the start.
+
+use super::{settings, snapshot};
+use crate::{
+    config::Settings, control::DispatchStatus, fixtures::NoSnapshots, outbox::Outbox,
+    source::SnapshotSource, worker::Worker,
+};
+use sirius_core::{error::AppError, future::BoxFuture, region::Region};
+use sirius_internal::snapshot::ResourceSnapshot;
+use sirius_testkit::{http::peer_http_server, updater::Updater};
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// A game with this version.
+struct Game(&'static str);
+impl SnapshotSource for Game {
+    fn refresh(&self) -> BoxFuture<'_, Result<ResourceSnapshot, AppError>> {
+        Box::pin(async { Ok(snapshot(self.0)) })
+    }
+}
+/// The status of the first cycle of a worker with this source, and the reason why it stopped.
+async fn first_cycle(settings: Settings, game: impl SnapshotSource + 'static) -> DispatchStatus {
+    let worker = Worker::new(settings, Box::new(game)).unwrap();
+    let control = worker.control();
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(worker.run(stopped));
+    let idle = tokio::time::timeout(Duration::from_secs(10), async {
+        while control.status().status != "idle" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Operators are served while the worker waits for its next cycle.
+        let status = control.status();
+        let page = control.page(200, None).await.unwrap();
+        assert_eq!(page.total, status.entries.total);
+        status
+    });
+    let idle = idle.await.unwrap();
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    let last = control.status();
+    assert_eq!(
+        (last.status, last.stop_reason),
+        ("stopped", Some("shutdown"))
+    );
+    idle
+}
+
+#[tokio::test]
+async fn a_cycle_delivers_what_the_source_reports_to_every_target() {
+    let (first, second) = (Updater::default(), Updater::default());
+    let (first_origin, one) = peer_http_server(first.router()).await;
+    let (second_origin, two) = peer_http_server(second.router()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let origins = [first_origin.as_str(), &second_origin];
+    let status = first_cycle(settings(directory.path(), &origins), Game("r1")).await;
+    let observation = status.last_observation.unwrap();
+    assert_eq!(observation.result, "recorded");
+    assert_eq!(observation.resource_version.as_deref(), Some("r1"));
+    assert_eq!((status.entries.total, status.entries.submitted), (2, 2));
+
+    // After a restart without an answer of the game the known jobs are read, not submitted again.
+    let status = first_cycle(settings(directory.path(), &origins), NoSnapshots).await;
+    let observation = status.last_observation.unwrap();
+    assert_eq!(observation.result, "unavailable");
+    assert_eq!(observation.resource_version, None);
+    assert_eq!(status.last_reconcile.unwrap().batch, 2);
+    for updater in [first, second] {
+        assert_eq!(updater.submissions().len(), 1);
+        let received = updater.received();
+        assert_eq!(received.len(), 2);
+        for headers in received {
+            assert_eq!(headers["authorization"], "Bearer updater-token");
+        }
+    }
+    one.abort();
+    two.abort();
+}
+
+#[tokio::test]
+async fn an_observation_that_cannot_be_recorded_is_told_by_its_reason() {
+    let directory = tempfile::tempdir().unwrap();
+    let origins = ["https://updater.example"];
+    let mut full = settings(&directory.path().join("full"), &origins);
+    full.policy.history_capacity = 1;
+    let mut store = Outbox::open(&full.policy.state_directory, 1).unwrap();
+    let mut done = full.policy.targets[0].identity(&snapshot("r0")).unwrap();
+    done.profile_revision = "0".into();
+    let done = store.observe(done).unwrap();
+    store
+        .fail(&done, crate::failure::FailureCode::JobFailed)
+        .unwrap();
+    drop(store);
+    let status = first_cycle(full, Game("r1")).await;
+    assert_eq!(
+        status.last_observation.unwrap().result,
+        "capacity_exhausted"
+    );
+
+    let mut foreign = settings(&directory.path().join("foreign"), &origins);
+    foreign.scope.region = Region::Hk;
+    let status = first_cycle(foreign, Game("r1")).await;
+    assert_eq!(status.last_observation.unwrap().result, "rejected");
+    assert_eq!(status.entries.total, 0);
+}
+
+/// The program prints the `Debug` text of the error it ends with.
+#[test]
+fn a_worker_that_cannot_start_names_the_cause() {
+    let directory = tempfile::tempdir().unwrap();
+    let origins = ["https://updater.example"];
+    let refusal = |settings: Settings| {
+        let error = Worker::new(settings, Box::new(NoSnapshots)).err().unwrap();
+        (format!("{error:?}"), error.to_string())
+    };
+    let new = || settings(directory.path(), &origins);
+    let mut bounds = new();
+    bounds.policy.interval_seconds = 1;
+    let mut tokens = new();
+    tokens.tokens.clear();
+    let mut token = new();
+    token.tokens = vec!["two words".into()];
+    for (settings, debug, text) in [
+        (
+            bounds,
+            r#"Config("invalid asset dispatch bounds")"#,
+            "invalid configuration: invalid asset dispatch bounds",
+        ),
+        (
+            tokens,
+            r#"Config("asset dispatch needs one token for every target")"#,
+            "invalid configuration: asset dispatch needs one token for every target",
+        ),
+        (
+            token,
+            "Config",
+            "invalid asset updater destination or request",
+        ),
+    ] {
+        assert_eq!(refusal(settings), (debug.into(), text.into()));
+    }
+    let worker = {
+        let mut worker = Worker::new(new(), Box::new(NoSnapshots)).unwrap();
+        worker.observe(&snapshot("r1")).unwrap();
+        worker
+    };
+    let (debug, text) = refusal(new());
+    assert_eq!(debug, "Locked");
+    assert_eq!(text, "asset dispatch state is already owned");
+    drop(worker);
+    let mut foreign = new();
+    foreign.scope.environment = "review".into();
+    let (debug, _) = refusal(foreign);
+    assert_eq!(
+        debug,
+        r#"Config("asset dispatch state belongs to another region or environment")"#
+    );
+}

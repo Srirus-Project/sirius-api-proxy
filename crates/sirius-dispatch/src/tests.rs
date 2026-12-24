@@ -1,9 +1,13 @@
-//! The client, the ledger and the worker. No test needs a game or the program.
+//! The client, the ledger, the worker and its control. No test needs a game or the program.
 
+mod control;
+mod cycle;
 mod failure;
 mod jobs;
+mod ledger;
 mod log;
 mod outbox;
+mod polling;
 mod submission;
 
 use crate::config::{Config, Settings, Target};
