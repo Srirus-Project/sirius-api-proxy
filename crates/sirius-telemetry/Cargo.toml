@@ -17,8 +17,8 @@ test-support = []
 
 [dependencies]
 chrono.workspace = true
-metrics.workspace = true # declared ahead
-metrics-exporter-prometheus.workspace = true # declared ahead
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

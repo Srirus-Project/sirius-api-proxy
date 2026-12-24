@@ -1,10 +1,11 @@
-//! The process log: outputs with rotation, the application log with its field and target rules and
-//! the context from spans, and the metrics recorder. No routes; one-shot commands use it without an
-//! HTTP stack.
+//! The process log and its metrics: outputs with rotation, the application log with its field and
+//! target rules and the context from spans, and the metrics recorder. No routes; one-shot commands use
+//! it without an HTTP stack.
 
 mod config;
 mod fields;
 mod layer;
+pub mod metrics;
 pub mod sink;
 mod spans;
 mod targets;

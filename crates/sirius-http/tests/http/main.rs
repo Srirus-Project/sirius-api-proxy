@@ -6,6 +6,7 @@ use sirius_telemetry::sink::{Output, Rotation};
 mod access_log;
 mod compression;
 mod listener;
+mod metrics;
 mod request_id;
 
 /// One line of an access log in JSON.
