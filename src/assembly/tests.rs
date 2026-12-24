@@ -11,6 +11,7 @@ mod credentials;
 mod deployment;
 mod dispatch_worker;
 mod global_accounts;
+mod log_context;
 mod master_publication;
 mod master_routes;
 mod master_sync;

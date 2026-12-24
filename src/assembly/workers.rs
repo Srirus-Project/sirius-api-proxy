@@ -3,6 +3,7 @@ use crate::{
     adapters::{GameMasterTargets, GameSnapshots},
     config::Config,
 };
+use sirius_core::region::Region;
 use sirius_dispatch::worker as dispatch;
 use sirius_game::{keepalive, GameClient};
 use sirius_master_pipeline::{
@@ -12,19 +13,24 @@ use sirius_master_pipeline::{
     sync::Syncer,
     update::{MasterUpdater, UpdateError},
 };
+use sirius_registry::{Notifier, Owner};
 use std::{error::Error, future::Future, sync::Arc};
 use tokio::{sync::watch, task::JoinHandle};
+use tracing::Instrument;
+
+/// Workers of one kind, each with the region that it works for.
+type Regional<W> = Vec<(Region, W)>;
 
 /// The workers of all regions by their kind. None of them runs before [`WorkerSet::spawn`].
 #[derive(Default)]
 pub(crate) struct WorkerSet {
-    pub updaters: Vec<Arc<MasterUpdater>>,
-    pub syncers: Vec<Arc<Syncer>>,
-    pub asset_dispatchers: Vec<dispatch::Worker>,
-    pub notifiers: Vec<notify::Worker>,
-    pub git_publishers: Vec<git_stage::Worker>,
-    pub sdk_keepalives: Vec<keepalive::Worker>,
-    pub database_publishers: Vec<database_stage::Worker>,
+    pub updaters: Regional<Arc<MasterUpdater>>,
+    pub syncers: Regional<Arc<Syncer>>,
+    pub asset_dispatchers: Regional<dispatch::Worker>,
+    pub notifiers: Regional<notify::Worker>,
+    pub git_publishers: Regional<git_stage::Worker>,
+    pub sdk_keepalives: Regional<keepalive::Worker>,
+    pub database_publishers: Regional<database_stage::Worker>,
 }
 impl WorkerSet {
     /// Those that the configuration of one region asks for. `client` is the one of its game, and
@@ -35,44 +41,36 @@ impl WorkerSet {
         hub: &Arc<PublicationHub>,
     ) -> Result<Self, Box<dyn Error>> {
         // The order decides which of several faults an operator sees.
+        let region = config.region;
         let mut workers = Self::default();
+        let keepalive = keepalive::Worker::for_client(client.clone());
         workers
             .sdk_keepalives
-            .extend(keepalive::Worker::for_client(client.clone()));
+            .extend(keepalive.map(|worker| (region, worker)));
         if config.asset_dispatch.is_some() {
             let snapshots = Box::new(GameSnapshots(client.clone()));
-            workers.asset_dispatchers.push(dispatch::Worker::new(
-                config.dispatch_settings()?,
-                snapshots,
-            )?);
+            let worker = dispatch::Worker::new(config.dispatch_settings()?, snapshots)?;
+            workers.asset_dispatchers.push((region, worker));
         }
         if config.master_database.is_some() {
-            workers
-                .database_publishers
-                .push(database_stage::Worker::new(
-                    config.database_settings()?,
-                    hub.clone(),
-                )?);
+            let worker = database_stage::Worker::new(config.database_settings()?, hub.clone())?;
+            workers.database_publishers.push((region, worker));
         }
         if config.master_git.is_some() {
-            workers
-                .git_publishers
-                .push(git_stage::Worker::new(config.git_settings()?, hub.clone())?);
+            let worker = git_stage::Worker::new(config.git_settings()?, hub.clone())?;
+            workers.git_publishers.push((region, worker));
         }
         if config.master_notify.is_some() {
-            workers
-                .notifiers
-                .push(notify::Worker::new(config.notify_settings()?, hub.clone())?);
+            let worker = notify::Worker::new(config.notify_settings()?, hub.clone())?;
+            workers.notifiers.push((region, worker));
         }
         if config.master_sync.is_some() {
-            workers
-                .syncers
-                .push(Syncer::new(config.sync_settings()?, Some(hub.clone()))?);
+            let worker = Syncer::new(config.sync_settings()?, Some(hub.clone()))?;
+            workers.syncers.push((region, worker));
         }
         if config.master_update.is_some() {
-            workers
-                .updaters
-                .push(master_updater(config, client.clone(), hub.clone())?);
+            let worker = master_updater(config, client.clone(), hub.clone())?;
+            workers.updaters.push((region, worker));
         }
         Ok(workers)
     }
@@ -110,23 +108,62 @@ impl WorkerSet {
             database_publishers,
         } = self;
         let mut tasks = Vec::new();
-        tasks.extend(spawn_all(updaters, |w| w.run(stopping.clone())));
-        tasks.extend(spawn_all(syncers, |w| w.run(stopping.clone())));
-        tasks.extend(spawn_all(asset_dispatchers, |w| w.run(stopping.clone())));
-        tasks.extend(spawn_all(notifiers, |w| w.run(stopping.clone())));
-        tasks.extend(spawn_all(git_publishers, |w| w.run(stopping.clone())));
-        tasks.extend(spawn_all(sdk_keepalives, |w| w.run(stopping.clone())));
-        tasks.extend(spawn_all(database_publishers, |w| w.run(stopping.clone())));
+        tasks.extend(spawn_all("master_update", updaters, |w| {
+            w.run(stopping.clone())
+        }));
+        tasks.extend(spawn_all("master_sync", syncers, |w| {
+            w.run(stopping.clone())
+        }));
+        tasks.extend(spawn_all("asset_dispatch", asset_dispatchers, |w| {
+            w.run(stopping.clone())
+        }));
+        tasks.extend(spawn_all("master_notify", notifiers, |w| {
+            w.run(stopping.clone())
+        }));
+        tasks.extend(spawn_all("master_git", git_publishers, |w| {
+            w.run(stopping.clone())
+        }));
+        tasks.extend(spawn_all("sdk_keepalive", sdk_keepalives, |w| {
+            w.run(stopping.clone())
+        }));
+        tasks.extend(spawn_all("master_database", database_publishers, |w| {
+            w.run(stopping.clone())
+        }));
         tasks
     }
 }
-fn spawn_all<W, F>(workers: Vec<W>, run: impl Fn(W) -> F) -> impl Iterator<Item = JoinHandle<()>>
+fn spawn_all<W, F>(
+    name: &'static str,
+    workers: Regional<W>,
+    run: impl Fn(W) -> F,
+) -> impl Iterator<Item = JoinHandle<()>>
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    workers
-        .into_iter()
-        .map(move |worker| tokio::spawn(run(worker)))
+    let workers = workers.into_iter();
+    workers.map(move |(region, worker)| spawn(name, region, run(worker)))
+}
+/// Starts a worker in a span, so that all it writes to the log names it and its region. The workers of
+/// a region have the names of their sections in the configuration.
+fn spawn(
+    name: &'static str,
+    region: Region,
+    work: impl Future<Output = ()> + Send + 'static,
+) -> JoinHandle<()> {
+    let span = tracing::info_span!("worker", worker = name, region = region.name());
+    tokio::spawn(work.instrument(span))
+}
+
+/// The same as [`WorkerSet::spawn`] for the workers of a standalone registry, which serves `region`.
+pub(crate) fn spawn_registry(
+    region: Region,
+    owner: Option<Arc<Owner>>,
+    notifier: Option<Notifier>,
+    stopping: &watch::Receiver<bool>,
+) -> Vec<JoinHandle<()>> {
+    let owner = owner.map(|w| spawn("registry_owner", region, w.run(stopping.clone())));
+    let notifier = notifier.map(|w| spawn("registry_notify", region, w.run(stopping.clone())));
+    owner.into_iter().chain(notifier).collect()
 }
 
 /// The updater of the Master data that the game of `client` announces.

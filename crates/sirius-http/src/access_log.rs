@@ -1,6 +1,7 @@
 //! Bounded access logging and explicit trusted-hop resolution. Never logs raw URLs.
+use crate::request_id::{route, RequestId};
 use axum::{
-    extract::{ConnectInfo, MatchedPath, Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderMap, HeaderName},
     middleware::{self, Next},
     response::Response,
@@ -132,8 +133,6 @@ fn normalize(ip: IpAddr) -> IpAddr {
 }
 #[derive(Clone, Copy)]
 pub struct ClientIp(pub Option<IpAddr>);
-#[derive(Clone)]
-pub struct RequestId(pub String);
 struct Inner {
     config: Config,
     trust: Trust,
@@ -205,12 +204,8 @@ async fn access(State(log): State<AccessLog>, mut request: Request, next: Next) 
         .get::<ConnectInfo<SocketAddr>>()
         .map(|p| normalize(p.0.ip()));
     let client = log.0.trust.resolve(peer, request.headers());
-    let id = uuid::Uuid::new_v4().to_string();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map_or("<unmatched>", |p| p.as_str())
-        .to_owned();
+    let id = RequestId::of(&mut request);
+    let route = route(&request).to_owned();
     let method = request.method().as_str();
     let method = if matches!(
         method,
@@ -221,13 +216,12 @@ async fn access(State(log): State<AccessLog>, mut request: Request, next: Next) 
         "OTHER".into()
     };
     request.extensions_mut().insert(ClientIp(client));
-    request.extensions_mut().insert(RequestId(id.clone()));
     let mut pending = Pending {
         log,
         start: Instant::now(),
         record: Record {
             timestamp: chrono::Utc::now().to_rfc3339(),
-            request_id: id.clone(),
+            request_id: id.as_str().to_owned(),
             method,
             route,
             peer_ip: peer,
@@ -241,8 +235,9 @@ async fn access(State(log): State<AccessLog>, mut request: Request, next: Next) 
     let mut response = next.run(request).await;
     pending.record.status = Some(response.status().as_u16());
     pending.record.outcome = "response";
-    response
-        .headers_mut()
-        .insert("x-request-id", id.parse().expect("generated UUID header"));
+    response.headers_mut().insert(
+        "x-request-id",
+        id.as_str().parse().expect("generated UUID header"),
+    );
     response
 }

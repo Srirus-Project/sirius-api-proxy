@@ -23,6 +23,7 @@ use sirius_master_pipeline::{
     update::{MasterUpdater, UpdateError},
 };
 use sirius_registry::{Config as RegistryConfig, Prepared};
+use sirius_telemetry::sink;
 use sirius_testkit::game_server::Fixture;
 use std::{
     error::Error,
@@ -145,4 +146,28 @@ pub(crate) fn try_served_hash(directory: &Path) -> Option<String> {
 
 pub(crate) fn served_hash(directory: &Path) -> String {
     try_served_hash(directory).unwrap()
+}
+
+/// An application log file subscriber made the thread default for the returned guard.
+pub(crate) fn capture_application_log(
+    path: &Path,
+) -> (
+    tracing::subscriber::DefaultGuard,
+    tracing_appender::non_blocking::WorkerGuard,
+    tracing::Dispatch,
+) {
+    let config = sirius_telemetry::Config {
+        level: sirius_telemetry::Level::Info,
+        format: sink::Format::Json,
+        output: sink::Output::File {
+            path: path.to_path_buf(),
+            rotation: sink::Rotation::Never,
+            max_files: 1,
+        },
+        queue_capacity: 128,
+    };
+    let (subscriber, guard) = config.subscriber().unwrap();
+    // A second live dispatcher keeps callsite interest from being cached by parallel tests.
+    let second = tracing::Dispatch::new(tracing_subscriber::registry());
+    (tracing::subscriber::set_default(subscriber), guard, second)
 }

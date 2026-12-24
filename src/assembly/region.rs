@@ -6,6 +6,7 @@ use sirius_api::{dispatch, peer, router, RegionState};
 use sirius_core::error::AppError;
 use sirius_game::GameClient;
 use sirius_global_sdk::SdkSessions;
+use sirius_http::request_id;
 use sirius_internal::paths;
 use sirius_master::admission::Gate;
 use sirius_master_pipeline::hub::PublicationHub;
@@ -29,7 +30,7 @@ pub(super) fn build(
     let api_prefix = paths::public(config.region, process.regional_paths);
     let internal_prefix = paths::internal(config.region, process.regional_paths);
     let mut routes = Router::new();
-    for worker in &workers.asset_dispatchers {
+    for (_, worker) in &workers.asset_dispatchers {
         routes = routes.merge(dispatch::router(
             worker.control(),
             &format!("{internal_prefix}/asset-dispatch"),
@@ -49,6 +50,7 @@ pub(super) fn build(
             process.http_compression,
         ))
         .merge(router::internal(&state, &internal_prefix, tokens.internal));
+    let router = request_id::in_region(router, config.region.name());
     Ok(Region { router, workers })
 }
 

@@ -1,7 +1,7 @@
 //! What the routes and the application log say while accounts or the path fail.
 
 use crate::{
-    assembly::fixtures::{client, profile_call, region_around},
+    assembly::fixtures::{capture_application_log, client, profile_call, region_around},
     config::fixtures::{pool_config, single_account_config},
 };
 use hyper::Request;
@@ -11,7 +11,6 @@ use sirius_core::{
     rpc::{PROFILE, VERSION},
 };
 use sirius_game::GameClient;
-use sirius_telemetry::sink;
 use sirius_testkit::{
     game_server::{fixture, sent, sent_versions, Reply},
     http::body,
@@ -19,30 +18,6 @@ use sirius_testkit::{
 };
 use std::time::Duration;
 use tower::ServiceExt;
-
-/// An application log file subscriber made the thread default for the returned guard.
-fn capture_application_log(
-    path: &std::path::Path,
-) -> (
-    tracing::subscriber::DefaultGuard,
-    tracing_appender::non_blocking::WorkerGuard,
-    tracing::Dispatch,
-) {
-    let config = sirius_telemetry::Config {
-        level: sirius_telemetry::Level::Info,
-        format: sink::Format::Json,
-        output: sink::Output::File {
-            path: path.to_path_buf(),
-            rotation: sink::Rotation::Never,
-            max_files: 1,
-        },
-        queue_capacity: 128,
-    };
-    let (subscriber, guard) = config.subscriber().unwrap();
-    // A second live dispatcher keeps callsite interest from being cached by parallel tests.
-    let second = tracing::Dispatch::new(tracing_subscriber::registry());
-    (tracing::subscriber::set_default(subscriber), guard, second)
-}
 
 #[tokio::test]
 async fn path_faults_from_two_accounts_open_the_path_and_leave_accounts_healthy() {

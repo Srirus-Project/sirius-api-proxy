@@ -5,6 +5,7 @@ use sirius_cache::Cached;
 use sirius_core::rpc::strip_account_fields;
 use sirius_protocol::ProtocolBundle;
 use std::sync::Arc;
+use tracing::Instrument;
 
 /// Outcome of the response-cache lookup that runs before admission.
 pub(crate) enum Precheck {
@@ -137,12 +138,14 @@ impl GameClient {
         let key = key.to_owned();
         let route = route.to_owned();
         let input = input.clone();
-        tokio::spawn(async move {
+        let refresh = async move {
             let _guard = guard;
             let _ = client
                 .call_selected(&route, input, account_name.as_deref(), Some(key), None)
                 .await;
-        });
+        };
+        // The log names the request that found the stale entry.
+        tokio::spawn(refresh.in_current_span());
     }
     pub(crate) async fn read_cached(
         &self,

@@ -32,6 +32,7 @@ tracing-appender.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+sirius-telemetry = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
 bytes.workspace = true
 futures.workspace = true

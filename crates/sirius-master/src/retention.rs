@@ -144,7 +144,10 @@ pub async fn retain(output: &Path, retention: Option<Retention>) -> Option<usize
         }
     };
     let output = output.to_owned();
-    match tokio::task::spawn_blocking(move || prune(&writer, &output, keep)).await {
+    // The log of the other thread names the worker as well.
+    let context = tracing::Span::current();
+    let work = move || context.in_scope(|| prune(&writer, &output, keep));
+    match tokio::task::spawn_blocking(work).await {
         Ok(Ok(pruned)) => Some(pruned),
         _ => {
             tracing::warn!(

@@ -9,7 +9,7 @@ use crate::{
 };
 use axum::Router;
 use sirius_core::error::AppError;
-use sirius_http::{access_log::AccessLog, compression, health, listener::LoadedTls};
+use sirius_http::{access_log::AccessLog, compression, health, listener::LoadedTls, request_id};
 use sirius_internal::paths;
 use sirius_master::admission::Gate;
 use std::{net::SocketAddr, sync::Arc};
@@ -70,6 +70,7 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
             internal::router(owner.clone(), notices, token),
         );
     }
+    router = request_id::in_region(router, config.scope.region.name());
     if let Some(log) = &config.access_log {
         router = AccessLog::new(log.clone())
             .map_err(|_| invalid())?
@@ -78,7 +79,7 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
     Ok(Prepared {
         listen: config.listen,
         tls,
-        router,
+        router: request_id::wrap(router),
         owner,
         notifier,
     })

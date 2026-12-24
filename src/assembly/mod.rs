@@ -12,7 +12,7 @@ mod tests;
 mod workers;
 
 pub(crate) use region::for_command;
-pub(crate) use workers::{master_updater, WorkerSet};
+pub(crate) use workers::{master_updater, spawn_registry, WorkerSet};
 
 use crate::config::{credentials, DeploymentConfig, VERSION};
 use axum::Router;
@@ -22,6 +22,7 @@ use sirius_http::{
     access_log::AccessLog,
     health,
     listener::{LoadedTls, TlsConfig},
+    request_id,
 };
 use sirius_master::admission::Gate;
 use sirius_registry::Program;
@@ -55,7 +56,10 @@ impl DeploymentConfig {
         let mut router = health::router("sirius-api-proxy", VERSION);
         let mut workers = WorkerSet::default();
         for (config, tokens) in configs.into_iter().zip(inbound) {
-            let region = region::build(config, tokens, &sdk_sessions, &process)?;
+            // What a part says about its start is about this region.
+            let span = tracing::info_span!("region", region = config.region.name());
+            let build = || region::build(config, tokens, &sdk_sessions, &process);
+            let region = span.in_scope(build)?;
             router = router.merge(region.router);
             workers.append(region.workers);
         }
@@ -65,7 +69,7 @@ impl DeploymentConfig {
         Ok(Prepared {
             tls,
             listen: process.listen,
-            router,
+            router: request_id::wrap(router),
             workers,
         })
     }

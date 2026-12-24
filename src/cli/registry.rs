@@ -14,6 +14,7 @@ pub async fn serve(args: &[&str]) -> Outcome {
     let _logging = config.logging.clone().unwrap_or_default().init()?;
     warn_deprecated_alias();
     let prepared = assembly::prepare_registry(&config)?;
+    let region = config.scope.region;
     let (owner, notifier) = (prepared.owner, prepared.notifier);
     Service {
         name: "Sirius Master registry",
@@ -22,11 +23,7 @@ pub async fn serve(args: &[&str]) -> Outcome {
         tls: prepared.tls,
     }
     .run(
-        |stopping| {
-            let notifier = notifier.map(|n| tokio::spawn(n.run(stopping.clone())));
-            let owner = owner.map(|o| tokio::spawn(o.run(stopping)));
-            owner.into_iter().chain(notifier).collect()
-        },
+        |stopping| assembly::spawn_registry(region, owner, notifier, &stopping),
         stop,
     )
     .await
