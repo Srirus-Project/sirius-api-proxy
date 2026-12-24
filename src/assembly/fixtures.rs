@@ -19,8 +19,10 @@ use sirius_dispatch::worker::Worker;
 use sirius_game::GameClient;
 use sirius_http::{access_log::AccessLog, error::json_client_errors, health};
 use sirius_master::{admission::Gate, fixtures::registry_scope, published, retention::Retention};
+#[cfg(unix)]
+use sirius_master_pipeline::git_stage;
 use sirius_master_pipeline::{
-    database_stage, git_stage,
+    database_stage,
     hub::PublicationHub,
     notify,
     sync::{self, Syncer},
@@ -93,6 +95,8 @@ pub(crate) fn region_syncer(cfg: &Config, hub: Arc<PublicationHub>) -> Arc<Synce
     Syncer::new(cfg.sync_settings().unwrap(), Some(hub)).unwrap()
 }
 
+/// Only the tests with a real Git repository need it, and those run on Unix.
+#[cfg(unix)]
 pub(crate) fn region_git_worker(cfg: &Config, hub: Arc<PublicationHub>) -> git_stage::Worker {
     git_stage::Worker::new(cfg.git_settings().unwrap(), hub).unwrap()
 }
