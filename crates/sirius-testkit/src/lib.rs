@@ -17,6 +17,7 @@ pub mod git;
 pub mod global_game;
 pub mod http;
 pub mod locks;
+pub mod metrics;
 pub mod paths;
 pub mod peer;
 pub mod postgres;

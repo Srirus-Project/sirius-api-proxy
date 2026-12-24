@@ -2811,6 +2811,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "md-5",
+ "metrics",
+ "metrics-exporter-prometheus",
  "proc-macro2",
  "prost",
  "prost-reflect",
