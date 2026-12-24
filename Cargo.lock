@@ -2421,6 +2421,7 @@ dependencies = [
  "sirius-testkit",
  "tempfile",
  "tokio",
+ "tracing",
  "url",
  "yaml_serde",
 ]

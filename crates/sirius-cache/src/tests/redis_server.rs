@@ -2,7 +2,10 @@
 
 use crate::{Cache, Config, Route};
 use serde_json::json;
-use sirius_core::rpc::MUSIC_RANKING;
+use sirius_core::{
+    region::Region,
+    rpc::{ANNOUNCEMENT, MUSIC_RANKING},
+};
 use sirius_testkit::env::TempEnv;
 use std::{collections::BTreeMap, time::Duration};
 
@@ -51,18 +54,22 @@ async fn redis_response_cache_bounds_reads_expires_and_fails_open_on_outage() {
     }
     let mut connection = ready.expect("Redis became ready");
     let env = TempEnv::new("SIRIUS_REDIS_TEST", url);
-    let c = Cache::new(Config::Redis {
-        stale_while_revalidate_ms: 0,
-        route_ttl_ms: BTreeMap::from([(Route::SongRankings, 2000)]),
-        url_env: env.name().into(),
-        namespace: "test".into(),
-        ttl_ms: 100,
-        max_entry_bytes: 1024,
-        operation_timeout_ms: 100,
-    })
+    let c = Cache::new(
+        Config::Redis {
+            stale_while_revalidate_ms: 0,
+            route_ttl_ms: BTreeMap::from([(Route::SongRankings, 2000)]),
+            url_env: env.name().into(),
+            namespace: "test".into(),
+            ttl_ms: 100,
+            max_entry_bytes: 1024,
+            operation_timeout_ms: 100,
+        },
+        Region::Jp,
+    )
     .unwrap();
-    c.put("safe".into(), &json!({"value":42})).await;
-    assert_eq!(c.get("safe").await.unwrap()["value"], 42);
+    c.put_route(ANNOUNCEMENT, "safe".into(), &json!({"value":42}))
+        .await;
+    assert_eq!(c.get(ANNOUNCEMENT, "safe").await.unwrap()["value"], 42);
     c.put_route(MUSIC_RANKING, "override".into(), &json!({"value":43}))
         .await;
     let _: () = redis::cmd("SET")
@@ -71,22 +78,29 @@ async fn redis_response_cache_bounds_reads_expires_and_fails_open_on_outage() {
         .query_async(&mut connection)
         .await
         .unwrap();
-    assert!(c.get("oversized").await.is_none());
+    assert!(c.get(ANNOUNCEMENT, "oversized").await.is_none());
     // Probing several scopes skips the oversized value and spans more than one pipeline.
-    c.put("any-last".into(), &json!({"value":44})).await;
+    c.put_route(ANNOUNCEMENT, "any-last".into(), &json!({"value":44}))
+        .await;
     let keys = ["oversized", "any-1", "any-2", "any-3", "any-4", "any-last"].map(String::from);
-    let found = c.get_any_with_state(&keys).await.unwrap();
+    let found = c.get_any_with_state(ANNOUNCEMENT, &keys).await.unwrap();
     assert_eq!(found.value["value"], 44);
     assert!(!found.stale);
     let pair = ["oversized".to_string(), "any-last".to_string()];
     assert_eq!(
-        c.get_any_with_state(&pair).await.unwrap().value["value"],
+        c.get_any_with_state(ANNOUNCEMENT, &pair)
+            .await
+            .unwrap()
+            .value["value"],
         44
     );
-    assert!(c.get_any_with_state(&keys[..5]).await.is_none());
+    assert!(c
+        .get_any_with_state(ANNOUNCEMENT, &keys[..5])
+        .await
+        .is_none());
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert!(c.get("safe").await.is_none());
-    assert_eq!(c.get("override").await.unwrap()["value"], 43);
+    assert!(c.get(ANNOUNCEMENT, "safe").await.is_none());
+    assert_eq!(c.get(MUSIC_RANKING, "override").await.unwrap()["value"], 43);
     let remaining: i64 = redis::cmd("PTTL")
         .arg("test:override")
         .query_async(&mut connection)
@@ -94,20 +108,31 @@ async fn redis_response_cache_bounds_reads_expires_and_fails_open_on_outage() {
         .unwrap();
     assert!((100..=2000).contains(&remaining));
 
-    let stale = Cache::new(Config::Redis {
-        stale_while_revalidate_ms: 200,
-        route_ttl_ms: BTreeMap::new(),
-        url_env: env.name().into(),
-        namespace: "stale-test".into(),
-        ttl_ms: 20,
-        max_entry_bytes: 4096,
-        operation_timeout_ms: 100,
-    })
+    let stale = Cache::new(
+        Config::Redis {
+            stale_while_revalidate_ms: 200,
+            route_ttl_ms: BTreeMap::new(),
+            url_env: env.name().into(),
+            namespace: "stale-test".into(),
+            ttl_ms: 20,
+            max_entry_bytes: 4096,
+            operation_timeout_ms: 100,
+        },
+        Region::Jp,
+    )
     .unwrap();
-    stale.put("value".into(), &json!({"value":1})).await;
+    stale
+        .put_route(ANNOUNCEMENT, "value".into(), &json!({"value":1}))
+        .await;
     tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(stale.get("value").await.is_none());
-    assert!(stale.get_with_state("value").await.unwrap().stale);
+    assert!(stale.get(ANNOUNCEMENT, "value").await.is_none());
+    assert!(
+        stale
+            .get_with_state(ANNOUNCEMENT, "value")
+            .await
+            .unwrap()
+            .stale
+    );
     let remaining: i64 = redis::cmd("PTTL")
         .arg("stale-test:value")
         .query_async(&mut connection)
@@ -115,13 +140,14 @@ async fn redis_response_cache_bounds_reads_expires_and_fails_open_on_outage() {
         .unwrap();
     assert!((1..=200).contains(&remaining));
     tokio::time::sleep(Duration::from_millis(220)).await;
-    assert!(stale.get_with_state("value").await.is_none());
+    assert!(stale.get_with_state(ANNOUNCEMENT, "value").await.is_none());
     server.0.kill().unwrap();
     server.0.wait().unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
-        assert!(c.get("outage").await.is_none());
-        assert!(c.get_any_with_state(&keys).await.is_none());
-        c.put("outage".into(), &json!({"value":1})).await;
+        assert!(c.get(ANNOUNCEMENT, "outage").await.is_none());
+        assert!(c.get_any_with_state(ANNOUNCEMENT, &keys).await.is_none());
+        c.put_route(ANNOUNCEMENT, "outage".into(), &json!({"value":1}))
+            .await;
     })
     .await
     .unwrap();

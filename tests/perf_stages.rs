@@ -312,20 +312,20 @@ fn perf_stages() {
 
     // Memory response cache: put clones and serializes the Value, a hit parses it back.
     let value = ranking.unwrap();
-    let cache = sirius_cache::Cache::new(sirius_cache::Config::Memory {
+    let config = sirius_cache::Config::Memory {
         ttl_ms: 60_000,
         stale_while_revalidate_ms: 0,
         route_ttl_ms: BTreeMap::new(),
         max_entries: 1024,
         max_bytes: 64 << 20,
         max_entry_bytes: 8 << 20,
-    })
-    .unwrap();
+    };
+    let cache = sirius_cache::Cache::new(config, Region::Jp).unwrap();
     let key = "perf:event_ranking".to_owned();
     let serialized = serde_json::to_vec(&value).unwrap();
     futures::executor::block_on(cache.put_route(EVENT_RANKING, key.clone(), &value));
     assert_eq!(
-        futures::executor::block_on(cache.get(&key)).as_ref(),
+        futures::executor::block_on(cache.get(EVENT_RANKING, &key)).as_ref(),
         Some(&value)
     );
     perf_measure(
@@ -336,7 +336,7 @@ fn perf_stages() {
         |key| futures::executor::block_on(cache.put_route(EVENT_RANKING, key, black_box(&value))),
     );
     perf_measure("cache.get_hit", serialized.len(), 20, none, |_| {
-        futures::executor::block_on(cache.get(black_box(&key))).unwrap()
+        futures::executor::block_on(cache.get(EVENT_RANKING, black_box(&key))).unwrap()
     });
     perf_measure("cache.value_to_vec", serialized.len(), 20, none, |_| {
         serde_json::to_vec(black_box(&value)).unwrap()

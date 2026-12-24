@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use sirius_cache::Config;
 use sirius_core::{
     error::AppError,
+    region::Region,
     rpc::{
         ANNOUNCEMENT, ANNOUNCEMENTS, EVENT_RANKING, MUSIC_RANKING, PLAYER_DATA, PROFILE, VERSION,
         WHOAMI,
@@ -165,14 +166,17 @@ async fn redis_cache_serves_calls_per_account_and_an_outage_fails_no_call() {
 #[tokio::test]
 async fn route_cache_ttls_expire_independently_and_zero_bypasses_rpc_cache() {
     use sirius_cache::{Cache, Route};
-    let cache = Cache::new(Config::Memory {
-        stale_while_revalidate_ms: 0,
-        ttl_ms: 5000,
-        max_entries: 10,
-        max_bytes: 8192,
-        max_entry_bytes: 4096,
-        route_ttl_ms: BTreeMap::from([(Route::Announcement, 20), (Route::EventRankings, 0)]),
-    })
+    let cache = Cache::new(
+        Config::Memory {
+            stale_while_revalidate_ms: 0,
+            ttl_ms: 5000,
+            max_entries: 10,
+            max_bytes: 8192,
+            max_entry_bytes: 4096,
+            route_ttl_ms: BTreeMap::from([(Route::Announcement, 20), (Route::EventRankings, 0)]),
+        },
+        Region::Jp,
+    )
     .unwrap();
     cache
         .put_route(ANNOUNCEMENT, "short".into(), &json!({"value":1}))
@@ -184,9 +188,9 @@ async fn route_cache_ttls_expire_independently_and_zero_bypasses_rpc_cache() {
         .put_route(EVENT_RANKING, "disabled".into(), &json!({"value":3}))
         .await;
     tokio::time::sleep(Duration::from_millis(40)).await;
-    assert!(cache.get("short").await.is_none());
-    assert!(cache.get("disabled").await.is_none());
-    assert_eq!(cache.get("long").await.unwrap()["value"], 2);
+    assert!(cache.get(ANNOUNCEMENT, "short").await.is_none());
+    assert!(cache.get(EVENT_RANKING, "disabled").await.is_none());
+    assert_eq!(cache.get(MUSIC_RANKING, "long").await.unwrap()["value"], 2);
     assert!(cache.ttl(PROFILE).is_none());
     assert!(cache.ttl(PLAYER_DATA).is_none());
     let f = fixture(vec![Reply::version(), ranking_reply(1), ranking_reply(2)]).await;
@@ -584,14 +588,28 @@ async fn stale_cache_has_a_hard_expiry_and_failure_does_not_extend_it() {
     {
         *stale_while_revalidate_ms = 80;
     }
-    let cache = Cache::new(cfg).unwrap();
-    cache.put("expiry".into(), &json!({"value": 1})).await;
-    assert!(!cache.get_with_state("expiry").await.unwrap().stale);
+    let cache = Cache::new(cfg, Region::Jp).unwrap();
+    cache
+        .put_route(ANNOUNCEMENT, "expiry".into(), &json!({"value": 1}))
+        .await;
+    assert!(
+        !cache
+            .get_with_state(ANNOUNCEMENT, "expiry")
+            .await
+            .unwrap()
+            .stale
+    );
     tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(cache.get("expiry").await.is_none());
-    assert!(cache.get_with_state("expiry").await.unwrap().stale);
+    assert!(cache.get(ANNOUNCEMENT, "expiry").await.is_none());
+    assert!(
+        cache
+            .get_with_state(ANNOUNCEMENT, "expiry")
+            .await
+            .unwrap()
+            .stale
+    );
     tokio::time::sleep(Duration::from_millis(90)).await;
-    assert!(cache.get_with_state("expiry").await.is_none());
+    assert!(cache.get_with_state(ANNOUNCEMENT, "expiry").await.is_none());
 
     let f = fixture(vec![
         Reply::version(),

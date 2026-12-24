@@ -45,8 +45,11 @@ The environment variable holds a `redis://` or verified-TLS `rediss://` connecti
 URL, including credentials/database when needed. Never commit its actual value.
 Namespaces accept letters, digits, underscores and hyphens. Redis URLs with query
 or fragment are rejected. Startup validates configuration without requiring Redis
-to be online. Redis errors become cache misses or skipped writes; no raw Redis
-error/URL is sent to API clients. Cache operations consume the logical request's
+to be online. Calls treat a Redis error as a miss or skip the write; no raw Redis
+error/URL is sent to API clients or logged. The [metrics](METRICS.md#response-cache) count
+errors apart from misses. The application log names an outage once, with the first command that
+fails (`event` `response_cache_unavailable`, `error_code` `redis_unavailable`, a warning), and once
+more when commands work again after 30 seconds without a failure (`response_cache_recovered`). Cache operations consume the logical request's
 remaining deadline in addition to their own short operation timeout. Each lookup/write
 is further capped at one quarter of the remaining request budget so an unavailable
 cache cannot consume the entire budget before the game call. Account health is based

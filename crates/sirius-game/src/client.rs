@@ -126,7 +126,7 @@ impl GameClient {
         let timeout = Duration::from_millis(settings.upstream.timeout_ms);
         let inflight = Semaphore::new(settings.upstream.max_inflight);
         let anonymous_calls = Semaphore::new(settings.upstream.anonymous_slots());
-        let response_cache = Cache::new(settings.response_cache.clone())?;
+        let response_cache = Cache::new(settings.response_cache.clone(), settings.region)?;
         Ok(Arc::new(Self {
             settings,
             http,

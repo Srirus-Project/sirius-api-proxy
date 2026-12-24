@@ -73,7 +73,9 @@ impl GameClient {
                 return Precheck::Skipped;
             };
             let budget = deadline.saturating_duration_since(tokio::time::Instant::now()) / 4;
-            match tokio::time::timeout(budget, self.response_cache.get_with_state(&key)).await {
+            match tokio::time::timeout(budget, self.response_cache.get_with_state(route, &key))
+                .await
+            {
                 Err(_) => Precheck::Skipped,
                 Ok(None) => Precheck::Miss(key),
                 Ok(Some(mut cached)) => {
@@ -114,7 +116,9 @@ impl GameClient {
             keys.push(key);
         }
         let budget = deadline.saturating_duration_since(tokio::time::Instant::now()) / 4;
-        match tokio::time::timeout(budget, self.response_cache.get_any_with_state(&keys)).await {
+        match tokio::time::timeout(budget, self.response_cache.get_any_with_state(route, &keys))
+            .await
+        {
             Ok(Some(mut cached)) => {
                 strip_account_fields(route, &mut cached.value);
                 Precheck::Hit(cached.value)
@@ -154,7 +158,7 @@ impl GameClient {
         deadline: tokio::time::Instant,
     ) -> Option<Value> {
         let budget = deadline.saturating_duration_since(tokio::time::Instant::now()) / 4;
-        let mut value = tokio::time::timeout(budget, self.response_cache.get(key))
+        let mut value = tokio::time::timeout(budget, self.response_cache.get(route, key))
             .await
             .ok()??;
         strip_account_fields(route, &mut value);
@@ -167,9 +171,10 @@ impl GameClient {
         deadline: tokio::time::Instant,
     ) -> Option<Cached> {
         let budget = deadline.saturating_duration_since(tokio::time::Instant::now()) / 4;
-        let mut cached = tokio::time::timeout(budget, self.response_cache.get_with_state(key))
-            .await
-            .ok()??;
+        let mut cached =
+            tokio::time::timeout(budget, self.response_cache.get_with_state(route, key))
+                .await
+                .ok()??;
         strip_account_fields(route, &mut cached.value);
         Some(cached)
     }
