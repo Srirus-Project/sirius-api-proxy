@@ -54,9 +54,10 @@ together. Keep these unless a change is announced in `CHANGELOG.md` with its upg
 - the `sirius_*` tables, and what is sent to the game, its SDK and its CDN.
 
 A new configuration key is optional, and leaving it out keeps the old behaviour. Earlier releases refuse unknown keys, so
-name every new key in the changelog: it has to be removed before a rollback. The samples in `tests/fixtures/contracts` and
-`tests/fixtures/game-wire` pin all this; read the README there before you change one. The Rust interfaces of the crates are
-internal and may change at any time.
+name every new key in the changelog and in docs/DEPLOYMENT_CHECKS.md: it has to be removed before a rollback. The samples in
+`tests/fixtures/contracts` and `tests/fixtures/game-wire` pin all this; read the README there before you change one.
+`scripts/upgrade-rehearsal.sh` runs the previous release and this one in turn on the same state, see docs/RELEASING.md. The
+Rust interfaces of the crates are internal and may change at any time.
 
 ## Checks
 

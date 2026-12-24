@@ -171,7 +171,8 @@ with a new version or a migration, never as a side effect:
 - the fingerprint of a protocol bundle.
 
 The samples in `tests/fixtures/contracts` and `tests/fixtures/game-wire` pin them, together with every
-request to the game and to its SDK. The Rust interfaces of the crates are internal and carry no such
+request to the game and to its SDK. The [upgrade rehearsal](RELEASING.md#upgrade-rehearsal) lets the
+previous release and this one take turns on them. The Rust interfaces of the crates are internal and carry no such
 promise.
 
 ## Adding a crate

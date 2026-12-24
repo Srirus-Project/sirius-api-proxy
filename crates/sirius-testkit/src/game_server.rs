@@ -85,7 +85,7 @@ pub async fn fixture(replies: Vec<Reply>) -> Fixture {
 
 /// Answers every request with what `answer` returns for its path. A request gets its answer before
 /// its body is read, so parallel requests are answered in the order of their arrival.
-pub(crate) async fn serve(answer: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Fixture {
+pub async fn serve(answer: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let received = Arc::new(Mutex::new(Vec::new()));

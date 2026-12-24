@@ -12,8 +12,8 @@ Below, `X.Y.Z` is the version in `Cargo.toml` and `vX.Y.Z` its tag. A version wi
 
 The section `## X.Y.Z` of `CHANGELOG.md` becomes the text of the GitHub release, because many people
 read only that page before an upgrade. Rename the heading `## Unreleased` when the version is set.
-The section must name intended behaviour changes, new configuration keys with their defaults, the
-upgrade order when owner and consumer differ, and what to do before a rollback. It must not name
+The section must name what to check before the upgrade, intended behaviour changes, new configuration keys
+with their defaults, the upgrade order when owner and consumer differ, and what to do before a rollback. It must not name
 hosts, private addresses, server paths or accounts.
 
 `python3 scripts/release-notes.py X.Y.Z` prints the text. The release stops when the section is missing
@@ -54,6 +54,26 @@ or empty.
    crates.io to cache dependencies.
 6. Audit the tracked tree and every public branch/tag for credentials, private paths and
    unnecessary history. Keep any development-history backup outside the repository.
+
+## Upgrade rehearsal
+
+Operators change the program and nothing else, in both directions. Rehearse that when a release changes
+stored state, the messages between services or the configuration. Unpack the source of the previous
+release, then run in a container with Rust, Git and PostgreSQL 17:
+
+```sh
+scripts/upgrade-rehearsal.sh PREVIOUS_SOURCE
+```
+
+It builds both releases and starts a publisher, a registry and a consumer with synthetic data. Their
+programs change one after the other from the old release to the new one and back, while the directories,
+the databases, Redis and the configuration files stay. After every step new Master data has to reach every
+service, and queries, client tokens and peer calls have to work. The old release has to read what the new
+one has written, a dispatch ledger with a superseded delivery included, and nothing may be logged in,
+exported or downloaded a second time. At the end the new release runs with every new setting, and the old
+one has to refuse each of them. The scenario is in `examples/upgrade-rehearsal`; extend it together with
+the state or the settings that a release adds, and drop what the previous release already knows. No
+workflow runs it, because it needs the source of another release.
 
 ## Publication gate
 
