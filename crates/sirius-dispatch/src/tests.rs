@@ -10,8 +10,10 @@ mod log;
 mod outbox;
 mod polling;
 mod submission;
+mod supersede;
 
 use crate::config::{Config, Settings, Target};
+use serde_json::{json, Value};
 use sirius_core::{
     region::{Platform, Region},
     scope::Scope,
@@ -70,4 +72,16 @@ fn snapshot(resource_version: &str) -> ResourceSnapshot {
         bundle_base_url: None,
         cdn_authorization: None,
     }
+}
+/// The outcome of a job that did everything for this version.
+fn outcome(resource_version: &str) -> Value {
+    json!({
+        "verification": {
+            "region": "jp", "environment": "release", "platform": "iOS",
+            "resource_version": resource_version, "platform_hash": "hash1",
+            "catalog_sha256": "b".repeat(64), "catalog_verified": true, "full_catalog": true,
+        },
+        "export": {"full_export": true, "retained": true, "files": 1, "bytes": 10},
+        "publication_id": null,
+    })
 }

@@ -132,27 +132,38 @@ impl Outbox {
         }
         Ok(batch)
     }
-    /// Reobserving any known identity preserves its state, including terminal failures.
-    pub fn observe(&mut self, identity: Identity) -> Result<String, Error> {
+    /// Notes what the game has now. Reobserving any known identity preserves its state, including
+    /// terminal failures.
+    ///
+    /// In the same write leaves what still waits for the same delivery with another identity, also
+    /// when the game has returned to a known one. Answers the keys that have left. Their identities
+    /// are unknown again, so the game can return to them as well.
+    pub(crate) fn record(&mut self, identity: Identity) -> Result<Vec<String>, Error> {
         let key = identity.key()?;
-        if self.ledger.entries.contains_key(&key) {
-            return Ok(key);
-        }
-        if self.archived(&key)?.is_some() {
-            return Ok(key);
-        }
-        if self.ledger.entries.len() >= self.capacity {
-            return Err(Error::Full);
+        let known = self.ledger.entries.contains_key(&key) || self.archived(&key)?.is_some();
+        let outdated = self.ledger.outdated_by(&identity);
+        if known && outdated.is_empty() {
+            return Ok(outdated);
         }
         let mut ledger = self.ledger.clone();
-        ledger.entries.insert(
-            key.clone(),
-            Entry {
-                identity,
-                state: State::Pending,
-            },
-        );
+        for key in &outdated {
+            ledger.remove(key);
+        }
+        if !known {
+            if ledger.entries.len() >= self.capacity {
+                return Err(Error::Full);
+            }
+            let state = State::Pending;
+            ledger.entries.insert(key, Entry { identity, state });
+        }
         self.commit(ledger)?;
+        Ok(outdated)
+    }
+    /// The key of an identity that the ledger knows from now on, for tests without a worker.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn observe(&mut self, identity: Identity) -> Result<String, Error> {
+        let key = identity.key()?;
+        self.record(identity)?;
         Ok(key)
     }
     /// Record possible network side effects before sending. Never reset this timestamp on retries.

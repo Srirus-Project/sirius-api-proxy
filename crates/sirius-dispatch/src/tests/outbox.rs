@@ -346,7 +346,10 @@ fn dispatch_archive_preserves_deduplication_capacity_and_recovers_interrupted_co
     let entry = store.archive_completed(&key, &job).unwrap();
     assert!(store.entries().is_empty());
     assert_eq!(store.archive_completed(&key, &job).unwrap(), entry);
-    let second = store.observe(fixtures::identity("v2")).unwrap();
+    // Another delivery, which the return of the first one leaves alone.
+    let mut elsewhere = fixtures::identity("v2");
+    elsewhere.request.profile = "subset".into();
+    let second = store.observe(elsewhere).unwrap();
     assert_eq!(store.observe(identity.clone()).unwrap(), key);
     assert_eq!(store.entries().len(), 1);
     assert_eq!(store.next_batch(1).unwrap()[0].0, second);

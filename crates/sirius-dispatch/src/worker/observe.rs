@@ -1,8 +1,44 @@
-//! What the game has now.
-use super::Worker;
-use crate::outbox::Error;
+//! What the game has now, and what it had before.
+use super::{label, Worker};
+use crate::{
+    failure::FailureCode,
+    outbox::{Error, Identity, State},
+};
 use sirius_internal::snapshot::ResourceSnapshot;
+use std::collections::VecDeque;
 
+/// Enough for sixteen versions at the greatest number of targets.
+const REMEMBERED: usize = 256;
+
+/// The identities that this process has recorded for all targets, the latest one last.
+///
+/// The ledger has no order, so a restart begins without one. What is missing here is older than
+/// everything in it.
+#[derive(Default)]
+pub(super) struct Observed(VecDeque<Identity>);
+impl Observed {
+    /// Answers whether this is a change: the first resources of the target, or others than before.
+    fn record(&mut self, identity: &Identity) -> bool {
+        let mut latest = self.0.iter().rev();
+        if latest.find(|known| known.same_delivery(identity)) == Some(identity) {
+            return false;
+        }
+        self.0.retain(|known| known != identity);
+        if self.0.len() == REMEMBERED {
+            self.0.pop_front();
+        }
+        self.0.push_back(identity.clone());
+        true
+    }
+    /// What the target of `identity` had to get after it.
+    pub(super) fn newer_than<'a>(
+        &'a self,
+        identity: &'a Identity,
+    ) -> impl Iterator<Item = &'a Identity> {
+        let later = self.0.iter().rev().take_while(move |i| *i != identity);
+        later.filter(move |i| i.same_delivery(identity))
+    }
+}
 impl Worker {
     /// Observation does not dispatch synchronously from any public/internal snapshot route.
     pub fn observe(&mut self, snapshot: &ResourceSnapshot) -> Result<(), Error> {
@@ -17,7 +53,34 @@ impl Worker {
                 .target
                 .identity(snapshot)
                 .map_err(|_| Error::Invalid)?;
-            self.outbox.observe(identity)?;
+            let region = self.scope.region.name();
+            let profile = remote.target.profile.as_str();
+            let target = label(&remote.destination);
+            for key in self.outbox.record(identity.clone())? {
+                self.refusals.remove(&key);
+                tracing::info!(
+                    region,
+                    profile,
+                    target,
+                    event = "asset_dispatch_replaced",
+                    "Outdated asset job dropped before an updater accepted it"
+                );
+            }
+            let entry = self.outbox.entries().get(&identity.key()?);
+            let superseded = matches!(
+                entry.map(|entry| &entry.state),
+                Some(State::Failed { code, .. }) if code == FailureCode::Superseded.name()
+            );
+            // The game went back to resources that were given up for later ones.
+            if self.observed.record(&identity) && superseded {
+                tracing::warn!(
+                    region,
+                    profile,
+                    target,
+                    error_code = FailureCode::Superseded.name(),
+                    "Asset dispatch requires operator reconciliation"
+                );
+            }
         }
         Ok(())
     }
@@ -41,5 +104,37 @@ impl Worker {
                 "Asset versions are observed again after the maintenance"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::identity;
+
+    /// A forgotten identity counts as older than every remembered one, which it is.
+    #[test]
+    fn observed_identities_keep_their_order_and_are_bounded() {
+        let mut observed = Observed::default();
+        let mut elsewhere = identity("v0");
+        elsewhere.request.profile = "subset".into();
+        assert!(observed.record(&elsewhere));
+        let versions: Vec<_> = (0..=REMEMBERED)
+            .map(|i| identity(&format!("v{i}")))
+            .collect();
+        for version in &versions {
+            assert!(observed.record(version));
+            assert!(!observed.record(version));
+        }
+        assert_eq!(observed.0.len(), REMEMBERED);
+        assert_eq!(observed.newer_than(&versions[0]).count(), REMEMBERED);
+        let newer: Vec<_> = observed.newer_than(&versions[REMEMBERED - 2]).collect();
+        assert_eq!(newer, [&versions[REMEMBERED], &versions[REMEMBERED - 1]]);
+        // The game goes back.
+        assert!(observed.record(&versions[1]));
+        assert_eq!(observed.0.len(), REMEMBERED);
+        assert_eq!(observed.newer_than(&versions[1]).count(), 0);
+        let newer: Vec<_> = observed.newer_than(&versions[REMEMBERED]).collect();
+        assert_eq!(newer, [&versions[1]]);
     }
 }

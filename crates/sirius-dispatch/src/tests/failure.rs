@@ -12,6 +12,7 @@ fn persisted(code: FailureCode) -> &'static str {
         JobFailed => "job_failed",
         JobCancelled => "job_cancelled",
         OutcomeMismatch => "outcome_mismatch",
+        Superseded => "superseded",
         JobPruned => "job_pruned",
         SubmissionRefused => "submission_refused",
         SubmissionRejected => "submission_rejected",
@@ -35,8 +36,8 @@ fn asset_dispatch_failure_codes_cover_worker() {
         assert!(name.len() <= 64 && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
         assert_ne!(name, "other");
     }
-    assert_eq!(names.len(), 13);
-    for unknown in ["other", "", "JobFailed", "job_failed ", "superseded"] {
+    assert_eq!(names.len(), 14);
+    for unknown in ["other", "", "JobFailed", "job_failed ", "outdated"] {
         assert_eq!(FailureCode::from_name(unknown), None, "{unknown:?}");
     }
 }

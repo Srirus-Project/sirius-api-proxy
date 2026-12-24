@@ -113,4 +113,16 @@ impl Ledger {
             self.reconciliation_cursor = None;
         }
     }
+    /// The keys of what still waits for the same delivery as `identity`, but is not worth a job any
+    /// more. No updater has accepted a pending entry, so without them the ledger forgets nothing that
+    /// has happened.
+    pub(super) fn outdated_by(&self, identity: &Identity) -> Vec<String> {
+        let entries = self.entries.iter();
+        let outdated = entries.filter(|(_, entry)| {
+            entry.state == State::Pending
+                && entry.identity != *identity
+                && entry.identity.same_delivery(identity)
+        });
+        outdated.map(|(key, _)| key.clone()).collect()
+    }
 }

@@ -1,5 +1,5 @@
 //! One pass over the deliveries that are not finished.
-use super::{Remote, Worker};
+use super::{label, Remote, Worker};
 use crate::{
     control::ReconcileStatus,
     failure::FailureCode,
@@ -94,9 +94,30 @@ impl Worker {
                         outcome.publication_id,
                     )
                 }
+                Some(outcome) if self.is_newer(&entry.identity, &outcome) => {
+                    self.supersede(key, entry)
+                }
                 _ => self.fail(key, entry, FailureCode::OutcomeMismatch, None),
             },
         }
+    }
+    /// Whether a job confirms what the target of `identity` had to get after it. The updater takes
+    /// the resources that the game has when the job runs, not when it was submitted.
+    fn is_newer(&self, identity: &Identity, outcome: &Outcome) -> bool {
+        let mut newer = self.observed.newer_than(identity);
+        newer.any(|identity| matches_outcome(identity, outcome))
+    }
+    /// Ends the delivery of outdated resources. Unlike [`Worker::fail`] this calls no operator.
+    fn supersede(&mut self, key: &str, entry: &Entry) -> Result<(), Error> {
+        self.outbox.fail(key, FailureCode::Superseded)?;
+        tracing::info!(
+            region = self.scope.region.name(),
+            profile = entry.identity.request.profile.as_str(),
+            target = label(&entry.identity.destination_sha256),
+            error_code = FailureCode::Superseded.name(),
+            "Asset job delivered newer resources than the ones it was submitted for"
+        );
+        Ok(())
     }
 }
 fn matches_outcome(identity: &Identity, o: &Outcome) -> bool {

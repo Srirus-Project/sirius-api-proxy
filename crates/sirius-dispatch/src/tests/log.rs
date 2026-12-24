@@ -1,7 +1,7 @@
 //! What the worker logs: fixed codes and the hash of an address, never the address, a credential or
 //! an answer.
 
-use super::{settings, snapshot};
+use super::{outcome, settings, snapshot};
 use crate::{
     failure::FailureCode, fixtures::NoSnapshots, outbox::Outbox, source::SnapshotSource,
     worker::Worker,
@@ -108,6 +108,67 @@ async fn every_refused_or_failed_request_is_logged_with_its_stage_and_code() {
         assert!(line.ends_with(&expected), "{line}\n{expected}");
     }
     assert!(!log.contains("must-not-leak") && !log.contains("updater-token"));
+}
+
+/// Only a return to resources that no job has delivered calls an operator.
+#[tokio::test]
+async fn outdated_deliveries_are_logged_apart_from_failures() {
+    let logs = Capture::default();
+    let _second = Dispatch::new(tracing_subscriber::registry());
+    let updater = Updater::answering([202, 429]);
+    let (origin, server) = peer_http_server(updater.router()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let settings = settings(&directory.path().join("outbox"), &[&origin]);
+    let mut worker = Worker::new(settings, Box::new(NoSnapshots)).unwrap();
+    async {
+        worker.observe(&snapshot("r1")).unwrap();
+        worker.reconcile().await.unwrap();
+        // The job of r1 was still in the queue when the game got r2.
+        updater.complete(outcome("r2"));
+        worker.observe(&snapshot("r2")).unwrap();
+        worker.reconcile().await.unwrap();
+        worker.observe(&snapshot("r3")).unwrap();
+        for _ in 0..2 {
+            worker.observe(&snapshot("r1")).unwrap();
+        }
+    }
+    .with_subscriber(subscriber(&logs))
+    .await;
+    server.abort();
+    let digest = digest(format!("{origin}/").as_bytes());
+    let common = format!(r#"region="jp" profile="full" target="{}""#, &digest[..12]);
+    let superseded = "Asset job delivered newer resources than the ones it was submitted for";
+    let replaced = format!(
+        r#": Outdated asset job dropped before an updater accepted it {common} event="asset_dispatch_replaced""#
+    );
+    let expected = [
+        (" WARN", r#"error_code="asset_dispatch_busy""#.to_owned()),
+        (
+            " INFO",
+            format!(r#": {superseded} {common} error_code="superseded""#),
+        ),
+        // The game gets r3, and then it returns to r1.
+        (" INFO", replaced.clone()),
+        (" INFO", replaced),
+        (
+            " WARN",
+            format!(
+                r#": Asset dispatch requires operator reconciliation {common} error_code="superseded""#
+            ),
+        ),
+    ];
+    let log = logs.text();
+    let mut lines: Vec<_> = log.lines().collect();
+    assert_eq!(lines.len(), expected.len(), "{log}");
+    // Which of the two entries comes first in a pass depends on their keys.
+    if lines[0].starts_with(" INFO") {
+        lines.swap(0, 1);
+    }
+    for (line, (level, end)) in lines.iter().zip(expected) {
+        assert!(line.starts_with(level), "{line}");
+        assert!(line.contains(" sirius_dispatch::worker::"), "{line}");
+        assert!(line.ends_with(&end), "{line}\n{end}");
+    }
 }
 
 /// Answers in this order. Then the game says nothing any more.

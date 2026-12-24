@@ -32,6 +32,8 @@ Long-running or unavailable jobs cannot permanently monopolize the first batch. 
 committed before network work; restart continues after the previous batch, and interrupted work
 returns on a later rotation. A failed game refresh still permits polling
 previously submitted work. Shutdown cancels requests; pre-send state makes interrupted POSTs visible.
+What happens to deliveries that a new version overtakes is described in
+[Outdated deliveries](#outdated-deliveries).
 
 ```yaml
 asset_dispatch:
@@ -56,8 +58,9 @@ Set `require_publication: false` when retaining verified exports locally without
 provider. Full-export requirements accept retained local files or a verified storage publication;
 validation-only export does not satisfy them. A completed job must match region, environment,
 platform, resource version and platform hash. Missing/legacy outcomes or mismatched scope are
-terminal reconciliation failures. The actual catalog digest/publication UUID are persisted only
-on a match. HTTP acceptance is not completion.
+terminal reconciliation failures, except for a job that delivered a newer version, see
+[Outdated deliveries](#outdated-deliveries). The actual catalog digest/publication UUID are persisted
+only on a match. HTTP acceptance is not completion.
 
 The listener configuration rejects updater tokens equal to any configured region's API, internal
 or CDN credentials. Environment references are resolved at startup. Each region needs its own state
@@ -156,7 +159,8 @@ lost or timed-out response does not prove the change was rolled back: query stat
 the identical adoption. Management requests do not accelerate observation/polling or race
 in-flight submissions. Automatic replay of uncertain POSTs remains intentionally disabled.
 
-The working ledger has a hard capacity and no automatic pruning. Confirmed completions can be
+The working ledger has a hard capacity and no automatic pruning except for replaced
+[pending entries](#outdated-deliveries). Confirmed completions can be
 explicitly archived to free capacity while retaining permanent deduplication, as described below.
 Capacity exhaustion refuses new observations (reported by `/status` as the observation result
 `capacity_exhausted`) but leaves reconciliation and online management available. If the worker has stopped after a reconciliation persistence error, use offline
@@ -183,6 +187,40 @@ Omitting the field preserves the existing transport behavior. It identifies the 
 a secret; do not place credentials in it. Changing it does not change durable job identity
 or create a second submission of the same catalog.
 
+## Outdated deliveries
+
+A job names no version. The updater takes the resources that the game has when the job runs, so only
+the latest identity of a target is worth a job.
+
+- **Not accepted yet.** Every observation removes the pending entries with another identity for the
+  same destination, region, profile, operation, environment and platform, in the same ledger write that
+  records the current identity if that is a new one. It does not matter whether the version, the
+  platform hash, the profile revision or the required scope is another one. The current identity can
+  also be known already: the game has returned to a version that was delivered, or a ledger of 1.3.7
+  has several versions that wait. No updater has accepted a pending entry, so nothing has to be
+  remembered: if the game returns to a removed version, that version is recorded and dispatched again
+  with the same key. A removed entry is unknown to the administrative routes (404). The capacity is
+  checked after the removal, and the count of busy answers begins again. `sending` and `submitted`
+  entries always stay.
+- **Accepted, but overtaken in the queue of the updater.** The entry stays and its job is polled. A job
+  that completes with everything that a newer identity of the same target requires ends its entry as
+  `failed` with the code `superseded` instead of `outcome_mismatch`. Nobody has to act: the newer
+  version has its own entry and job.
+
+The ledger does not store in which order the identities came. The worker knows it from its
+observations since the start of the service, so an older version, a version that was never observed
+and any other version before the first observation after a restart still end as `outcome_mismatch`.
+
+A superseded identity stays reserved like every other failure, and its job never delivered the version
+that it was submitted for. If the game returns to that version, the worker warns with the code
+`superseded`, once per return and start: raise `profile_revision` to dispatch it.
+
+| Log event | Level | Meaning |
+| --- | --- | --- |
+| `event` `asset_dispatch_replaced` | info | A pending entry was removed because the target gets another identity now; one line for each |
+| `error_code` `superseded` | info | The job of an outdated entry delivered a newer version |
+| `error_code` `superseded` | warn | The game has returned to a superseded version |
+
 ## Worker status
 
 `GET /internal/v1/asset-dispatch/status` (regional deployments: `/internal/v1/{region}/...`)
@@ -201,7 +239,7 @@ configuration enables it; profiles without `asset_dispatch` have no route.
 | `last_observation` | `{at, result, resource_version}`. `result` is `recorded`, `maintenance` (the game reported maintenance, which is not a failure), `unavailable` (no fresh game snapshot for another reason), `rejected`, `capacity_exhausted` or `storage_failed`; `resource_version` is set only for `recorded`. |
 | `last_reconcile` | `{at, result, batch, transport_errors}`. `result` is `completed` or `storage_failed`; `batch` is the number of entries selected (at most 16); `transport_errors` counts updater requests that failed without a definite answer in that pass. |
 | `entries` | Working-ledger counts: `total`, `capacity`, `pending`, `sending`, `submitted`, `completed`, `failed` and `busy_retrying` (pending entries the updater refused as busy and that will be resubmitted). |
-| `failed_by_code` | Failed working entries by code. Only codes this worker writes are named; any other persisted code counts as `other`. Zero counts are omitted. |
+| `failed_by_code` | Failed working entries by code. `superseded` needs no operator unless the game returns to that version. Only codes this worker writes are named; any other persisted code counts as `other`. Zero counts are omitted. |
 
 Counts cover the working ledger only, like the list's `total`; archived completions are
 excluded. They are refreshed at each phase change, before each submission POST and after each

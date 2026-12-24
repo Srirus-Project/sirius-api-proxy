@@ -30,6 +30,9 @@ failure_codes! {
     JobCancelled = "job_cancelled",
     /// The job completed without an outcome, or for other resources or a smaller scope.
     OutcomeMismatch = "outcome_mismatch",
+    /// The job completed with what the same target had to get after this. The delivery is outdated,
+    /// not lost, so no operator has to act.
+    Superseded = "superseded",
     /// The updater no longer knows the accepted job.
     JobPruned = "job_pruned",
     /// The updater was busy at every attempt.

@@ -1,6 +1,6 @@
 //! What the worker makes of a job that the updater has accepted.
 
-use super::{settings, snapshot};
+use super::{outcome, settings, snapshot};
 use crate::{
     control::DispatchStatus,
     fixtures::{identity, NoSnapshots},
@@ -49,18 +49,6 @@ fn job(status: &str, key: &str) -> Value {
         "idempotency_sha256": key,
     })
 }
-/// The outcome that completes the delivery.
-fn outcome() -> Value {
-    json!({
-        "verification": {
-            "region": "jp", "environment": "release", "platform": "iOS", "resource_version": "r1",
-            "platform_hash": "hash1", "catalog_sha256": "b".repeat(64), "catalog_verified": true,
-            "full_catalog": true,
-        },
-        "export": {"full_export": true, "retained": true, "files": 1, "bytes": 10},
-        "publication_id": null,
-    })
-}
 fn completed(key: &str, outcome: Value) -> Value {
     let mut job = job("completed", key);
     job["outcome"] = outcome;
@@ -100,7 +88,7 @@ async fn an_accepted_job_ends_with_the_code_of_its_answer() {
         ("/export/retained", json!(false)),
         ("/export", json!(null)),
     ] {
-        let mut outcome = outcome();
+        let mut outcome = outcome("r1");
         *outcome.pointer_mut(field).unwrap() = value;
         let (state, _) = poll(200, |key| completed(key, outcome)).await;
         assert_eq!(code(state), "outcome_mismatch", "{field}");
@@ -109,7 +97,7 @@ async fn an_accepted_job_ends_with_the_code_of_its_answer() {
 
 #[tokio::test]
 async fn an_accepted_job_completes_or_waits_for_the_next_pass() {
-    let (state, status) = poll(200, |key| completed(key, outcome())).await;
+    let (state, status) = poll(200, |key| completed(key, outcome("r1"))).await;
     let done = State::Completed {
         job_id: JOB.into(),
         catalog_sha256: "b".repeat(64),
@@ -143,7 +131,7 @@ async fn an_id_in_another_form_makes_the_answer_invalid() {
         (publication.to_uppercase(), Some("invalid_job_response")),
         (publication.replace('-', ""), Some("invalid_job_response")),
     ] {
-        let mut outcome = outcome();
+        let mut outcome = outcome("r1");
         outcome["publication_id"] = id.as_str().into();
         let (state, _) = poll(200, |key| completed(key, outcome)).await;
         let code = match &state {

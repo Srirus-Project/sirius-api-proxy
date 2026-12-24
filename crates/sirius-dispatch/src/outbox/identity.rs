@@ -40,6 +40,14 @@ impl Identity {
         let bytes = serde_json::to_vec(&(1u8, self)).map_err(|_| Error::Invalid)?;
         Ok(format!("sirius-{}", digest(&bytes)))
     }
+    /// Whether both are for the same target and job, whatever they deliver and on which terms. Only
+    /// the later one of the two is worth a job.
+    pub(crate) fn same_delivery(&self, other: &Self) -> bool {
+        self.destination_sha256 == other.destination_sha256
+            && self.request == other.request
+            && self.environment == other.environment
+            && self.platform == other.platform
+    }
 }
 /// Whether [`Identity::key`] could have answered this text, which also makes it safe in a path.
 pub(crate) fn valid_key(key: &str) -> bool {

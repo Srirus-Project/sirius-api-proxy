@@ -28,8 +28,13 @@ fn job() -> String {
 async fn control_answers_pages_and_entries_of_the_ledger_and_the_archive() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = Outbox::open(directory.path(), 10).unwrap();
-    let mut keys: Vec<_> = ["v1", "v2", "v3"]
-        .map(|version| store.observe(identity(version)).unwrap())
+    // Each for another target, because one target waits for one version only.
+    let mut keys: Vec<_> = ["a", "b", "c"]
+        .map(|destination| {
+            let mut identity = identity("v1");
+            identity.destination_sha256 = destination.repeat(64);
+            store.observe(identity).unwrap()
+        })
         .into();
     keys.sort();
     let job = job();
@@ -68,9 +73,9 @@ async fn control_answers_pages_and_entries_of_the_ledger_and_the_archive() {
 async fn control_tells_wrong_arguments_unknown_keys_and_conflicts_apart() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = Outbox::open(directory.path(), 10).unwrap();
-    let pending = store.observe(identity("v1")).unwrap();
     let lost = store.observe(identity("v2")).unwrap();
     store.fail(&lost, FailureCode::SubmissionAmbiguous).unwrap();
+    let pending = store.observe(identity("v1")).unwrap();
     let absent = identity("v3").key().unwrap();
     let (control, owner) = serve(store);
 

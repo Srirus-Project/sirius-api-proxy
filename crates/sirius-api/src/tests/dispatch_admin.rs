@@ -230,7 +230,10 @@ async fn dispatch_archive_admin_requires_auth_completion_and_survives_owner_rest
     store.begin_send(&key).unwrap();
     store.acknowledge(&key, &job).unwrap();
     store.complete(&key, &job, &"b".repeat(64), None).unwrap();
-    let pending = store.observe(fixtures::identity("v2")).unwrap();
+    // Another delivery, which the return of the first one leaves alone.
+    let mut elsewhere = fixtures::identity("v2");
+    elsewhere.request.profile = "subset".into();
+    let pending = store.observe(elsewhere).unwrap();
     let (control, mut commands, _) = channel(DispatchStatus::pending(&store, 2));
     let owner = tokio::spawn(async move {
         while let Some(command) = commands.recv().await {

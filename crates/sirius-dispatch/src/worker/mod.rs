@@ -18,6 +18,7 @@ use crate::{
     outbox::{self, Entry, Identity, Outbox},
     source::SnapshotSource,
 };
+use observe::Observed;
 use sirius_core::{error::AppError, scope::Scope};
 use sirius_internal::snapshot::ResourceSnapshot;
 use std::{collections::HashMap, ops::ControlFlow, sync::Arc, time::Duration};
@@ -53,6 +54,7 @@ pub struct Worker {
     /// Busy answers (429/503) per entry since this process started; bounded by
     /// [`submit::MAX_REFUSALS`] before the entry fails as `submission_refused`.
     refusals: HashMap<String, u32>,
+    observed: Observed,
     /// Whether the game was under maintenance when it answered last.
     maintenance: bool,
     status: watch::Sender<DispatchStatus>,
@@ -112,6 +114,7 @@ impl Worker {
             control,
             commands,
             refusals: HashMap::new(),
+            observed: Observed::default(),
             maintenance: false,
             status,
             transport_errors: 0,
