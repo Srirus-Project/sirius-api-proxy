@@ -91,6 +91,7 @@ Beside the keys of its worker, every document of a worker that has started says:
 | `consecutive_failures` | Failed passes since then |
 | `last_error` | `step`, `code` and time (`at`) of the last failure, or null. A success keeps it, so compare `at` with `last_success_at` |
 | `maintenance_since` | The first pass that found the maintenance. It stays until the game announces a version again, also when a pass fails in between. Absent when there is none |
+| `retry_at` | Not before this time is the announced version tried again, see [below](#versions-that-keep-failing). Absent when it is not held back |
 
 All of it is kept in memory and starts again with the process. `step` is where a pass stopped, also at
 its deadline: `lock` (waiting for the write lock of the directory), `version` (asking the game),
@@ -120,3 +121,22 @@ announced a version, for example because the game cannot be reached or another p
 failure and does not end the maintenance. `Master update failed` has the code as
 `error_code`, the step as `stage` and an HTTP `status` of the CDN if there is one; `master_sync_failed`
 has the first two.
+
+## Versions that keep failing
+
+A version whose files are missing or broken on the CDN is not loaded again in every interval. After the
+second failure in a row its next attempt comes after twice `interval_seconds`, then after four times and
+so on, up to 30 minutes. With an interval of 30 minutes or more nothing changes.
+
+- The game is still asked in every interval. A new version, asset version, CDN root or password is tried
+  at once.
+- Only what the CDN has for the version counts: an HTTP status other than 429 and 5xx, and the codes
+  `invalid_format`, `integrity`, `decryption` and `size_limit`. A CDN that cannot be reached, a deadline,
+  a version that changed during the update, maintenance and failures of the local storage do not.
+- A pass that holds the version back reports `failed` with `retry_at`. It leaves `consecutive_failures`
+  and `last_error` as they are, and the log has a `master_update_held`. The failure before it has the wait
+  as `cooldown_ms`.
+- The one-shot command `master-update` never waits, and a restart forgets the failures.
+
+A CDN that gets the files after the game announced their version can therefore be noticed up to 30
+minutes later than before, if it takes longer than two intervals.

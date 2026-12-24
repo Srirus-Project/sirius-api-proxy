@@ -61,7 +61,7 @@ the fields `event` and `error_code`, or match every target that begins with `sir
 | `new_player` | Whether a login created the player, as `true` or `false` |
 | `sdk_code` | The number that the SDK of the game answered with |
 | `node` | The name of a node in the configuration, never its origin |
-| `cooldown_ms` | How long a node or a path to the game is left alone |
+| `cooldown_ms` | How long a node, a path to the game or a failing Master version is left alone |
 | `failover` | Whether the next node is asked after a failure |
 | `status` | An HTTP status, for example that of a peer or of the CDN, as a number |
 | `definition` | The message or enum type of the game that has something unknown |

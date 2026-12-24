@@ -1,5 +1,5 @@
 //! One pass of the update: ask, compare, load, verify, ask again, install.
-use super::{download::Cdn, Settings, UpdateError};
+use super::{backoff::Backoff, download::Cdn, Settings, UpdateError};
 use crate::{
     hub::PublicationHub,
     status::{Cause, Failure, Outcome, Position, Progress, Step},
@@ -12,9 +12,14 @@ use sirius_master::{
     decoder::MasterDecoder,
     import::prepare_directory,
     retention::{retain, Retention},
+    snapshot::ImportReceipt,
     store::{current_table_intact, read_current_in, PreparedImport, WriterLock},
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::Mutex;
 
 pub struct MasterUpdater {
@@ -71,14 +76,22 @@ impl MasterUpdater {
     }
     /// One bounded pass. Errors never echo URLs, credentials or upstream response bodies.
     pub async fn update_once(&self) -> Result<Value, UpdateError> {
-        self.check().await.map_err(|failure| failure.error)
+        // One pass has nothing to wait for.
+        let mut backoff = Backoff::new(self.interval);
+        let result = self.check(&mut backoff, Instant::now()).await;
+        result.map_err(|failure| failure.error)
     }
     /// When the maintenance began that the passes have found and that has not ended since.
     pub(super) async fn maintenance_since(&self) -> Option<DateTime<Utc>> {
         self.progress.lock().await.maintenance_since()
     }
-    /// [`Self::update_once`] with the cause of a failure.
-    pub(super) async fn check(&self) -> Result<Value, Failure<UpdateError>> {
+    /// [`Self::update_once`] in a row of passes, with the cause of a failure. `now` is the clock of
+    /// `backoff`.
+    pub(crate) async fn check(
+        &self,
+        backoff: &mut Backoff,
+        now: Instant,
+    ) -> Result<Value, Failure<UpdateError>> {
         let deadline = tokio::time::Instant::now() + self.deadline;
         let position = Position::default();
         let failure = |error: UpdateError| {
@@ -95,7 +108,7 @@ impl MasterUpdater {
         let started = Utc::now();
         let running = json!({"status":"running","started_at":started});
         self.hub.record_update(progress.describe(running));
-        let update = self.update(&mut progress, &position);
+        let update = self.update(&mut progress, &position, backoff, now);
         let mut result = tokio::time::timeout_at(deadline, update)
             .await
             .unwrap_or(Err(UpdateError::Timeout))
@@ -118,11 +131,15 @@ impl MasterUpdater {
                 document["error"] = json!(error.to_string());
                 match error {
                     UpdateError::Maintenance => ("maintenance", Outcome::Maintenance),
+                    UpdateError::Held => ("failed", Outcome::Held),
                     _ => ("failed", Outcome::Failure(*cause)),
                 }
             }
         };
         document["status"] = json!(status);
+        if let Some(wait) = backoff.wait(now) {
+            document["retry_at"] = json!(started + wait);
+        }
         progress.settle(completed, outcome);
         self.hub.record_update(progress.describe(document));
         result
@@ -131,6 +148,8 @@ impl MasterUpdater {
         &self,
         progress: &mut Progress,
         position: &Position,
+        backoff: &mut Backoff,
+        now: Instant,
     ) -> Result<Value, UpdateError> {
         let _writer = WriterLock::acquire(&self.output)?;
         position.enter(Step::Version);
@@ -139,20 +158,36 @@ impl MasterUpdater {
         let target = self.approved(announced)?;
         // Installed JSON is independently usable during maintenance/download failures.
         if let Some(current) = self.installed(&target).await? {
+            backoff.forget();
             return Ok(json!({"action":"unchanged","current":current}));
         }
-        let encrypted = self.cdn.fetch(&target, &self.output, position).await?;
+        if backoff.holds(&target, now) {
+            return Err(UpdateError::Held);
+        }
+        let result = self.install(&target, position).await;
+        match &result {
+            Ok(_) => backoff.forget(),
+            Err(error) if error.blames_version() => backoff.failed(target, now),
+            Err(_) => {}
+        }
+        Ok(json!({"action":"updated","receipt":result?}))
+    }
+    async fn install(
+        &self,
+        target: &MasterTarget,
+        position: &Position,
+    ) -> Result<ImportReceipt, UpdateError> {
+        let encrypted = self.cdn.fetch(target, &self.output, position).await?;
         position.enter(Step::Decode);
-        let prepared = self.prepare(encrypted, &target).await?;
+        let prepared = self.prepare(encrypted, target).await?;
         position.enter(Step::Version);
-        if self.approved(self.source.current().await?)? != target {
+        if self.approved(self.source.current().await?)? != *target {
             return Err(UpdateError::Changed);
         }
         position.enter(Step::Publish);
         // No await between the final comparison and publication: cancellation cannot
         // abandon a publish task that later switches CURRENT behind the caller's back.
-        let receipt = prepared.publish(&self.output)?;
-        Ok(json!({"action":"updated","receipt":receipt}))
+        Ok(prepared.publish(&self.output)?)
     }
     /// What the game has announced, if this updater may read it from the CDN.
     fn approved(&self, announced: MasterTarget) -> Result<MasterTarget, UpdateError> {

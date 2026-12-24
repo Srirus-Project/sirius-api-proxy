@@ -1,11 +1,11 @@
 //! Repeats the update in its interval.
-use super::{MasterUpdater, UpdateError};
+use super::{backoff::Backoff, MasterUpdater, UpdateError};
 use crate::{
     reconciler::{reconcile, PublicationStage},
     status::Failure,
 };
 use chrono::{DateTime, Utc};
-use std::{mem, sync::Arc};
+use std::{mem, sync::Arc, time::Instant};
 use tokio::sync::watch;
 
 /// The game announces nothing by itself, so nobody wakes this stage.
@@ -13,21 +13,33 @@ struct Stage {
     updater: Arc<MasterUpdater>,
     /// The beginning of the maintenance that the log has told.
     maintenance: Option<DateTime<Utc>>,
+    backoff: Backoff,
 }
 impl PublicationStage for Stage {
     async fn pass(&mut self) {
-        let result = self.updater.check().await;
+        let now = Instant::now();
+        let result = self.updater.check(&mut self.backoff, now).await;
         self.tell_maintenance().await;
+        let wait = self.backoff.wait(now).map(|wait| wait.as_millis() as u64);
         match result {
             Ok(_) => tracing::info!("Master update check completed"),
             Err(Failure {
                 error: UpdateError::Maintenance,
                 ..
             }) => {}
+            Err(Failure {
+                error: UpdateError::Held,
+                ..
+            }) => tracing::info!(
+                event = "master_update_held",
+                cooldown_ms = wait,
+                "The announced Master version failed repeatedly; its next attempt waits"
+            ),
             Err(Failure { error, cause }) => tracing::warn!(
                 error_code = cause.code,
                 stage = cause.step.name(),
                 status = error.http_status(),
+                cooldown_ms = wait.filter(|_| error.blames_version()),
                 "Master update failed; keeping installed snapshot"
             ),
         }
@@ -62,6 +74,7 @@ impl MasterUpdater {
         let stage = Stage {
             updater: self,
             maintenance: None,
+            backoff: Backoff::new(interval),
         };
         reconcile(stage, interval, shutdown).await;
     }

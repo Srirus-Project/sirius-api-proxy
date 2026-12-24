@@ -11,6 +11,7 @@ mod status;
 mod support;
 mod sync;
 mod update;
+mod update_backoff;
 mod update_failures;
 mod update_network;
 mod update_targets;

@@ -3,12 +3,15 @@
 //!
 //! [`MasterUpdater::update_once`] is one pass, [`MasterUpdater::run`] repeats it.
 
+mod backoff;
 mod config;
 mod download;
 mod error;
 mod updater;
 mod worker;
 
+#[cfg(test)]
+pub(crate) use backoff::Backoff;
 pub use config::{MasterUpdateConfig, Secrets, Settings};
 pub use error::UpdateError;
 pub use updater::MasterUpdater;

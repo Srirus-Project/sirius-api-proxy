@@ -90,6 +90,8 @@ pub(crate) enum Outcome {
     /// A state of the game and not a fault of the worker. It neither adds to the failures nor ends
     /// them.
     Maintenance,
+    /// Nothing was tried, because the last attempts failed. What they left stays.
+    Held,
 }
 
 /// What a worker remembers of its passes. A later pass replaces only what it knows better, so neither
@@ -121,6 +123,7 @@ impl Progress {
             Outcome::Maintenance => {
                 self.maintenance.get_or_insert(now);
             }
+            Outcome::Held => {}
         }
     }
     /// The game has announced something. A failure alone does not show that: the pass may not have

@@ -24,6 +24,9 @@ pub enum UpdateError {
     /// Work in the background ended without a result.
     #[error("Master validation or storage failed")]
     Internal,
+    /// Nothing was tried. Only the loop of the worker waits.
+    #[error("Master version failed repeatedly; its next attempt waits")]
+    Held,
 }
 impl UpdateError {
     /// For the status document and the log.
@@ -38,6 +41,23 @@ impl UpdateError {
             Self::Changed => "source_changed",
             Self::Master(error) => store_code(error),
             Self::Internal => "internal",
+            Self::Held => "held",
+        }
+    }
+    /// Whether the CDN has nothing usable for the announced version, so that another attempt is likely
+    /// to end alike. Neither a CDN that is out of reach or overloaded nor a full disk belongs here: a
+    /// version must not wait for something else that is repaired already.
+    pub(super) fn blames_version(&self) -> bool {
+        match self {
+            Self::Http(status) => !matches!(status, 429 | 500..=599),
+            Self::Master(error) => matches!(
+                error,
+                MasterError::Format
+                    | MasterError::Limit
+                    | MasterError::Integrity
+                    | MasterError::Cipher
+            ),
+            _ => false,
         }
     }
     /// What the CDN answered, if that is the error.
