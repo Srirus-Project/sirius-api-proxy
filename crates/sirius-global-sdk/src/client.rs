@@ -77,7 +77,7 @@ pub(crate) fn interpret(
     Ok(account)
 }
 
-/// HTTPS client for one allowed SDK origin (plain HTTP only with [`OriginPolicy::Loopback`]).
+/// HTTPS client for one allowed SDK origin (plain HTTP only with the origin policy of tests).
 pub struct SdkClient {
     http: reqwest::Client,
     origin: String,
