@@ -19,7 +19,7 @@ Keep Haruki MIT attribution and Sirius attribution in LICENSE; sources are in do
 Build generates native prost/pbjson codecs separately for JP and Global protocol families. Runtime loads the configured
 `.proto` bundle and prefers native only on exact fingerprint match; otherwise use dynamic hot reload.
 Keep build/runtime compilation and fingerprinting shared in src/proto_source.rs.
-Keep only the RPCs in src/routes.rs and their transitive message/enum dependencies.
+Keep only the RPCs in crates/sirius-core/src/rpc.rs and their transitive message/enum dependencies.
 The reduced tests/fixtures/proxy-descriptors.pb is an independent regression baseline, not runtime input.
 Do not add full game descriptors, protocol inventories, private research links or reverse-engineering artifacts.
 Do not invent fields or add generic RPC passthrough. Preserve standard TLS verification,
