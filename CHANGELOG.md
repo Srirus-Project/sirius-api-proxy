@@ -2,6 +2,89 @@
 
 ## Unreleased
 
+- **Check before the rollout.** The new root store drops 22 old roots. An endpoint whose chain ends
+  in one of them becomes unreachable. The built-in store is used for the game API (JP, HK, EN and
+  KR), an HTTPS upstream proxy, PostgreSQL and `rediss://`; look up who issued the certificate of
+  each. The CDN, SDK, peer, notification and dispatch clients use the system store.
+  - Dropped: Atos TrustedRoot 2011; Certigna; certSIGN ROOT CA; COMODO Certification Authority;
+    DigiCert Assured ID, Global and High Assurance EV Root CA; emSign ECC Root CA G3 and C3, emSign
+    Root CA C1; FIRMAPROFESIONAL CA ROOT-A WEB; GTS Root R2; QuoVadis Root CA 2 and 3; Secure
+    Global CA; SecureSign Root CA12; SecureTrust CA; SwissSign Gold CA G2; TeliaSonera Root CA v1;
+    Trustwave Global, Global ECC P256 and Global ECC P384 Certification Authority.
+- **Remove `PGHOSTADDR` before the upgrade.** PostgreSQL connections (Master mirror, registry reads,
+  client tokens) whose `host` is a DNS name are refused while the environment variable `PGHOSTADDR`
+  holds an IP address. SQLx 0.9.1 would connect to that address instead. Earlier versions ignored the
+  variable. A `host` that is an IP address still replaces it.
+- **Adapt log queries that select targets.** The `target` of an application log event names the crate
+  and module that wrote it, and that code has moved into crates. Messages, codes and fields are the
+  same, so select events by `event` and `error_code`, or match every target that begins with
+  `sirius_`; see [docs/APPLICATION_LOG.md](docs/APPLICATION_LOG.md).
+
+  | Up to 1.3.7 | Now | Events |
+  | --- | --- | --- |
+  | `sirius_api_proxy` | `sirius_api_proxy::cli::service` | `Sirius API Proxy listening`, `Sirius Master registry listening` |
+  | `sirius_api_proxy::client` | `sirius_game::version` | Version refresh, `MASTER_VERSION_MISMATCH`, `CLIENT_UPDATE_REQUIRED` |
+  | | `sirius_game::path` | State of the upstream and the SDK path |
+  | | `sirius_game::login::revalidate`, `sirius_game::login::player_login`, `sirius_game::keepalive` | Global logins and SDK sessions |
+  | `sirius_api_proxy::resources` | `sirius_game::catalog` | Catalog hash of the resource snapshot |
+  | `sirius_api_proxy::sdk_session` | `sirius_global_sdk::session_file` | `sdk_session_*` |
+  | `sirius_api_proxy::node_routing` | `sirius_routing::router` | `node_*` |
+  | `sirius_api_proxy::asset_dispatch` | `sirius_dispatch::worker` | Asset dispatch |
+  | | `sirius_dispatch::worker::submit` | `asset_dispatch_busy` |
+  | `sirius_api_proxy::master_admission` | `sirius_master::admission` | `master_read_busy` |
+  | `sirius_api_proxy::master_registry` | `sirius_master::retention` | `master_retention_failed`, `master_retention_cleanup_failed` |
+  | `sirius_api_proxy::master_update` | `sirius_master_pipeline::update::worker` | Master updater |
+  | `sirius_api_proxy::master_sync` | `sirius_master_pipeline::sync::worker` | Synchronization from an owner |
+  | `sirius_api_proxy::master_git_worker` | `sirius_master_pipeline::git_stage` | Git publication |
+  | `sirius_api_proxy::master_database_worker` | `sirius_master_pipeline::database_stage` | Database publication |
+  | `sirius_api_proxy::master_notify` | `sirius_master_pipeline::notify::worker`, `sirius_master_pipeline::notify::targets` | Notices to consumers |
+  | `sirius_api_proxy::registry_owner` | `sirius_registry::owner` | `owner_sync_failed`, `local_verification_failed`, `database_publish_failed` |
+  | `sirius_api_proxy::registry_service` | `sirius_registry::notifier` | `served_state_unavailable`, `delivery_incomplete` |
+
+- The Master updater takes the version, the asset version, the CDN root and its credential from the
+  answer to its own VERSION call. Before, it read them from what the service had seen last, so another
+  request that the game refused at the same moment made the update fail until the next interval.
+- `sirius-api-proxy master-update` ends with `Error: Maintenance` on standard error when the game is
+  under maintenance. Before, it was `Error: Target`, as for a missing version or CDN credential. The
+  exit code and the status document of the service are the same as before.
+- `master-db-migrate` sends publication times cut to microseconds. On Linux the time has nanoseconds
+  and PostgreSQL rounded them, so a migrated event could be one microsecond later than in the file
+  history. Rows already migrated and the migration receipts stay valid.
+- Master Git commands also set `maintenance.auto=false`. Since Git 2.54 `gc.auto=0` no longer stops
+  the maintenance after a fetch: a background process repacked the state repository outside the
+  command deadline and the owner lock.
+- The bearer tokens of the public, internal, peer, dispatch and registry routes, and the credential in
+  a client token (`client_auth`), are compared as SHA-256 digests in constant time, so the time of a
+  refusal no longer depends on how much of the value was right. The accepted requests and the 401
+  answer are the same as before.
+- The dispatch worker warns at the start (`error_code` `asset_dispatch_origin_spelling`) about a target
+  whose `origin` has spaces around it, tabs, line breaks, a backslash or more than 2,048 characters. It
+  is still accepted and keeps its delivery identities. Peers, the Master owner and notification
+  targets refuse such a spelling, as before.
+- A configuration is judged by its text before any secret is read. The same configurations are refused
+  as before, but one with several faults can now name another of them first.
+  - `registry-serve` reports a `backend.connection.password_env` that cannot be the name of a variable
+    as an invalid registry configuration. Before, it was a missing secret.
+  - The service and its commands check the variables of a `master_git.remote` after the text of the
+    whole configuration.
+- The source is a Cargo workspace: the library crates live in `crates/`, the package, library, program
+  and image keep their names. Release archives and the image are built from the same package as before.
+  The move changes no route, answer, configuration key, message between services, stored file or
+  database table. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the crates.
+- The image is compiled with Rust 1.100. The oldest supported compiler stays 1.96 and has a CI job of
+  its own.
+- The Alpine packages of the image (`ca-certificates`, `git`, `openssh-keygen`, `tzdata`) are installed
+  again for every image that CI tests and publishes, instead of coming from the build cache. The smoke
+  test prints their versions. For a local image use `docker build --pull --no-cache-filter runtime .`.
+- A version tag publishes the Docker image and the GitHub release only after every CI job has passed
+  on the tagged commit and every archive has been tested. Before, the image did not wait for the
+  Windows and macOS tests.
+- The GitHub release shows the section of this changelog. A tag with a `-` becomes a pre-release and is
+  never marked as the latest release.
+- `SHA256SUMS-<tag>.txt` lists plain file names, so `sha256sum --check` works in the directory with the
+  downloaded archives. Before, it contained the directories of the build.
+- The image is published by hand with the input `publish_image` of the Release workflow, which waits
+  for CI as well. The Docker workflow has no manual start any more.
 - Security updates of the locked dependencies. No configuration or protocol changes. An advisory
   check of `Cargo.lock` now reports only that `chrono` is unmaintained (RUSTSEC-2026-0543), for
   which no fixed release exists.
@@ -18,15 +101,6 @@
 - The other locked dependencies move to their newest releases that support Rust 1.96 and are at
   least a week old, among them redis 1.8.5, sqlx 0.9.1 and tar 0.4.47. rustls stays at 0.23.47:
   0.23.48 changes the preferred key exchange groups and deprecates the crypto provider in use.
-- **Check before the rollout.** The new root store drops 22 old roots. An endpoint whose chain ends
-  in one of them becomes unreachable. The built-in store is used for the game API (JP, HK, EN and
-  KR), an HTTPS upstream proxy, PostgreSQL and `rediss://`; look up who issued the certificate of
-  each. The CDN, SDK, peer, notification and dispatch clients use the system store.
-  - Dropped: Atos TrustedRoot 2011; Certigna; certSIGN ROOT CA; COMODO Certification Authority;
-    DigiCert Assured ID, Global and High Assurance EV Root CA; emSign ECC Root CA G3 and C3, emSign
-    Root CA C1; FIRMAPROFESIONAL CA ROOT-A WEB; GTS Root R2; QuoVadis Root CA 2 and 3; Secure
-    Global CA; SecureSign Root CA12; SecureTrust CA; SwissSign Gold CA G2; TeliaSonera Root CA v1;
-    Trustwave Global, Global ECC P256 and Global ECC P384 Certification Authority.
 
 ## 1.3.7
 
