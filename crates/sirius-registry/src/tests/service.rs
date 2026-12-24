@@ -15,7 +15,7 @@ use sirius_master::{
 };
 use sirius_master_db as db;
 use sirius_testkit::{
-    http::{conditional_get, table_admission_get, unpack_master_bundle},
+    http::{conditional_get, get_json, table_admission_get, unpack_master_bundle},
     locks::{BUNDLE_TEST_LOCK, POSTGRES_TEST_LOCK},
 };
 use std::time::Duration;
@@ -96,6 +96,32 @@ async fn registry_service_table_admission() {
     assert_eq!(gate.available(), 1);
     assert_eq!(conditional_get(&app, &table, token, None).await.0, 200);
     assert_eq!(gate.available(), 1);
+}
+
+#[tokio::test]
+async fn a_page_of_the_history_names_its_backend_and_has_at_most_100_entries() {
+    let (_root, _input, source, receipt) = registry_fixture();
+    let cfg = standalone_registry_config(source);
+    let app = prepare_registry(&cfg).unwrap().router;
+    for (query, expected) in [
+        ("", 200),
+        ("?limit=1", 200),
+        ("?limit=100", 200),
+        ("?limit=0", 400),
+        ("?limit=101", 400),
+        ("?before=other-1", 400),
+        ("?after=1", 400),
+    ] {
+        let path = format!("/api/v1/master-data/history{query}");
+        let (status, page) = get_json(&app, &path, "owner-read").await;
+        assert_eq!(status, expected, "{query}");
+        if status == 200 {
+            assert_eq!(page["backend"], "files");
+            let entries = page["history"]["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0]["snapshot"], receipt.snapshot);
+        }
+    }
 }
 
 #[tokio::test]

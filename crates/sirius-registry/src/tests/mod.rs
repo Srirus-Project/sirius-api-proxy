@@ -5,5 +5,6 @@ mod config;
 mod consumer;
 mod notifications;
 mod owner;
+mod routes;
 mod service;
 mod support;

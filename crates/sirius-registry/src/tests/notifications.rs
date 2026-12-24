@@ -117,6 +117,50 @@ async fn registry_notification_shutdown_cancels_stalled_delivery() {
     server.abort();
 }
 
+/// The interval of the notifier is longer than the test.
+#[tokio::test]
+async fn a_publication_of_the_owner_is_announced_at_once() {
+    use std::sync::atomic::AtomicBool;
+    let (_root, input, source, _) = registry_fixture();
+    let (app, hints) = registry_hint_recorder(Arc::new(AtomicBool::new(false)));
+    let (consumer, consumer_server) = peer_http_server(app).await;
+    let mut cfg = registry_owner_config("http://127.0.0.1:1".into(), source.clone());
+    cfg.owner.as_mut().unwrap().source = None;
+    cfg.notify = Some(notification_policy(consumer));
+    let prepared = prepare_registry(&cfg).unwrap();
+    let owner = prepared.owner.unwrap();
+    let (stop, receiver) = tokio::sync::watch::channel(false);
+    let workers = [
+        tokio::spawn(owner.clone().run(receiver.clone())),
+        tokio::spawn(prepared.notifier.unwrap().run(receiver)),
+    ];
+    let announced = |hashes: Vec<String>| {
+        let hints = hints.clone();
+        tokio::time::timeout(Duration::from_secs(5), async move {
+            while *hints.lock().unwrap() != hashes {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+    };
+    let first = served_hash(&source);
+    announced(vec![first.clone()]).await.unwrap();
+    let (mut next, decoder, _) = master_fixture();
+    next.version = "announced-at-once".into();
+    std::fs::write(
+        input.join("MasterManifest.json"),
+        serde_json::to_vec(&next).unwrap(),
+    )
+    .unwrap();
+    import_directory(&input, &source, &decoder).unwrap();
+    owner.publish_local();
+    announced(vec![first, served_hash(&source)]).await.unwrap();
+    stop.send(true).unwrap();
+    for worker in workers {
+        worker.await.unwrap();
+    }
+    consumer_server.abort();
+}
+
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL and SIRIUS_TEST_POSTGRES_PORT/PASSWORD"]
 async fn registry_notifications_never_announce_unpublished_database_content() {
