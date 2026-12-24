@@ -188,15 +188,26 @@ impl Worker {
         let mut remotes = Vec::new();
         for target in &cfg.targets {
             let token = sirius_core::secret::secret(&target.token_env)?;
+            let digest = destination(&target.origin)?;
+            let client = asset_jobs::Client::new(
+                &target.origin,
+                &token,
+                target.allow_http,
+                cfg.request_timeout_ms,
+            )?
+            .with_user_agent(target.user_agent.as_deref())?;
+            if client.origin_repaired() {
+                tracing::warn!(
+                    region = config.region.name(),
+                    profile = target.profile.as_str(),
+                    target = &digest[..12],
+                    error_code = "asset_dispatch_origin_spelling",
+                    "Asset updater origin has whitespace, a backslash or more than 2048 characters; write it plainly"
+                );
+            }
             remotes.push(Remote {
-                digest: destination(&target.origin)?,
-                client: asset_jobs::Client::new(
-                    &target.origin,
-                    &token,
-                    target.allow_http,
-                    cfg.request_timeout_ms,
-                )?
-                .with_user_agent(target.user_agent.as_deref())?,
+                digest,
+                client,
                 config: target.clone(),
             });
         }

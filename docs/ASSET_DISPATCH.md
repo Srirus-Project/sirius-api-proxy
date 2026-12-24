@@ -67,6 +67,11 @@ trusted private network; the bearer token is sent unencrypted in that mode. Targ
 normalized origin and profile. Bounds: 1–16 targets, 10–86,400-second intervals, 100–300,000-ms
 request deadlines, 1–100,000 retained identities.
 
+An origin with spaces around it, tabs, line breaks, a backslash or more than 2,048 characters works in
+its normalized form, but the worker warns about it at the start (`asset_dispatch_origin_spelling`
+with `region`, `profile` and `target`). Peers, the Master owner and notification targets refuse such
+a spelling.
+
 ## Durable state and recovery boundaries
 
 The outbox uses exclusive process ownership and atomic file replacement. Identity includes a

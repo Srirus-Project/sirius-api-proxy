@@ -108,6 +108,11 @@ impl Client {
             user_agent: None,
         })
     }
+    /// Whether every other client of a service would refuse the configured root, see
+    /// [`Origin::repaired`].
+    pub fn origin_repaired(&self) -> bool {
+        self.origin.repaired()
+    }
     pub fn with_user_agent(mut self, value: Option<&str>) -> Result<Self, Error> {
         self.user_agent = value
             .map(|v| {
