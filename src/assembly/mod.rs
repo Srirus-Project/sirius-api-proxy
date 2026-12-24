@@ -7,8 +7,8 @@
 mod region;
 mod workers;
 
-pub use region::for_command;
-pub use workers::{master_updater, WorkerSet};
+pub(crate) use region::for_command;
+pub(crate) use workers::{master_updater, WorkerSet};
 
 use crate::{
     config::{credentials, DeploymentConfig, VERSION},
@@ -26,7 +26,7 @@ use sirius_master::admission::Gate;
 use std::{error::Error, net::SocketAddr};
 
 /// The service with everything that it needs to start.
-pub struct Prepared {
+pub(crate) struct Prepared {
     pub tls: Option<LoadedTls>,
     pub listen: SocketAddr,
     pub router: Router,
@@ -35,7 +35,7 @@ pub struct Prepared {
 
 impl DeploymentConfig {
     /// Judges the configuration again, together with everything that it names, and builds the parts.
-    pub fn prepare(&self) -> Result<Prepared, Box<dyn Error>> {
+    pub(crate) fn prepare(&self) -> Result<Prepared, Box<dyn Error>> {
         self.validate()?;
         self.check_environment()?;
         let process = self.process();
@@ -71,7 +71,7 @@ impl DeploymentConfig {
 
 /// The standalone registry instead of the regions, from its own configuration in the same steps:
 /// the text, the secrets, their separation, and then the parts.
-pub fn prepare_registry(
+pub(crate) fn prepare_registry(
     config: &registry_service::Config,
 ) -> Result<registry_service::Prepared, AppError> {
     config.validate()?;

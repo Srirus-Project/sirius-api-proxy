@@ -63,7 +63,9 @@ pub(super) fn build(
 
 /// The game and the runtime of a region for a command that does one thing. Refuses what the service
 /// refuses, also in the parts that the command does not use.
-pub fn for_command(config: &Config) -> Result<(Arc<GameClient>, Arc<RegionRuntime>), AppError> {
+pub(crate) fn for_command(
+    config: &Config,
+) -> Result<(Arc<GameClient>, Arc<RegionRuntime>), AppError> {
     let client = GameClient::new(config.game_settings())?;
     let runtime = RegionRuntime::new(config.runtime_settings()?, client.clone())?;
     Ok((client, runtime))

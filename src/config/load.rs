@@ -2,15 +2,15 @@
 use super::DeploymentConfig;
 use std::{error::Error, path::PathBuf};
 
-/// The file that the service and those of its commands read that need a region.
-pub fn config_path() -> PathBuf {
+/// The file with the configuration of the service. Its commands read the same one.
+pub(crate) fn config_path() -> PathBuf {
     std::env::var("SIRIUS_CONFIG_PATH")
         .unwrap_or_else(|_| "sirius-api-config.yaml".into())
         .into()
 }
 
 /// The configuration of the service, as far as it can be judged before anything is built.
-pub fn read() -> Result<DeploymentConfig, Box<dyn Error>> {
+pub(crate) fn read() -> Result<DeploymentConfig, Box<dyn Error>> {
     let deployment = DeploymentConfig::parse(&std::fs::read_to_string(config_path())?)?;
     deployment.check_environment()?;
     crate::region::warn_deprecated_alias();

@@ -15,7 +15,7 @@ use tokio::{sync::watch, task::JoinHandle};
 
 /// The workers of all regions by their kind. None of them runs before [`WorkerSet::spawn`].
 #[derive(Default)]
-pub struct WorkerSet {
+pub(crate) struct WorkerSet {
     pub updaters: Vec<Arc<MasterUpdater>>,
     pub syncers: Vec<Arc<Syncer>>,
     pub asset_dispatchers: Vec<asset_dispatch::Worker>,
@@ -99,7 +99,7 @@ impl WorkerSet {
 
     /// Starts every worker. Each ends when `stopping` becomes true. The service waits for them in the
     /// order of the answer.
-    pub fn spawn(self, stopping: &watch::Receiver<bool>) -> Vec<JoinHandle<()>> {
+    pub(crate) fn spawn(self, stopping: &watch::Receiver<bool>) -> Vec<JoinHandle<()>> {
         let Self {
             updaters,
             syncers,
@@ -130,7 +130,7 @@ where
 }
 
 /// The updater of the Master data that the game of `client` announces.
-pub fn master_updater(
+pub(crate) fn master_updater(
     config: &Config,
     client: Arc<GameClient>,
     hub: Arc<PublicationHub>,

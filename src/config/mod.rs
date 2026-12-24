@@ -18,16 +18,15 @@ mod load;
 mod region;
 mod validate;
 
-pub use deployment::DeploymentConfig;
 #[cfg(test)]
 pub(crate) use deployment::MultiConfig;
-pub(crate) use deployment::Process;
-pub use load::{config_path, read};
-pub use region::Config;
+pub(crate) use deployment::{DeploymentConfig, Process};
+pub(crate) use load::{config_path, read};
+pub(crate) use region::Config;
 #[cfg(test)]
 pub(crate) use region::{default_global_protocol_directory, default_protocol_directory};
 
 /// The version of this program. The crates of this workspace have none of their own.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How this program names itself to the game and to the CDN.
 pub(crate) const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));

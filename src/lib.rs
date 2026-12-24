@@ -1,7 +1,15 @@
+//! The API proxy for BanG Dream! Our Notes. The program calls [`cli`]; below it are `assembly`, which
+//! builds the services, and `config`, which reads what an operator wrote.
+
+pub mod cli;
+
+mod adapters;
+mod assembly;
+mod config;
+
 pub mod api;
 pub mod client;
 pub mod client_auth;
-pub mod config;
 pub mod error;
 pub mod game_settings;
 pub mod master;
@@ -14,8 +22,6 @@ mod tests;
 
 pub mod region;
 
-pub mod adapters;
-pub mod assembly;
 pub mod region_runtime;
 
 pub mod accounts;
