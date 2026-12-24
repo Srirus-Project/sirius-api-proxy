@@ -1,8 +1,9 @@
-//! Settings, publication, migration and reads. The ignored tests need a PostgreSQL server.
+//! Settings, tables, publication, migration and reads. The ignored tests need a PostgreSQL server.
 
 mod history;
 mod migration;
 mod publication;
+mod schema;
 mod settings;
 
 use crate::{fixtures::local_config, Config};

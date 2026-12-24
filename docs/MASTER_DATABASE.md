@@ -73,12 +73,25 @@ and leaves historical event hashes and every local file intact. History is not a
 pruned. PostgreSQL JSONB's supported numeric/string range still applies; a value PostgreSQL
 cannot represent causes transaction rollback even though exact JSON bytes are also retained.
 
+### Schema creation and changes
+
+Every publication first looks up the tables, their indexes and the history columns of 1.3.0 in the
+catalog, with one query under the advisory lock. While they are all there it runs no statement that
+defines anything. It then takes only the locks that writing rows takes, so it neither waits for a
+plain `VACUUM` of these tables nor holds one up, and other sessions can write rows meanwhile. If
+something is missing, the publication creates it in its own transaction, under the same advisory
+lock. Services that start together on an empty database therefore do not conflict, and a failed first
+publication leaves nothing behind. A migration does the same and then also creates its receipt table.
+
+Up to 1.3.7 every publication repeated the statements. Even without anything to create, `CREATE INDEX
+IF NOT EXISTS` kept a `SHARE` lock on the documents and the history until the transaction ended.
+
 ### Schema upgrade from 1.2
 
 The first 1.3 publication or migration adds the four nullable history columns in its transaction.
 PostgreSQL does not rewrite the table for them, but the `ALTER TABLE` holds an exclusive lock on
 `sirius_master_history` until that transaction commits, so history reads wait for it (up to their
-deadline) once. Later publications check the catalog and do not alter the table again. The role
+deadline) once. Later publications find the columns and do not alter the table again. The role
 must own the table, which is the case when the service created it. Otherwise that publication
 fails with the sanitized database error until an owner runs, once:
 
@@ -143,6 +156,13 @@ keeps its version, file count, byte total and publication time. Never point it a
 
 `master_database_postgres_steady_state_publish_takes_no_history_lock` publishes while another
 transaction reads the history table, proving that an upgraded schema is never altered again.
+`master_database_steady_state_publication_defines_and_locks_no_table` publishes, repeats and prunes
+in a database that refuses every defining statement, while another session holds the strongest lock
+on each table that still lets rows be written. `master_database_tables_are_the_same_from_every_start`
+lets two publishers start together on an empty and on a 1.2 database, and
+`master_database_missing_tables_columns_and_indexes_are_created` removes one thing at a time. These
+three create and drop databases of their own named `sirius_schema_*`, so their user must be a
+superuser.
 `master_database_history_reads_legacy_schema_and_upgrades` temporarily sets the history table
 aside, recreates the 1.2 table, reads a 1.2 event, upgrades through a publication and writes an
 event the way a 1.2.x writer does. It restores the original table afterwards.
