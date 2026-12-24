@@ -1,6 +1,6 @@
 //! The accounts of a region: loading them, choosing one for a call and their status.
 use super::{
-    account::{Account, Lease},
+    account::{Account, AccountState, Lease},
     credentials::{unusable, Credentials},
     validate, AccountConfig, PoolPolicy,
 };
@@ -72,7 +72,11 @@ impl Pool {
             if !ids.insert(credentials.identity().to_owned()) {
                 return Err(unusable());
             }
-            loaded.push(Arc::new(Account::new(c.name.clone(), credentials)));
+            loaded.push(Arc::new(Account::new(
+                c.name.clone(),
+                settings.region,
+                credentials,
+            )));
         }
         Ok(Self {
             entries: loaded,
@@ -148,18 +152,20 @@ impl Pool {
         self.next = (index + 1) % self.entries.len();
         Ok(account.lease())
     }
+    /// What each account can do now.
+    pub(crate) fn states(&self) -> Vec<AccountState> {
+        let now = Instant::now();
+        self.entries.iter().map(|a| a.state(now)).collect()
+    }
     pub fn status(&self) -> Vec<AccountStatus> {
         let now = Instant::now();
         self.entries
             .iter()
             .map(|a| {
                 let h = a.health();
-                let cooling = h.cooldown_until().is_some_and(|t| t > now);
                 let login = a.login_status(now).map(|mut login| {
-                    if h.disabled {
-                        login.session_state = "disabled";
-                    } else if cooling {
-                        login.session_state = "cooling";
+                    if let Some(suspension) = h.suspension(now) {
+                        login.session_state = suspension.name();
                     }
                     login
                 });

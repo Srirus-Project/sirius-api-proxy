@@ -19,6 +19,8 @@ use crate::{
     accounts::Pool,
     calls::Answer,
     login::sdk_client,
+    metrics,
+    path::Upstream,
     path_health::PathHealth,
     settings::GameSettings,
     state::{Cdn, State},
@@ -127,6 +129,11 @@ impl GameClient {
         let inflight = Semaphore::new(settings.upstream.max_inflight);
         let anonymous_calls = Semaphore::new(settings.upstream.anonymous_slots());
         let response_cache = Cache::new(settings.response_cache.clone(), settings.region)?;
+        let sdk_upstream = sdk.as_ref().map(|_| Upstream::Sdk);
+        metrics::begin(
+            settings.region,
+            [Upstream::Game].into_iter().chain(sdk_upstream),
+        );
         Ok(Arc::new(Self {
             settings,
             http,

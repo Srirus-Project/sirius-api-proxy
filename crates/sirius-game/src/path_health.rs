@@ -33,6 +33,16 @@ pub(crate) enum Transition {
     ProbeFailed,
     Recovered,
 }
+/// What a new call meets, for the metrics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// It is sent.
+    Closed,
+    /// It is refused.
+    Open,
+    /// The interval is over: it is the probe, or refused as long as another one is.
+    HalfOpen,
+}
 #[derive(Debug, Default)]
 pub(crate) struct Change {
     pub transition: Transition,
@@ -161,6 +171,14 @@ impl PathHealth {
     /// Whether streak `epoch` has been attributed to the path.
     pub(crate) fn attributed(&self, epoch: u64) -> bool {
         self.state().last_attributed == epoch
+    }
+    pub(crate) fn phase(&self) -> Phase {
+        let s = self.state();
+        match s.open_until {
+            None => Phase::Closed,
+            Some(until) if s.probing || until <= Instant::now() => Phase::HalfOpen,
+            Some(_) => Phase::Open,
+        }
     }
     /// Operator view; carries no account names or identifiers.
     pub(crate) fn status(&self) -> Value {

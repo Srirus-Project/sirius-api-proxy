@@ -12,8 +12,8 @@
 //! - `snapshot` and `catalog` derive the resource snapshot from the answers, and `unknown` finds what
 //!   the protocol bundle does not define in them. `state` keeps what the answers said.
 //!
-//! `reload`, `status` and `keepalive` work beside the calls. No credential, session or identity
-//! implements Debug, and none is logged.
+//! `reload`, `status` and `keepalive` work beside the calls. [`metrics`] is what all of them count and
+//! measure with. No credential, session or identity implements Debug, and none is logged or a label.
 
 mod accounts;
 mod cache_keys;
@@ -24,6 +24,7 @@ mod client;
 pub mod fixtures;
 pub mod keepalive;
 mod login;
+pub mod metrics;
 mod path;
 mod path_health;
 mod precheck;

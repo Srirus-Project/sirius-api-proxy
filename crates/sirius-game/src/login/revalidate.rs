@@ -4,6 +4,7 @@ use super::GlobalAccount;
 use crate::{
     accounts::Account,
     client::GameClient,
+    metrics::{waiting, Lock},
     path::UpstreamAttempt,
     path_health::{Outcome, PathHealth},
     settings::GameSettings,
@@ -14,6 +15,13 @@ use sirius_global_sdk::{OriginPolicy, SdkAccount, SdkClient, SdkError, CAPTCHA_C
 use sirius_net::proxy::http_proxy;
 use std::time::{Duration, Instant};
 
+/// Why a `cache.login` is sent.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SdkLogin {
+    /// A call needs a game session.
+    Call,
+    Keepalive,
+}
 /// SDK client for Global identity accounts. It uses the upstream proxy of game calls, if any.
 pub(crate) fn sdk_client(
     settings: &GameSettings,
@@ -121,7 +129,7 @@ impl GameClient {
         // One cache.login per identity at a time across regions (and processes sharing the state
         // directory); a waiter reuses the result instead of sending its own.
         let seen = global.sdk.attempts();
-        let held = global.lock_revalidation(deadline).await?;
+        let held = self.wait_for_identity(global, deadline).await?;
         self.admit_identity(account, global)?;
         if let Some(shared) = global.sdk.reusable(Utc::now()) {
             global.state().attempted(now);
@@ -132,7 +140,8 @@ impl GameClient {
         if global.sdk.attempts() != seen {
             return Err(AppError::UpstreamUnavailable);
         }
-        self.revalidate(account, &held, sdk, now, deadline).await
+        self.revalidate(SdkLogin::Call, account, &held, sdk, now, deadline)
+            .await
     }
     /// The SDK keepalive of one account: a `cache.login` when the last success of its identity is
     /// at least `global_login.sdk_keepalive_seconds` old. Returns whether one succeeded. It does
@@ -147,21 +156,30 @@ impl GameClient {
         let now = Instant::now();
         let timeout = Duration::from_millis(global.config.sdk_timeout_ms * 2);
         let deadline = tokio::time::Instant::now() + timeout;
-        let Ok(held) = global.lock_revalidation(deadline).await else {
+        let Ok(held) = self.wait_for_identity(global, deadline).await else {
             return false;
         };
         // Another region (or process) may have revalidated while this one waited.
         if !global.keepalive_due() || global.next_login(now).is_some() {
             return false;
         }
-        self.revalidate(account, &held, sdk, now, deadline)
+        self.revalidate(SdkLogin::Keepalive, account, &held, sdk, now, deadline)
             .await
             .is_ok()
+    }
+    async fn wait_for_identity<'a>(
+        &self,
+        global: &'a GlobalAccount,
+        deadline: tokio::time::Instant,
+    ) -> Result<RevalidationGuard<'a>, AppError> {
+        let taking = global.lock_revalidation(deadline);
+        waiting(self.settings.region, Lock::SdkLogin, taking).await
     }
     /// SDK `cache.login` of the identity that `held` locks; `account` is the one that asks for it.
     /// An open SDK path refuses before the attempt is counted: it spends no login.
     async fn revalidate(
         &self,
+        purpose: SdkLogin,
         account: &Account,
         held: &RevalidationGuard<'_>,
         sdk: &SdkClient,
@@ -179,7 +197,7 @@ impl GameClient {
         let session = &global.sdk;
         let identity = &global.identity;
         let base = session.base().unwrap_or_else(|| identity.sdk.clone());
-        let mut attempt = UpstreamAttempt::sdk(self, deadline);
+        let mut attempt = UpstreamAttempt::sdk(self, purpose, deadline);
         let outcome = tokio::time::timeout_at(deadline, sdk.cache_login(&identity.device, &base))
             .await
             .unwrap_or(Err(SdkError::Transport));
@@ -189,6 +207,7 @@ impl GameClient {
             Err(SdkError::Config) => None,
             _ => Some(Outcome::Healthy),
         });
+        attempt.ended(outcome.as_ref().map(|_| ()).map_err(|error| error.code()));
         drop(attempt);
         match outcome {
             Ok(refreshed) => {

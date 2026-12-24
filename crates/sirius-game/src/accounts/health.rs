@@ -17,7 +17,32 @@ pub(super) struct Health {
     threshold_until: Option<Instant>,
     pub(super) disabled: bool,
 }
+/// Why no call uses an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Suspension {
+    /// It ends by itself.
+    Cooling,
+    /// See [`Verdict::Disable`].
+    Disabled,
+}
+impl Suspension {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Cooling => "cooling",
+            Self::Disabled => "disabled",
+        }
+    }
+}
 impl Health {
+    pub(super) fn suspension(&self, now: Instant) -> Option<Suspension> {
+        if self.disabled {
+            Some(Suspension::Disabled)
+        } else if self.cooldown_until().is_some_and(|until| until > now) {
+            Some(Suspension::Cooling)
+        } else {
+            None
+        }
+    }
     pub(super) fn cooldown_until(&self) -> Option<Instant> {
         self.until.max(self.threshold_until)
     }

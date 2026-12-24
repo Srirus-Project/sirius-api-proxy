@@ -10,6 +10,7 @@ mod game_wire;
 mod global_accounts;
 mod log;
 mod login_config;
+mod metrics;
 mod path_faults;
 mod path_health;
 mod player_login;

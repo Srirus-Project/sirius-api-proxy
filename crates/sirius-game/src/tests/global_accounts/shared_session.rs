@@ -455,6 +455,7 @@ async fn sdk_keepalive_does_not_wait_for_the_session_of_a_running_call() {
     let account = clients[0].accounts.lock().unwrap().find("hk-guest");
     let account = account.unwrap();
     let running = account.lock_session().await;
+    let metrics = sirius_testkit::metrics::Metrics::collect();
     let events = lines(async {
         let keepalive = clients[0].sdk_keepalive();
         let revalidated = tokio::time::timeout(Duration::from_secs(10), keepalive).await;
@@ -466,6 +467,10 @@ async fn sdk_keepalive_does_not_wait_for_the_session_of_a_running_call() {
         [
             r#"INFO sirius_game::keepalive: Global SDK keepalive cache.login succeeded account=hk-guest region="hk""#
         ]
+    );
+    assert_eq!(
+        metrics.samples("sirius_sdk_logins_total"),
+        [r#"sirius_sdk_logins_total{region="hk",purpose="keepalive",result="ok"} 1"#]
     );
     drop(running);
     // The login of the other region waits until nobody revalidates the identity any more, and

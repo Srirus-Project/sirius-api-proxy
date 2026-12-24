@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     client::GameClient,
+    metrics,
     path::UpstreamAttempt,
     state::{Observed, Report},
     transport,
@@ -16,7 +17,7 @@ use hyper::{body::Incoming, header::HeaderMap, Response};
 use serde_json::Value;
 use sirius_core::{
     error::AppError,
-    rpc::{version_signal, SERVER_LIST, VERSION, WHOAMI},
+    rpc::{target_not_found, version_signal, SERVER_LIST, VERSION, WHOAMI},
 };
 use sirius_protocol::{normalize_servers, Decoded, ProtocolBundle};
 use std::time::Duration;
@@ -24,7 +25,8 @@ use std::time::Duration;
 /// The end of one attempt.
 pub(crate) struct Exchange {
     pub(crate) result: Result<Value, AppError>,
-    /// The response's `x-sirius-error-code` (only `[A-Z0-9_]`).
+    /// The response's `x-sirius-error-code` (only `[A-Z0-9_]`), unless it is about a player that was
+    /// looked up.
     pub(crate) code: Option<String>,
     /// Only for a successful VERSION.
     pub(crate) announcement: Option<Announcement>,
@@ -73,10 +75,27 @@ impl GameClient {
         caller: Caller<'_>,
         deadline: tokio::time::Instant,
     ) -> Exchange {
-        // Counts for the path when it is dropped, so also when this call is abandoned.
-        let mut attempt = UpstreamAttempt::game(self, caller.account(), deadline);
+        // Counts for the path and the metrics when it is dropped, so also when this call is
+        // abandoned.
+        let kind = RpcKind::of(route);
+        let mut attempt = UpstreamAttempt::game(self, kind, caller.account(), deadline);
+        let exchange = self
+            .exchange(protocol, route, input, caller, deadline, &mut attempt)
+            .await;
+        attempt.ended(exchange.result.as_ref().map(|_| ()).map_err(AppError::code));
+        exchange
+    }
+    async fn exchange(
+        &self,
+        protocol: &ProtocolBundle,
+        route: &str,
+        input: Value,
+        caller: Caller<'_>,
+        deadline: tokio::time::Instant,
+        attempt: &mut UpstreamAttempt<'_>,
+    ) -> Exchange {
         let sent = self
-            .send(protocol, route, input, caller, deadline, &mut attempt)
+            .send(protocol, route, input, caller, deadline, attempt)
             .await;
         let (answer, sent_version) = match sent {
             Ok(sent) => sent,
@@ -90,6 +109,9 @@ impl GameClient {
         };
         let class = classify(&answer);
         attempt.over(Some(class.path));
+        if let Some(code) = &class.code {
+            metrics::answered_with(self.settings.region, RpcKind::of(route), code);
+        }
         let observed = self
             .observe(&Report {
                 metadata: &answer.metadata,
@@ -109,6 +131,20 @@ impl GameClient {
             Ok((value, announcement)) => (Ok(value), announcement),
             Err(error) => (Err(error), None),
         };
+        if target_not_found(
+            self.settings.region.family(),
+            route,
+            &result,
+            class.code.as_deref(),
+        ) {
+            // The session worked; the looked-up player does not exist on this server (on Global
+            // including players of another region).
+            return Exchange {
+                result: Err(AppError::NotFound),
+                code: None,
+                announcement: None,
+            };
+        }
         Exchange {
             result,
             code: class.code,

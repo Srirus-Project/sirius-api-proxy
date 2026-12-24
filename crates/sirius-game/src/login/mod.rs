@@ -19,4 +19,4 @@ pub(crate) use account::{GlobalAccount, LoginStatus};
 pub use config::LoginConfig;
 #[cfg(test)]
 pub(crate) use player_login::{login_request, parse_login};
-pub(crate) use revalidate::sdk_client;
+pub(crate) use revalidate::{sdk_client, SdkLogin};

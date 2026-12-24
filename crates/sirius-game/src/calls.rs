@@ -2,6 +2,7 @@
 //! cache, the session and the RPC, all within one deadline.
 use crate::{
     client::GameClient,
+    metrics::{waiting, Lock},
     precheck::Precheck,
     rpc::{Caller, Exchange, RpcKind},
     version::Announcement,
@@ -12,8 +13,8 @@ use sirius_core::{
     error::AppError,
     future::BoxFuture,
     rpc::{
-        strip_account_fields, target_not_found, ANNOUNCEMENT, ANNOUNCEMENTS, CHALLENGE_RANKING,
-        EVENT_RANKING, MUSIC_RANKING, PLAYER_DATA, ROUTES, SERVER_LIST, VERSION, WHOAMI,
+        strip_account_fields, ANNOUNCEMENT, ANNOUNCEMENTS, CHALLENGE_RANKING, EVENT_RANKING,
+        MUSIC_RANKING, PLAYER_DATA, ROUTES, SERVER_LIST, VERSION, WHOAMI,
     },
 };
 use std::sync::Arc;
@@ -151,11 +152,13 @@ impl GameClient {
         checked: Option<String>,
         deadline: tokio::time::Instant,
     ) -> Result<Answer, AppError> {
-        let family = self.settings.region.family();
+        let region = self.settings.region;
+        let family = region.family();
         let kind = RpcKind::of(route);
         let identity_only = family.logs_in_through_sdk() && route == WHOAMI;
         let result = async {
-            let _permit = tokio::time::timeout_at(deadline, self.inflight.acquire())
+            let admission = waiting(region, Lock::Admission, self.inflight.acquire());
+            let _permit = tokio::time::timeout_at(deadline, admission)
                 .await
                 .map_err(|_| AppError::Timeout)?
                 .map_err(|_| AppError::Transport)?;
@@ -233,7 +236,8 @@ impl GameClient {
                     }
                 }
                 let _fill = if let Some(key) = &cache_key {
-                    let guard = self.response_cache.fill_guard(key).await;
+                    let filling = self.response_cache.fill_guard(key);
+                    let guard = waiting(region, Lock::CacheFill, filling).await;
                     if let Some(value) = self.read_cached(key, route, deadline).await {
                         return Ok(value.into());
                     }
@@ -246,16 +250,15 @@ impl GameClient {
                 let (session, _slot) = tokio::time::timeout_at(deadline, async {
                     Ok::<_, AppError>(match account {
                         _ if !self.settings.session_lock => (None, None),
-                        Some(a) => (Some(a.lock_session().await), None),
-                        None => (
-                            None,
-                            Some(
-                                self.anonymous_calls
-                                    .acquire()
-                                    .await
-                                    .map_err(|_| AppError::Transport)?,
-                            ),
-                        ),
+                        Some(a) => {
+                            let session = waiting(region, Lock::Account, a.lock_session()).await;
+                            (Some(session), None)
+                        }
+                        None => {
+                            let slot = self.anonymous_calls.acquire();
+                            let slot = waiting(region, Lock::AnonymousSlot, slot).await;
+                            (None, Some(slot.map_err(|_| AppError::Transport)?))
+                        }
                     })
                 })
                 .await
@@ -309,17 +312,8 @@ impl GameClient {
                 }
                 let answered = if kind == RpcKind::Authenticated {
                     // Authenticated reads are never replayed.
-                    let mut answered = self
-                        .execute_once(&protocol, route, input, caller, deadline)
-                        .await;
-                    let code = answered.code.as_deref();
-                    if target_not_found(family, route, &answered.result, code) {
-                        // The session worked; the looked-up player does not exist on this
-                        // server (on Global including players of another region).
-                        answered.result = Err(AppError::NotFound);
-                        answered.code = None;
-                    }
-                    answered
+                    self.execute_once(&protocol, route, input, caller, deadline)
+                        .await
                 } else {
                     self.execute(&protocol, route, input, deadline).await
                 };
