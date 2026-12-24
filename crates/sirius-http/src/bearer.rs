@@ -2,25 +2,30 @@
 use crate::error::ApiError;
 use axum::{
     extract::{Request, State},
+    http::{header::AUTHORIZATION, HeaderMap},
     middleware::Next,
     response::Response,
 };
-use sirius_core::error::AppError;
+use sirius_core::{error::AppError, secret::token_matches};
 use std::sync::Arc;
 
+/// Whether there is exactly one `Authorization` header and it is `Bearer`, one space and `token`.
+/// An empty `token` is no token, so nothing carries it.
+fn carries(headers: &HeaderMap, token: &str) -> bool {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return false;
+    };
+    let presented = value.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
+    presented.is_some_and(|presented| token_matches(presented, token))
+}
 /// Middleware of routes that need the bearer token of its state.
 pub async fn authorize(
     State(token): State<Arc<str>>,
     request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    if request.headers().get_all("authorization").iter().count() != 1
-        || request
-            .headers()
-            .get("authorization")
-            .and_then(|h| h.to_str().ok())
-            != Some(&format!("Bearer {token}"))
-    {
+    if !carries(request.headers(), &token) {
         return Err(AppError::Unauthorized.into());
     }
     Ok(next.run(request).await)
@@ -30,11 +35,7 @@ pub async fn authorize(
 mod tests {
     use super::*;
     use axum::{
-        body::Body,
-        http::{header::AUTHORIZATION, HeaderValue},
-        middleware::from_fn_with_state,
-        routing::get,
-        Router,
+        body::Body, http::HeaderValue, middleware::from_fn_with_state, routing::get, Router,
     };
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -97,6 +98,15 @@ mod tests {
         for headers in refused {
             let shown: Vec<_> = headers.iter().map(|v| String::from_utf8_lossy(v)).collect();
             assert!(!passes("token", headers).await, "{shown:?}");
+        }
+    }
+
+    /// The configuration refuses an empty token before it gets here.
+    #[tokio::test]
+    async fn an_empty_token_is_never_presented() {
+        let refused: [&[&[u8]]; 4] = [&[], &[b"Bearer "], &[b"Bearer"], &[b"Bearer token"]];
+        for headers in refused {
+            assert!(!passes("", headers).await, "{headers:?}");
         }
     }
 }
