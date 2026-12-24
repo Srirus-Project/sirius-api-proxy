@@ -53,4 +53,5 @@ hyper = { workspace = true, features = ["server", "http2"] }
 prost-reflect = { workspace = true, features = ["serde"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing-subscriber.workspace = true
 yaml_serde.workspace = true

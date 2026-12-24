@@ -1,13 +1,17 @@
 //! One SDK session per identity, shared by regions and kept across restarts.
 
 use crate::{
-    tests::support::{
-        count,
-        global::{global_config, global_pool, status, upstream, Upstream},
-        sdk::{
-            identity_file, sdk_mock, SdkMock, ACCESS_KEY, REFRESHED_ID_TOKEN, SDK_HTTP_ERROR, UDID,
+    tests::{
+        log::lines,
+        support::{
+            count,
+            global::{global_config, global_pool, status, upstream, Upstream},
+            sdk::{
+                identity_file, sdk_mock, SdkMock, ACCESS_KEY, REFRESHED_ID_TOKEN, SDK_HTTP_ERROR,
+                UDID,
+            },
+            write_private, Fixture,
         },
-        write_private, Fixture,
     },
     GameClient, GameSettings,
 };
@@ -434,9 +438,18 @@ async fn sdk_keepalive_does_not_wait_for_the_session_of_a_running_call() {
     let account = clients[0].accounts.lock().unwrap().find("hk-guest");
     let account = account.unwrap();
     let running = account.lock.lock().await;
-    let keepalive = clients[0].sdk_keepalive();
-    let revalidated = tokio::time::timeout(Duration::from_secs(10), keepalive).await;
-    assert_eq!(revalidated.unwrap(), 1);
+    let events = lines(async {
+        let keepalive = clients[0].sdk_keepalive();
+        let revalidated = tokio::time::timeout(Duration::from_secs(10), keepalive).await;
+        assert_eq!(revalidated.unwrap(), 1);
+    })
+    .await;
+    assert_eq!(
+        events,
+        [
+            r#"INFO sirius_game::keepalive: Global SDK keepalive cache.login succeeded account=hk-guest region="hk""#
+        ]
+    );
     drop(running);
     // The login of the other region waits until nobody revalidates the identity any more, and
     // then finds the result instead of asking the SDK once more.
