@@ -98,11 +98,11 @@ fn generate(family: Family, path: &str) {
         format!(
             r#"
         pub const SHA256: &str = {:?};
-        pub fn encode(route: &str, value: &serde_json::Value) -> Result<Option<Vec<u8>>, AppError> {{
-            match route {{ {} _ => Err(AppError::ProtocolDefinition) }}
+        pub fn encode(route: &str, value: &serde_json::Value) -> Result<Option<Vec<u8>>, ProtocolError> {{
+            match route {{ {} _ => Err(ProtocolError::MissingRpc(route.into())) }}
         }}
-        pub fn decode(route: &str, bytes: &[u8]) -> Result<Option<serde_json::Value>, AppError> {{
-            match route {{ {} _ => Err(AppError::ProtocolDefinition) }}
+        pub fn decode(route: &str, bytes: &[u8]) -> Result<Option<serde_json::Value>, ProtocolError> {{
+            match route {{ {} _ => Err(ProtocolError::MissingRpc(route.into())) }}
         }}
     "#,
             compiled.sha256, encode, decode

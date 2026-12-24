@@ -1,7 +1,8 @@
 //! Native wire and Protobuf JSON codecs generated at project build time.
+use crate::error::ProtocolError;
 use prost::Message;
 use serde::{de::DeserializeOwned, Serialize};
-use sirius_core::{error::AppError, family::Family};
+use sirius_core::family::Family;
 // Each protocol family has independent generated messages and dispatch tables.
 #[allow(clippy::all, dead_code)]
 mod jp {
@@ -27,27 +28,27 @@ pub fn encode(
     family: Family,
     route: &str,
     value: &serde_json::Value,
-) -> Result<Option<Vec<u8>>, AppError> {
+) -> Result<Option<Vec<u8>>, ProtocolError> {
     match family {
         Family::Jp => jp::encode(route, value),
         Family::Global => global::encode(route, value),
-        Family::Cn => Err(AppError::ProtocolDefinition),
+        Family::Cn => Err(ProtocolError::MissingRpc(route.into())),
     }
 }
 pub fn decode(
     family: Family,
     route: &str,
     bytes: &[u8],
-) -> Result<Option<serde_json::Value>, AppError> {
+) -> Result<Option<serde_json::Value>, ProtocolError> {
     match family {
         Family::Jp => jp::decode(route, bytes),
         Family::Global => global::decode(route, bytes),
-        Family::Cn => Err(AppError::ProtocolDefinition),
+        Family::Cn => Err(ProtocolError::MissingRpc(route.into())),
     }
 }
 fn encode_message<T: Message + DeserializeOwned>(
     value: &serde_json::Value,
-) -> Result<Option<Vec<u8>>, AppError> {
+) -> Result<Option<Vec<u8>>, ProtocolError> {
     // pbjson rejects unknown numeric enums; the caller uses the pinned dynamic
     // schema for JSON cases unsupported by the generator.
     Ok(T::deserialize(value)
@@ -56,7 +57,7 @@ fn encode_message<T: Message + DeserializeOwned>(
 }
 fn decode_message<T: Message + Default + Serialize>(
     bytes: &[u8],
-) -> Result<Option<serde_json::Value>, AppError> {
-    let message = T::decode(bytes).map_err(|_| AppError::Protocol)?;
+) -> Result<Option<serde_json::Value>, ProtocolError> {
+    let message = T::decode(bytes).map_err(|_| ProtocolError::Response)?;
     Ok(serde_json::to_value(message).ok())
 }

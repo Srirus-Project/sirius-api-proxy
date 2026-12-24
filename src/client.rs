@@ -196,9 +196,7 @@ impl GameClient {
         sdk_sessions: Option<Arc<crate::sdk_session::SdkSessions>>,
     ) -> Result<Arc<Self>, AppError> {
         let protocol = ProtocolBundle::load(&config.protocol_path())?;
-        if protocol.status.family != config.region.family() {
-            return Err(AppError::ProtocolDefinition);
-        }
+        protocol.expect_family(config.region.family())?;
         let builder = HttpsConnectorBuilder::new()
             .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
             .map_err(|_| AppError::Config("TLS provider initialization failed"))?;
@@ -404,9 +402,7 @@ impl GameClient {
             .read()
             .map_err(|_| AppError::ProtocolDefinition)?
             .clone();
-        if candidate.status.family != self.config.region.family() {
-            return Err(AppError::ProtocolDefinition);
-        }
+        candidate.expect_family(self.config.region.family())?;
         if current.status.sha256 == candidate.status.sha256 {
             return Ok(current.status.clone());
         }

@@ -7,6 +7,7 @@
 mod bundle;
 mod compatible;
 mod contract;
+mod error;
 mod native;
 mod servers;
 mod source;
@@ -15,7 +16,9 @@ mod tests;
 
 pub use bundle::{ProtocolBundle, ProtocolStatus};
 pub use compatible::compatible;
+pub use error::ProtocolError;
 pub use servers::normalize_servers;
+pub use source::SourceError;
 /// For tests that look behind a bundle: its RPCs and the generated codec alone.
 #[cfg(feature = "test-support")]
 pub use {
