@@ -75,7 +75,7 @@ Nothing is sent to the game or to another service for it.
 | `client_update_required` | From the answer of the game that the configured client version is too old, until it answers a call without an error |
 | `no_available_account` | While the region has accounts and all of them are cooling or disabled ([accounts](ACCOUNTS.md)) |
 | `game_path_open`, `sdk_path_open` | While the [path to the game or to the SDK is open](REQUEST_POLICY.md#upstream-path-health), until a call gets through again |
-| `cdn_credential_unapproved` | While the game names another credential for its CDN, or another CDN, than the configured one. Only for a region that has a credential, which means that a variable of `cdn_credential_env` is set |
+| `cdn_credential_unapproved` | While the game names another credential for its CDN, or another CDN, than the configured one. Only for a region that has a credential, which means that a variable of `cdn_credential_env` is set, and not before an answer has named one of the two |
 | `master_update_failing`, `master_sync_failing` | After three failed passes in a row of `master_update` or `master_sync`, or of the synchronization of a registry, until one succeeds |
 | `master_publication_failing` | The same for `master_git`, for `master_database` and for the publication of a registry |
 | `asset_dispatch_failing` | After three failed cycles in a row of the [asset dispatcher](ASSET_DISPATCH.md), while a delivery has failed for good, or when the worker has stopped on an error |

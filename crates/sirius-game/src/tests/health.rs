@@ -195,3 +195,42 @@ async fn a_cdn_credential_is_only_judged_where_there_is_one() {
     c.call(VERSION, json!({})).await.unwrap();
     assert_eq!(health(&c).await, (true, CALLED));
 }
+
+/// The default root of the configuration is a guess until the game names one.
+#[tokio::test]
+async fn a_cdn_credential_is_only_judged_once_the_game_has_named_a_cdn() {
+    const OTHER: &str = "https://other-cdn.example.invalid";
+    let unapproved = Health {
+        cdn_credential_unapproved: true,
+        ..CALLED
+    };
+    let set = config().cdn_credential_env.into_values().next().unwrap();
+    let default = config().default_cdn_root;
+    let named = |root: &str| Reply::version().header("x-sirius-env", root);
+    let approved = named(OTHER).header("x-sirius-cred", "fixture-cdn-secret");
+    let default_named = named(&default).header("x-sirius-cred", "fixture-cdn-secret");
+    let unset = (default.clone(), "UNSET_FIXTURE_CDN".to_owned());
+    for (name, roots) in [
+        (
+            "without a value for the default root",
+            vec![unset, (OTHER.into(), set.clone())],
+        ),
+        ("without the default root", vec![(OTHER.into(), set)]),
+    ] {
+        let replies = vec![
+            Reply::version(),
+            approved.clone(),
+            Reply::version(),
+            default_named.clone(),
+        ];
+        let f = fixture(replies).await;
+        let mut settings = config();
+        settings.cdn_credential_env = BTreeMap::from_iter(roots);
+        let c = client(&f, settings);
+        assert_eq!(c.health().await, Health::default(), "{name}");
+        for expected in [CALLED, CALLED, CALLED, unapproved] {
+            c.call(VERSION, json!({})).await.unwrap();
+            assert_eq!(health(&c).await, (true, expected), "{name}");
+        }
+    }
+}

@@ -54,8 +54,7 @@ impl GameClient {
             no_account,
             game_path_open: open(self.path.phase()),
             sdk_path_open: self.sdk_path.as_ref().is_some_and(|sdk| open(sdk.phase())),
-            cdn_credential_unapproved: !self.cdn_secrets.is_empty()
-                && !state.cdn().credential_valid,
+            cdn_credential_unapproved: !self.cdn_secrets.is_empty() && state.cdn_unapproved(),
         }
     }
     pub fn account_status(&self) -> Result<Value, AppError> {

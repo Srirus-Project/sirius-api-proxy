@@ -58,6 +58,8 @@ pub(crate) struct State {
     /// See [`Self::succeeded`]. It outlives a protocol bundle.
     succeeded_at: Option<DateTime<Utc>>,
     cdn: Cdn,
+    /// Whether an answer has named a root or a credential. Until then `cdn` is the configured default.
+    cdn_named: bool,
     snapshot: Option<ResourceSnapshot>,
     snapshot_stale: bool,
     /// See [`Self::global_version`].
@@ -76,6 +78,7 @@ impl State {
             last: LastAnswer::default(),
             succeeded_at: None,
             cdn,
+            cdn_named: false,
             snapshot: None,
             snapshot_stale: true,
             global_version: None,
@@ -101,6 +104,10 @@ impl State {
     }
     pub(crate) fn cdn(&self) -> &Cdn {
         &self.cdn
+    }
+    /// Whether the game has named a CDN or a credential for which none is configured.
+    pub(crate) fn cdn_unapproved(&self) -> bool {
+        self.cdn_named && !self.cdn.credential_valid
     }
     pub(crate) fn maintenance(&self) -> bool {
         self.last.maintenance
@@ -158,6 +165,7 @@ impl State {
             self.snapshot_stale = true;
         }
         if let Some(root) = header(metadata, "x-sirius-env") {
+            self.cdn_named = true;
             if root != self.cdn.root {
                 self.snapshot_stale = true;
                 self.cdn.credential_valid = false;
@@ -165,6 +173,7 @@ impl State {
             self.cdn.root = root.to_owned();
         }
         if let Some(credential) = header(metadata, "x-sirius-cred") {
+            self.cdn_named = true;
             let configured = cdn_secrets.get(&self.cdn.root);
             self.cdn.credential_valid = configured.is_some_and(|c| c == credential);
             if !self.cdn.credential_valid {
