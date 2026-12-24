@@ -51,7 +51,8 @@ impl GameClient {
             .map_err(|_| AppError::AccountUnavailable)?
             .generation;
         // Global scopes never include the rotating game credential (see Account::cache_scope).
-        let account_scope = account.map(|a| digest(&a.cache_scope()));
+        let account_scope = account.map(Account::cache_scope).transpose()?;
+        let account_scope = account_scope.map(|scope| digest(&scope));
         let scope = json!({"schema":2,"stale_ms":self.response_cache.stale_window(),"region":self.settings.region,"environment":self.settings.environment,
             "endpoint":self.settings.endpoint,"platform":self.settings.platform,"client":self.settings.client_version,
             "protocol":protocol.status.sha256,"protocol_generation":protocol.status.generation,

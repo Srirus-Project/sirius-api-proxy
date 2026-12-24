@@ -5,11 +5,13 @@
 //! session lock (see [`crate::login`]).
 mod account;
 mod config;
+mod credentials;
 mod health;
 mod pool;
 
-pub(crate) use account::{Account, Auth, Lease};
+pub(crate) use account::{Account, SessionGuard};
 pub(crate) use config::validate;
 pub use config::{AccountConfig, PoolPolicy};
-pub(crate) use health::Charge;
+pub(crate) use credentials::Auth;
+pub(crate) use health::{Charge, Verdict};
 pub(crate) use pool::Pool;

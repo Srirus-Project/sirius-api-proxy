@@ -99,11 +99,7 @@ pub(crate) fn validate(settings: &GameSettings, origins: OriginPolicy) -> Result
         login.validate(origins)?;
     }
     if global && !settings.accounts.is_empty() {
-        if settings.global_login.is_none() {
-            return Err(AppError::Config(
-                "HK/EN/KR accounts require a global_login section",
-            ));
-        }
+        settings.required_login()?;
         // PlayerLogin rotates the credential: logins and calls must be serialized per account.
         if !settings.session_lock {
             return Err(AppError::Config(

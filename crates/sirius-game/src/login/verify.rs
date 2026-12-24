@@ -32,21 +32,21 @@ impl GameClient {
             .map_err(|_| AppError::AccountUnavailable)?
             .find(name)
             .ok_or(AppError::NotFound)?;
-        let g = account.global().ok_or(AppError::AccountUnavailable)?;
-        let state = g.state();
-        let session = state.session.as_ref().ok_or(AppError::AccountUnavailable)?;
+        let global = account.global().ok_or(AppError::AccountUnavailable)?;
+        let state = global.state();
+        let session = state.session().ok_or(AppError::AccountUnavailable)?;
         let mut summary = json!({
             "region": self.settings.region,
             "account": name,
-            "sdk_cache_login": if Some(g.sdk.revalidations()) == revalidations { "reused" } else { "ok" },
+            "sdk_cache_login": if Some(global.sdk.revalidations()) == revalidations { "reused" } else { "ok" },
             "player_login": "ok",
             "credential_received": true,
             "new_player": session.is_new_user,
             "cp_server_name": session.cp_server_name,
-            "player_pin": match &g.expected_player_id {
+            "player_pin": match global.expects(&session.player_id) {
                 None => "unset",
-                Some(expected) if expected == &session.player_id => "match",
-                Some(_) => "mismatch",
+                Some(true) => "match",
+                Some(false) => "mismatch",
             },
         });
         if show_player_id {

@@ -1,13 +1,13 @@
 //! The accounts of a region: loading them, choosing one for a call and their status.
 use super::{
-    account::{Account, Credentials, Lease, Source},
+    account::{Account, Lease},
+    credentials::{unusable, Credentials},
     validate, AccountConfig, PoolPolicy,
 };
-use crate::{login::GlobalAccount, rpc::header_value, settings::GameSettings};
-use chrono::{DateTime, Utc};
+use crate::{login::LoginStatus, settings::GameSettings};
 use serde::Serialize;
-use sirius_core::{error::AppError, files::read_private_file, secret::secret};
-use sirius_global_sdk::{Identity, OriginPolicy, SdkSessions};
+use sirius_core::error::AppError;
+use sirius_global_sdk::{OriginPolicy, SdkSessions};
 #[cfg(test)]
 use std::time::Duration;
 use std::{collections::HashSet, sync::Arc, time::Instant};
@@ -19,27 +19,9 @@ pub(crate) struct AccountStatus {
     consecutive_failures: u32,
     cooldown_remaining_seconds: u64,
     disabled: bool,
-    /// Global only: `none`, `active`, `relogin_pending`, `cooling` or `disabled`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    session_state: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_login_at: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    logins_24h: Option<usize>,
-    /// Global only: last application or SDK error class (`[A-Z0-9_]`), never text.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_error_code: Option<String>,
-    /// Global only: the SDK's numeric code when `last_error_code` is `SDK_REFUSED`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_sdk_code: Option<i64>,
-    /// Global only: the identity's SDK session, shared by every region: `none`, `valid`,
-    /// `stale`, `expired` or `refused`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sdk_session: Option<&'static str>,
-    /// Global only: the identity's last successful `cache.login`. The SDK `access_key` lapses
-    /// 30 days after it; `global_login.sdk_keepalive_seconds` revalidates before that.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sdk_validated_at: Option<DateTime<Utc>>,
+    /// Global only.
+    #[serde(flatten)]
+    login: Option<LoginStatus>,
 }
 pub(crate) struct Pool {
     entries: Vec<Arc<Account>>,
@@ -86,53 +68,11 @@ impl Pool {
         let mut ids = HashSet::new();
         let mut loaded = Vec::new();
         for c in entries {
-            let source = if let Some(path) = &c.global_identity_file {
-                let identity = Identity::load(path)?;
-                // One SDK identity has exactly one player per server: aliases would log each
-                // other out (CONCURRENT_DEVICE) and acquire independent locks.
-                if !ids.insert(format!("global:{}", identity.sdk.uid)) {
-                    return Err(AppError::Config("invalid or duplicate account identity"));
-                }
-                Source::Global(Box::new(GlobalAccount::new(
-                    identity,
-                    settings.region,
-                    sessions,
-                )))
-            } else {
-                let credentials = if let Some(path) = &c.credentials_file {
-                    let bytes = read_private_file(
-                        path,
-                        16384,
-                        "account credentials file unavailable",
-                        "invalid account credentials file",
-                        "account credentials file must be private to its owner",
-                    )?;
-                    serde_json::from_slice::<Credentials>(&bytes)
-                        .map_err(|_| AppError::Config("invalid account credentials file"))?
-                } else {
-                    Credentials {
-                        player_id: secret(
-                            c.player_id_env
-                                .as_deref()
-                                .ok_or(AppError::AccountUnavailable)?,
-                        )?,
-                        credential: secret(
-                            c.credential_env
-                                .as_deref()
-                                .ok_or(AppError::AccountUnavailable)?,
-                        )?,
-                    }
-                };
-                if [&credentials.player_id, &credentials.credential]
-                    .iter()
-                    .any(|v| !header_value(v))
-                    || !ids.insert(format!("static:{}", credentials.player_id))
-                {
-                    return Err(AppError::Config("invalid or duplicate account identity"));
-                }
-                Source::Static(credentials)
-            };
-            loaded.push(Arc::new(Account::new(c.name.clone(), source)));
+            let credentials = Credentials::load(c, settings, sessions)?;
+            if !ids.insert(credentials.identity().to_owned()) {
+                return Err(unusable());
+            }
+            loaded.push(Arc::new(Account::new(c.name.clone(), credentials)));
         }
         Ok(Self {
             entries: loaded,
@@ -140,28 +80,14 @@ impl Pool {
             generation,
         })
     }
-    /// Keep Global login history (rate limits) across a reload for the same account name and
-    /// SDK identity, so reloading cannot bypass the login interval or daily cap. Sessions,
+    /// Keeps the login history (rate limits) across a reload for the same account name and SDK
+    /// identity, so reloading cannot bypass the login interval or daily cap. Sessions,
     /// health and error state are not carried over.
     pub(crate) fn inherit_login_history(&self, previous: &Pool) {
         for account in &self.entries {
-            let Some(new) = account.global() else {
-                continue;
-            };
-            let Some(old) = previous
-                .entries
-                .iter()
-                .find(|a| a.name == account.name)
-                .and_then(|a| a.global())
-                .filter(|old| old.identity.sdk.uid == new.identity.sdk.uid)
-            else {
-                continue;
-            };
-            let old = old.state();
-            let mut state = new.state();
-            state.attempts = old.attempts.clone();
-            state.concurrent_device = old.concurrent_device.clone();
-            state.last_login_at = old.last_login_at;
+            if let Some(old) = previous.find(&account.name) {
+                account.inherit_login_history(&old);
+            }
         }
     }
     /// Applies [`Account::revoke_path_failures`] to every account.
@@ -229,7 +155,15 @@ impl Pool {
             .map(|a| {
                 let h = a.health();
                 let cooling = h.cooldown_until().is_some_and(|t| t > now);
-                let mut status = AccountStatus {
+                let login = a.login_status(now).map(|mut login| {
+                    if h.disabled {
+                        login.session_state = "disabled";
+                    } else if cooling {
+                        login.session_state = "cooling";
+                    }
+                    login
+                });
+                AccountStatus {
                     name: a.name.clone(),
                     active_calls: a.active_calls(),
                     consecutive_failures: h.failures,
@@ -241,36 +175,8 @@ impl Pool {
                         })
                         .unwrap_or(0),
                     disabled: h.disabled,
-                    session_state: None,
-                    last_login_at: None,
-                    logins_24h: None,
-                    last_error_code: None,
-                    last_sdk_code: None,
-                    sdk_session: None,
-                    sdk_validated_at: None,
-                };
-                if let Some(g) = a.global() {
-                    let mut s = g.state();
-                    s.prune(now);
-                    status.session_state = Some(if h.disabled {
-                        "disabled"
-                    } else if cooling {
-                        "cooling"
-                    } else if s.session.is_some() {
-                        "active"
-                    } else if s.last_login_at.is_some() || !s.attempts.is_empty() {
-                        "relogin_pending"
-                    } else {
-                        "none"
-                    });
-                    status.last_login_at = s.last_login_at;
-                    status.logins_24h = Some(s.attempts.len());
-                    status.last_error_code = s.last_error_code.clone();
-                    status.last_sdk_code = s.last_sdk_code;
-                    status.sdk_session = Some(g.sdk.label(Utc::now()));
-                    status.sdk_validated_at = g.sdk.validated_at();
+                    login,
                 }
-                status
             })
             .collect()
     }

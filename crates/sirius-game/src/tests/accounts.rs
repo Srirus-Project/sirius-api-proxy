@@ -359,7 +359,7 @@ fn account_path_charges_are_withdrawn_only_for_their_streak() {
     let mut pool = crate::accounts::Pool::load(&pool_config(), 1).unwrap();
     let lease = pool.select(Some("one"), false).unwrap();
     let report = |error: AppError, charge: Charge| {
-        lease.report(&Err(error), None, &policy, None, charge);
+        lease.account.report(Some(&error), None, &policy, charge);
     };
     let one = |pool: &crate::accounts::Pool| {
         let status = serde_json::to_value(pool.status()).unwrap()[0].clone();
@@ -385,7 +385,7 @@ fn account_path_charges_are_withdrawn_only_for_their_streak() {
     pool.revoke_path_failures(1, &policy);
     assert_eq!(one(&pool), (2, true, false));
     // Signal cooldowns and disabling are never lifted.
-    lease.report(&Ok(json!({})), None, &policy, None, Charge::Path);
+    lease.account.report(None, None, &policy, Charge::Path);
     assert_eq!(one(&pool), (0, false, false));
     lease
         .account

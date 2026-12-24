@@ -9,8 +9,9 @@
 //! 3. `bootstrap_lock` for the Version call that a call needs first. It is released before the
 //!    next.
 //! 4. The fill guard of the response cache.
-//! 5. The session lock of the account, or a permit of `anonymous_calls`.
-//! 6. The revalidation lock of the SDK session and then the lock file of its state directory.
+//! 5. The session lock of the account (`SessionGuard`), or a permit of `anonymous_calls`.
+//! 6. The revalidation lock of the SDK session and then the lock file of its state directory
+//!    (`RevalidationGuard`). The SDK keepalive takes only these.
 //!
 //! `snapshot_build` stands alone, no call takes it. `state`, `accounts`, `protocol` and the locks
 //! inside of accounts and paths are held for a moment only, never while a request is awaited.

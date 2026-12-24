@@ -437,7 +437,7 @@ async fn sdk_keepalive_does_not_wait_for_the_session_of_a_running_call() {
     let clients = d.start();
     let account = clients[0].accounts.lock().unwrap().find("hk-guest");
     let account = account.unwrap();
-    let running = account.lock.lock().await;
+    let running = account.lock_session().await;
     let events = lines(async {
         let keepalive = clients[0].sdk_keepalive();
         let revalidated = tokio::time::timeout(Duration::from_secs(10), keepalive).await;
@@ -457,7 +457,9 @@ async fn sdk_keepalive_does_not_wait_for_the_session_of_a_running_call() {
     let clients = d.start();
     let account = clients[0].accounts.lock().unwrap().find("hk-guest");
     let account = account.unwrap();
-    let revalidating = account.global().unwrap().sdk.login.lock().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let revalidating = account.global().unwrap().lock_revalidation(deadline);
+    let revalidating = revalidating.await.unwrap();
     let login = clients[1].call(PLAYER_DATA, json!({}));
     tokio::pin!(login);
     let waited = tokio::time::timeout(Duration::from_millis(200), &mut login).await;

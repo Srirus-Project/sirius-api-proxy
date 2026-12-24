@@ -1,5 +1,6 @@
 //! Failures of one account and the cooldowns that follow from them.
 use super::PoolPolicy;
+use sirius_core::error::AppError;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -24,15 +25,32 @@ impl Health {
     pub(super) fn cool_down(&mut self, until: Instant) {
         self.until = Some(self.until.map_or(until, |current| current.max(until)));
     }
-    pub(super) fn succeeded(&mut self) {
-        self.failures = 0;
-        self.path_failures = 0;
-        self.until = None;
-        self.threshold_until = None;
+    pub(super) fn apply(&mut self, verdict: Verdict, policy: &PoolPolicy, charge: Charge) {
+        match verdict {
+            Verdict::Healthy => {
+                self.failures = 0;
+                self.path_failures = 0;
+                self.until = None;
+                self.threshold_until = None;
+            }
+            Verdict::Neutral => {}
+            Verdict::PathFault => {
+                if let Charge::Account { streak } = charge {
+                    self.transient(policy, streak);
+                }
+            }
+            Verdict::Transient => self.transient(policy, None),
+            Verdict::CoolDown(until) => self.cool_down(until),
+            Verdict::Disable => self.disabled = true,
+            Verdict::CredentialRefused => {
+                self.disabled = true;
+                self.failures = self.failures.saturating_add(1);
+            }
+        }
     }
     /// A transient failure; reaching the threshold cools the account down. `streak` marks a
     /// path-class fault charged during that path streak.
-    pub(super) fn transient(&mut self, policy: &PoolPolicy, streak: Option<u64>) {
+    fn transient(&mut self, policy: &PoolPolicy, streak: Option<u64>) {
         self.failures = self.failures.saturating_add(1);
         if let Some(streak) = streak {
             if self.path_streak != streak {
@@ -46,12 +64,6 @@ impl Health {
                 Some(Instant::now() + Duration::from_secs(policy.cooldown_seconds));
         }
     }
-    /// A path-class fault (timeout, transport, protocol, bare gRPC 14), paid as `charge` says.
-    pub(super) fn path_fault(&mut self, policy: &PoolPolicy, charge: Charge) {
-        if let Charge::Account { streak } = charge {
-            self.transient(policy, streak);
-        }
-    }
     /// Withdraws the path-class failures charged during path streak `streak`, which has turned
     /// out to be the path's fault. The threshold cooldown is lifted if the remaining failures
     /// are below the threshold; signal cooldowns and `disabled` are never touched.
@@ -63,6 +75,36 @@ impl Health {
         self.path_failures = 0;
         if self.failures < policy.failure_threshold {
             self.threshold_until = None;
+        }
+    }
+}
+/// What the outcome of a login or a call says about the account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// The account works.
+    Healthy,
+    /// It is about something else.
+    Neutral,
+    /// A path-class fault (timeout, transport, protocol, bare gRPC 14), paid as [`Charge`] says.
+    PathFault,
+    /// A failure of the account that may pass by itself.
+    Transient,
+    /// A signal of the game to leave the account alone until then.
+    CoolDown(Instant),
+    /// Not to be used before an operator has looked at it.
+    Disable,
+    /// The game refused a credential that only an operator can replace.
+    CredentialRefused,
+}
+impl Verdict {
+    /// About errors that mean the same for every account.
+    pub(crate) fn of(error: &AppError) -> Self {
+        match error {
+            AppError::Timeout | AppError::Transport | AppError::Protocol | AppError::Grpc(14) => {
+                Self::PathFault
+            }
+            AppError::Grpc(8 | 13) => Self::Transient,
+            _ => Self::Neutral,
         }
     }
 }

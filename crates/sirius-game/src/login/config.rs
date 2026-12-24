@@ -1,4 +1,5 @@
 //! The `global_login` section.
+use crate::settings::GameSettings;
 use serde::Deserialize;
 use sirius_core::error::AppError;
 use sirius_global_sdk::{OriginPolicy, DEFAULT_SDK_ORIGIN};
@@ -75,5 +76,13 @@ impl LoginConfig {
             ));
         }
         Ok(())
+    }
+}
+impl GameSettings {
+    /// The section, for a region with Global accounts.
+    pub(crate) fn required_login(&self) -> Result<&LoginConfig, AppError> {
+        self.global_login.as_ref().ok_or(AppError::Config(
+            "HK/EN/KR accounts require a global_login section",
+        ))
     }
 }

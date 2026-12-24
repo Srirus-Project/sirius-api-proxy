@@ -1,11 +1,10 @@
 //! Which attempts count for or against an upstream path, and who pays for a path that fails: the
 //! account that saw the fault or nobody. The decision itself is made in [`crate::path_health`].
 use crate::{
-    accounts::{Account, Charge, Lease},
+    accounts::{Account, Charge},
     client::GameClient,
     path_health::{Outcome, Ticket, Transition},
 };
-use serde_json::Value;
 use sirius_core::error::AppError;
 use sirius_global_sdk::SdkError;
 
@@ -143,33 +142,20 @@ impl GameClient {
         }
         Ok(())
     }
-    /// Applies a call outcome to the leased account, charging path-class faults as the path
-    /// health decides.
-    pub(crate) fn report_lease(
-        &self,
-        lease: &Lease,
-        result: &Result<Value, AppError>,
-        code: Option<&str>,
-    ) {
+    /// Applies the outcome of a login or a call to its account: the error, if it failed, and the
+    /// `x-sirius-error-code` of the answer. Path-class faults are charged as the path health decides.
+    pub(crate) fn report(&self, account: &Account, error: Option<&AppError>, code: Option<&str>) {
+        let policy = &self.settings.account_pool;
         let charge = self.path.charge();
-        lease.report(
-            result,
-            code,
-            &self.settings.account_pool,
-            self.settings.global_login.as_ref(),
-            charge,
-        );
-        self.settle_charge(&lease.account, charge);
-    }
-    /// The streak may have been attributed to the path between `charge()` and the charge
-    /// landing; withdraw it then, as the attribution itself would have.
-    pub(crate) fn settle_charge(&self, account: &Account, charge: Charge) {
+        account.report(error, code, policy, charge);
+        // The streak may have been attributed to the path between `charge()` and the charge
+        // landing; withdraw it then, as the attribution itself would have.
         if let Charge::Account {
             streak: Some(streak),
         } = charge
         {
             if self.path.attributed(streak) {
-                account.revoke_path_failures(streak, &self.settings.account_pool);
+                account.revoke_path_failures(streak, policy);
             }
         }
     }

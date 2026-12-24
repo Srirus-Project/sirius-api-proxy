@@ -1,16 +1,15 @@
 //! A game session for a Global account: the PlayerLogin call, what it sends and what it answers.
-use super::{revalidate::sdk_refused, state::Session};
+use super::{state::Session, GlobalAccount};
 use crate::{
-    accounts::{Account, Auth},
+    accounts::{Account, Auth, SessionGuard},
     client::GameClient,
     rpc::{header_value, Caller, Exchange},
 };
-use chrono::Utc;
 use serde_json::{json, Value};
 use sirius_core::{error::AppError, rpc::PLAYER_LOGIN};
 use sirius_global_sdk::{Device, SdkAccount};
 use sirius_protocol::ProtocolBundle;
-use std::sync::Arc;
+use std::time::Instant;
 
 /// OneSDK channel constants of the Global Google-channel APK (`one_global_*` resources),
 /// verified live: they are the same for every server. The server is chosen by the API root.
@@ -22,84 +21,70 @@ const CLIENT_PACKAGE: &str = "com.bilibili.sirius";
 const MAX_HEADER_VALUE: usize = 4096;
 
 impl GameClient {
-    /// Game headers for `account`. A Global account without a session logs in first: SDK
+    /// The player to call as. A Global account without a game session logs in first: SDK
     /// `cache.login` unless the identity's shared session is still valid (another region, or
     /// a persisted session, revalidated it and no TOKEN_* signal or expiry intervened), then
-    /// PlayerLogin, bounded by the login interval and daily cap. The caller holds the account's
-    /// session lock, so concurrent calls trigger at most one login. Nothing here is retried.
-    pub(crate) async fn account_auth(
+    /// PlayerLogin, bounded by the login interval and daily cap. The session lock is held, so
+    /// concurrent calls trigger at most one login. Nothing here is retried.
+    pub(crate) async fn session_auth(
         &self,
         protocol: &ProtocolBundle,
-        account: &Account,
+        session: &SessionGuard<'_>,
         deadline: tokio::time::Instant,
     ) -> Result<Auth, AppError> {
+        let account = session.account();
         if let Some(auth) = account.auth() {
             return Ok(auth);
         }
-        let Some(g) = account.global() else {
+        let (Some(global), Some(sdk)) = (account.global(), &self.sdk) else {
             return Err(AppError::AccountUnavailable);
         };
-        let (Some(login), Some(sdk)) = (&self.settings.global_login, &self.sdk) else {
-            return Err(AppError::AccountUnavailable);
-        };
-        let policy = &self.settings.account_pool;
-        let region = self.settings.region.name();
-        let now = std::time::Instant::now();
-        let refusal_retry = chrono::Duration::seconds(login.sdk_refusal_retry_seconds as i64);
+        let now = Instant::now();
         // A refused identity (in any region, before a restart too) is not retried before the
         // refusal retry time: repeating it only deepens a risk-control block.
-        if let Some(refusal) = g.sdk.refusal(Utc::now(), refusal_retry) {
-            sdk_refused(account, g, refusal.code, region);
-            return Err(AppError::AccountUnavailable);
-        }
-        {
-            let mut state = g.state();
-            if let Some(until) = state.next_allowed(now, login) {
-                drop(state);
-                account.cool_down(until);
-                tracing::warn!(
-                    error_code = "global_login_rate_limited",
-                    account = %account.name,
-                    region,
-                    "Global login deferred by the login interval or daily cap"
-                );
-                return Err(AppError::AccountUnavailable);
-            }
-        }
-        let (sdk_account, generation) = match g.sdk.reusable(Utc::now()) {
-            Some(shared) => {
-                g.state().attempts.push_back(now);
-                shared
-            }
-            None => {
-                // One cache.login per identity at a time across regions (and processes sharing
-                // the state directory); a waiter reuses the result instead of sending its own.
-                let seen = g.sdk.attempts();
-                let _revalidation = tokio::time::timeout_at(deadline, g.sdk.login.lock())
-                    .await
-                    .map_err(|_| AppError::Timeout)?;
-                let _exclusive = g.sdk.exclusive(deadline).await?;
-                if let Some(refusal) = g.sdk.refusal(Utc::now(), refusal_retry) {
-                    sdk_refused(account, g, refusal.code, region);
-                    return Err(AppError::AccountUnavailable);
-                }
-                match g.sdk.reusable(Utc::now()) {
-                    Some(shared) => {
-                        g.state().attempts.push_back(now);
-                        shared
-                    }
-                    // A cache.login of another region completed and failed since this request
-                    // began: repeating it at once would only multiply SDK requests. The next
-                    // request may try.
-                    None if g.sdk.attempts() != seen => return Err(AppError::UpstreamUnavailable),
-                    None => self.revalidate(account, g, sdk, now, deadline).await?,
-                }
-            }
+        self.admit_identity(account, global)?;
+        self.admit_login(account, global, now)?;
+        let (sdk_account, generation) = self
+            .sdk_account(account, global, sdk, now, deadline)
+            .await?;
+        global.state().sdk_ready(generation);
+        self.player_login(protocol, session, global, &sdk_account, deadline)
+            .await
+    }
+    /// Cools the account down until its login interval and daily cap allow another attempt.
+    fn admit_login(
+        &self,
+        account: &Account,
+        global: &GlobalAccount,
+        now: Instant,
+    ) -> Result<(), AppError> {
+        let Some(until) = global.next_login(now) else {
+            return Ok(());
         };
-        g.state().sdk_generation = generation;
+        account.cool_down(until);
+        tracing::warn!(
+            error_code = "global_login_rate_limited",
+            account = %account.name,
+            region = self.settings.region.name(),
+            "Global login deferred by the login interval or daily cap"
+        );
+        Err(AppError::AccountUnavailable)
+    }
+    /// One PlayerLogin with the SDK user `sdk_account`. It rotates the credential of the player,
+    /// so nothing else of the account may run: `session` proves it.
+    async fn player_login(
+        &self,
+        protocol: &ProtocolBundle,
+        session: &SessionGuard<'_>,
+        global: &GlobalAccount,
+        sdk_account: &SdkAccount,
+        deadline: tokio::time::Instant,
+    ) -> Result<Auth, AppError> {
+        let account = session.account();
+        let region = self.settings.region.name();
         let request = login_request(
-            &sdk_account,
-            &g.identity.device,
+            sdk_account,
+            &global.identity.device,
             &self.settings.client_version,
         );
         let caller = Caller::Login {
@@ -109,37 +94,26 @@ impl GameClient {
         let Exchange { result, code, .. } = self
             .execute_once(protocol, PLAYER_LOGIN, request, caller, deadline)
             .await;
-        let session = match &result {
-            Ok(value) => parse_login(value),
-            Err(_) => None,
-        };
-        let Some(session) = session else {
-            let result = result.and(Err(AppError::Protocol));
-            let charge = self.path.charge();
-            account.global_signal(&result, code.as_deref(), policy, login, charge);
-            self.settle_charge(account, charge);
-            tracing::warn!(
-                error_code = code.as_deref().unwrap_or("global_login_failed"),
-                account = %account.name,
-                region,
-                "Global PlayerLogin failed; no retry"
-            );
-            return Err(match result {
-                Err(AppError::Timeout) => AppError::Timeout,
-                // Game-wide: not an account or node fault (the account was not penalized).
-                Err(AppError::Maintenance(status)) => AppError::Maintenance(status),
-                _ => AppError::AccountUnavailable,
-            });
-        };
-        if g.expected_player_id
-            .as_ref()
-            .is_some_and(|expected| expected != &session.player_id)
-        {
-            {
-                let mut s = g.state();
-                s.last_error_code = Some("PLAYER_MISMATCH".into());
-                s.last_sdk_code = None;
-            }
+        let game_session =
+            match result.and_then(|value| parse_login(&value).ok_or(AppError::Protocol)) {
+                Ok(game_session) => game_session,
+                Err(error) => {
+                    self.report(account, Some(&error), code.as_deref());
+                    tracing::warn!(
+                        error_code = code.as_deref().unwrap_or("global_login_failed"),
+                        account = %account.name,
+                        region,
+                        "Global PlayerLogin failed; no retry"
+                    );
+                    return Err(match error {
+                        // Game-wide: not an account or node fault (the account was not penalized).
+                        AppError::Timeout | AppError::Maintenance(_) => error,
+                        _ => AppError::AccountUnavailable,
+                    });
+                }
+            };
+        if global.expects(&game_session.player_id) == Some(false) {
+            global.state().failed("PLAYER_MISMATCH", None);
             account.disable();
             tracing::error!(
                 error_code = "PLAYER_MISMATCH",
@@ -149,21 +123,14 @@ impl GameClient {
             );
             return Err(AppError::AccountUnavailable);
         }
-        let auth = Auth {
-            account: account.name.clone(),
-            player_id: session.player_id.clone(),
-            credential: session.credential.clone(),
-            bid: Some(sdk_account.uid.clone()),
-        };
+        let auth = global.player(&account.name, &game_session);
         tracing::info!(
             account = %account.name,
             region,
-            new_player = session.is_new_user,
+            new_player = game_session.is_new_user,
             "Global PlayerLogin succeeded"
         );
-        let mut state = g.state();
-        state.session = Some(Arc::new(session));
-        state.last_login_at = Some(Utc::now());
+        global.state().logged_in(game_session);
         Ok(auth)
     }
 }

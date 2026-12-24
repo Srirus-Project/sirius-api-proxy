@@ -243,10 +243,10 @@ impl GameClient {
                 };
                 // With session_lock an account call holds the account's lock and an anonymous
                 // call one of `upstream.anonymous_max_inflight` slots.
-                let _guard = tokio::time::timeout_at(deadline, async {
+                let (session, _slot) = tokio::time::timeout_at(deadline, async {
                     Ok::<_, AppError>(match account {
                         _ if !self.settings.session_lock => (None, None),
-                        Some(a) => (Some(a.lock.lock().await), None),
+                        Some(a) => (Some(a.lock_session().await), None),
                         None => (
                             None,
                             Some(
@@ -278,9 +278,14 @@ impl GameClient {
                 if !(identity_only && account.is_some_and(|a| a.auth().is_some())) {
                     self.admit_path(&mut path_ticket)?;
                 }
-                let auth = match account {
-                    Some(a) => Some(self.account_auth(&protocol, a, deadline).await?),
-                    None => None,
+                let auth = match (&session, account) {
+                    (Some(session), _) => {
+                        Some(self.session_auth(&protocol, session, deadline).await?)
+                    }
+                    // Without the lock only an account that needs no login can be used. The
+                    // configuration does not allow any other then.
+                    (None, Some(a)) => Some(a.auth().ok_or(AppError::AccountUnavailable)?),
+                    (None, None) => None,
                 };
                 if identity_only {
                     let auth = auth.ok_or(AppError::AccountUnavailable)?;
@@ -296,7 +301,7 @@ impl GameClient {
                         .await;
                     if let Err(error) = result {
                         if let Some(lease) = &lease {
-                            self.report_lease(lease, &Err(error.clone()), code.as_deref());
+                            self.report(&lease.account, Some(&error), code.as_deref());
                         }
                         account_attempted = false;
                         return Err(error);
@@ -320,7 +325,8 @@ impl GameClient {
                 };
                 if account_attempted {
                     if let Some(lease) = &lease {
-                        self.report_lease(lease, &answered.result, answered.code.as_deref());
+                        let error = answered.result.as_ref().err();
+                        self.report(&lease.account, error, answered.code.as_deref());
                     }
                     account_attempted = false;
                 }
@@ -346,7 +352,7 @@ impl GameClient {
             // Only the deadline leaves an attempt unreported.
             if account_attempted {
                 if let (Some(lease), Err(error)) = (&lease, &result) {
-                    self.report_lease(lease, &Err(error.clone()), None);
+                    self.report(&lease.account, Some(error), None);
                 }
             }
             result
