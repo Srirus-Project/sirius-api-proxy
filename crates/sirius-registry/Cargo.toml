@@ -30,7 +30,6 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
-yaml_serde.workspace = true
 
 [dev-dependencies]
 sirius-master = { workspace = true, features = ["test-support"] }
@@ -43,3 +42,4 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tower.workspace = true
 uuid.workspace = true
+yaml_serde.workspace = true

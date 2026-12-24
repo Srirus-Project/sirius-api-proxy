@@ -3,10 +3,16 @@
 use crate::{
     hub::PublicationHub,
     reconciler::{reconcile, PublicationStage},
+    section::{needs_directory, NO_MASTER},
     status::Publications,
 };
 use serde::Deserialize;
-use sirius_core::{error::AppError, region::Region, scope::Scope};
+use sirius_core::{
+    error::AppError,
+    problems::{collect, Problems},
+    region::Region,
+    scope::Scope,
+};
 use sirius_master_db as db;
 use std::{
     path::{Path, PathBuf},
@@ -27,17 +33,13 @@ fn interval() -> u64 {
 impl Config {
     /// `directory` is where the region installs its snapshots.
     pub fn validate(&self, region: Region, directory: Option<&Path>) -> Result<(), AppError> {
-        if !region.master_supported()
-            || directory.is_none_or(|p| p.as_os_str().is_empty())
-            || !(10..=86400).contains(&self.interval_seconds)
-        {
-            return Err(AppError::Config(
-                "invalid Master database publication configuration",
-            ));
-        }
-        self.connection
-            .validate()
-            .map_err(|_| AppError::Config("invalid Master database connection configuration"))
+        Ok(collect(|problems| self.check(problems, region, directory))?)
+    }
+    pub fn check(&self, problems: &mut Problems, region: Region, directory: Option<&Path>) {
+        problems.unless(region.master_supported(), "", NO_MASTER);
+        needs_directory(problems, directory);
+        problems.range("interval_seconds", self.interval_seconds, 10..=86_400);
+        problems.within("connection", |problems| self.connection.check(problems));
     }
 }
 /// What a [`Worker`] is built from. The password stays in its variable until a connection needs it.

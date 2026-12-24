@@ -6,7 +6,7 @@ use crate::{
 };
 use reqwest::StatusCode;
 use serde::{Deserialize, Deserializer};
-use sirius_core::secret::secret;
+use sirius_core::problems::{collect, gather, ConfigProblems, Problems};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -129,29 +129,66 @@ impl Network {
         Ok(PartialNetwork::deserialize(d)?.over(Self::master()))
     }
     pub fn validate(&self) -> Result<(), DownloadError> {
-        if !(100..=300_000).contains(&self.connect_timeout_ms)
-            || !(100..=300_000).contains(&self.request_timeout_ms)
-            || !(1..=3600).contains(&self.update_timeout_seconds)
-            || !(1..=8).contains(&self.attempts)
-            || !(1..=10_000).contains(&self.retry_delay_ms)
-            || !(self.retry_delay_ms..=30_000).contains(&self.max_retry_delay_ms)
-            || (self.proxy_url_env.is_none() && self.proxy_authorization_env.is_some())
-        {
-            return Err(DownloadError::Policy);
-        }
-        for name in self
-            .proxy_url_env
-            .iter()
-            .chain(self.proxy_authorization_env.iter())
-        {
-            if name.is_empty()
-                || name.len() > 256
-                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err(DownloadError::Policy);
+        collect(|problems| self.check(problems)).map_err(|_| DownloadError::Policy)
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.range("connect_timeout_ms", self.connect_timeout_ms, 100..=300_000);
+        problems.range("request_timeout_ms", self.request_timeout_ms, 100..=300_000);
+        problems.range(
+            "update_timeout_seconds",
+            self.update_timeout_seconds,
+            1..=3600,
+        );
+        problems.range("attempts", self.attempts, 1..=8);
+        problems.range("retry_delay_ms", self.retry_delay_ms, 1..=10_000);
+        problems.unless(
+            (self.retry_delay_ms..=30_000).contains(&self.max_retry_delay_ms),
+            "max_retry_delay_ms",
+            "must be retry_delay_ms to 30000",
+        );
+        problems.unless(
+            self.proxy_url_env.is_some() || self.proxy_authorization_env.is_none(),
+            "proxy_authorization_env",
+            "needs proxy_url_env",
+        );
+        for (setting, name) in [
+            ("proxy_url_env", &self.proxy_url_env),
+            ("proxy_authorization_env", &self.proxy_authorization_env),
+        ] {
+            if let Some(name) = name {
+                problems.variable(setting, name, 256);
             }
         }
-        Ok(())
+    }
+    /// Reports variables of the proxy that [`Self::client`] cannot use.
+    pub fn check_environment(&self, problems: &mut Problems) {
+        problems.keep("", self.proxy());
+    }
+    fn proxy(&self) -> Result<Option<reqwest::Proxy>, ConfigProblems> {
+        let Some(name) = &self.proxy_url_env else {
+            return Ok(None);
+        };
+        gather(|problems| {
+            let url = problems.secret("proxy_url_env", name);
+            let setting = "proxy_authorization_env";
+            let authorization = match &self.proxy_authorization_env {
+                Some(name) => {
+                    let value = problems.secret(setting, name)?;
+                    let valid = value.len() <= 4096 && !value.trim().is_empty();
+                    problems.holds(valid, setting, name, "must hold 1 to 4096 characters");
+                    Some(value)
+                }
+                None => None,
+            };
+            let proxy = http_proxy(&url?, authorization.as_deref()).ok();
+            problems.holds(
+                proxy.is_some(),
+                "proxy_url_env",
+                name,
+                "must hold an HTTP or HTTPS origin without credentials",
+            );
+            proxy.map(Some)
+        })
     }
     /// A client with these timeouts and this proxy. `user_agent` is what the CDN sees of the
     /// program.
@@ -162,23 +199,8 @@ impl Network {
             Duration::from_millis(self.request_timeout_ms),
         )
         .user_agent(user_agent);
-        if let Some(name) = &self.proxy_url_env {
-            let url = secret(name).map_err(|_| DownloadError::Policy)?;
-            let authorization = self
-                .proxy_authorization_env
-                .as_ref()
-                .map(|name| secret(name))
-                .transpose()
-                .map_err(|_| DownloadError::Policy)?;
-            if authorization
-                .as_ref()
-                .is_some_and(|value| value.len() > 4096 || value.trim().is_empty())
-            {
-                return Err(DownloadError::Policy);
-            }
-            builder = builder.proxy(
-                http_proxy(&url, authorization.as_deref()).map_err(|_| DownloadError::Policy)?,
-            );
+        if let Some(proxy) = self.proxy().map_err(|_| DownloadError::Policy)? {
+            builder = builder.proxy(proxy);
         }
         builder.build().map_err(|_| DownloadError::Policy)
     }

@@ -7,11 +7,7 @@ use sirius_core::region::Region;
 use sirius_dispatch::worker as dispatch;
 use sirius_game::{keepalive, GameClient};
 use sirius_master_pipeline::{
-    database_stage, git_stage,
-    hub::PublicationHub,
-    notify,
-    sync::Syncer,
-    update::{MasterUpdater, UpdateError},
+    database_stage, git_stage, hub::PublicationHub, notify, sync::Syncer, update::MasterUpdater,
 };
 use sirius_registry::{Notifier, Owner};
 use std::{error::Error, future::Future, sync::Arc};
@@ -40,7 +36,6 @@ impl WorkerSet {
         client: &Arc<GameClient>,
         hub: &Arc<PublicationHub>,
     ) -> Result<Self, Box<dyn Error>> {
-        // The order decides which of several faults an operator sees.
         let region = config.region;
         let mut workers = Self::default();
         let keepalive = keepalive::Worker::for_client(client.clone());
@@ -171,7 +166,7 @@ pub(crate) fn master_updater(
     config: &Config,
     client: Arc<GameClient>,
     hub: Arc<PublicationHub>,
-) -> Result<Arc<MasterUpdater>, UpdateError> {
+) -> Result<Arc<MasterUpdater>, Box<dyn Error>> {
     let targets = Box::new(GameMasterTargets(client));
-    MasterUpdater::new(config.update_settings()?, targets, hub)
+    Ok(MasterUpdater::new(config.update_settings()?, targets, hub)?)
 }

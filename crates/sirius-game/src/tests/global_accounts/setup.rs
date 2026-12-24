@@ -182,18 +182,14 @@ fn services_and_their_configuration_check_refuse_a_loopback_sdk_origin() {
     cfg.validate(OriginPolicy::Official).unwrap();
     GameClient::new(cfg.clone()).unwrap();
     cfg.global_login.as_mut().unwrap().sdk_origin = "http://127.0.0.1:9".into();
-    assert!(matches!(
-        cfg.validate(OriginPolicy::Official),
-        Err(AppError::Config(_))
-    ));
-    assert!(matches!(
-        GameClient::new(cfg.clone()),
-        Err(AppError::Config(_))
-    ));
+    let refused = |error: Option<AppError>| {
+        let text = error.unwrap().to_string();
+        let setting = "invalid configuration: global_login.sdk_origin: ";
+        assert!(text.starts_with(setting), "{text}");
+    };
+    refused(cfg.validate(OriginPolicy::Official).err());
+    refused(GameClient::new(cfg.clone()).err());
     let sessions = SdkSessions::open(None).unwrap();
-    assert!(matches!(
-        GameClient::with_sdk_sessions(cfg.clone(), sessions),
-        Err(AppError::Config(_))
-    ));
+    refused(GameClient::with_sdk_sessions(cfg.clone(), sessions).err());
     GameClient::for_test(cfg);
 }

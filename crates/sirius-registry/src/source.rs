@@ -1,11 +1,12 @@
 //! What a registry serves: the publications of one scope, read from a directory of snapshots or from
 //! the database mirror.
-use crate::config::{invalid, Backend};
+use crate::config::Backend;
 use serde_json::{json, Value};
 use sirius_core::{
     digest::{digest, hash_valid},
     error::AppError,
     names::safe_component,
+    problems::ConfigProblem,
     scope::Scope,
 };
 use sirius_master::{
@@ -55,7 +56,10 @@ impl Source {
         let store = match backend {
             Backend::Files { directory } => Store::Files(directory.clone()),
             Backend::Postgres { connection } => {
-                Store::Postgres(Box::new(Reader::new(connection).map_err(|_| invalid())?))
+                let reader = Reader::new(connection);
+                Store::Postgres(Box::new(reader.map_err(|error| {
+                    ConfigProblem::new("backend.connection", error.to_string())
+                })?))
             }
         };
         Ok(Self { scope, store })

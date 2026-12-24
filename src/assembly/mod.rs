@@ -52,12 +52,12 @@ impl DeploymentConfig {
     }
     /// The same with something else to do with the recorder of the metrics.
     fn prepare_with(&self, install: Install) -> Result<Prepared, Box<dyn Error>> {
-        self.validate()?;
-        self.check_environment()?;
+        self.validate().map_err(AppError::Settings)?;
         let process = self.process();
+        let regions = self.regions();
+        let accepted = credentials::separate(&regions, process.metrics);
+        let accepted = accepted.map_err(AppError::Settings)?;
         let tls = process.tls.map(TlsConfig::load).transpose()?;
-        let configs = self.regions();
-        let accepted = credentials::separate(&configs, process.metrics)?;
         // The parts below may write metrics as soon as they exist.
         let metrics = accepted
             .metrics
@@ -66,17 +66,17 @@ impl DeploymentConfig {
         // One SDK session per Global identity for the whole deployment (validated: every
         // region names the same state directory).
         let sdk_sessions = SdkSessions::open(
-            configs
+            regions
                 .iter()
-                .find_map(|c| c.global_login.as_ref())
+                .find_map(|r| r.config.global_login.as_ref())
                 .and_then(|l| l.state_directory.as_deref()),
         )?;
         let mut router = health::router(API_NAME, VERSION);
         let mut workers = WorkerSet::default();
-        for (config, tokens) in configs.into_iter().zip(accepted.regions) {
+        for (profile, tokens) in regions.iter().zip(accepted.regions) {
             // What a part says about its start is about this region.
-            let span = tracing::info_span!("region", region = config.region.name());
-            let build = || region::build(config, tokens, &sdk_sessions, &process);
+            let span = tracing::info_span!("region", region = profile.config.region.name());
+            let build = || region::build(profile, tokens, &sdk_sessions, &process);
             let region = span.in_scope(build)?;
             router = router.merge(region.router);
             workers.append(region.workers);
@@ -111,8 +111,7 @@ pub(crate) fn prepare_registry_behind(
     install: Install,
 ) -> Result<sirius_registry::Prepared, AppError> {
     config.validate()?;
-    let secrets = config.secrets()?;
-    credentials::registry(config, &secrets)?;
+    let secrets = credentials::registry(config)?;
     let reader = secrets.metrics.as_ref();
     let reader = reader
         .map(|_| metrics::record(REGISTRY_NAME, install))

@@ -1,7 +1,11 @@
 //! The section `master_update` and what an updater is built from.
-use super::UpdateError;
+use crate::section::needs_directory;
 use serde::Deserialize;
-use sirius_core::{error::AppError, region::Region, secret::secret};
+use sirius_core::{
+    error::AppError,
+    problems::{collect, gather, ConfigProblems, Problems},
+    region::Region,
+};
 use sirius_master::{decoder::key_from_hex, retention::Retention};
 use sirius_net::{authorization::CdnAuthorization, download::Network};
 use std::path::{Path, PathBuf};
@@ -35,54 +39,96 @@ impl MasterUpdateConfig {
         directory: Option<&Path>,
         credential: bool,
     ) -> Result<(), AppError> {
-        self.network
-            .validate()
-            .map_err(|_| AppError::Config("invalid Master network configuration"))?;
-        if directory.is_none_or(|p| p.as_os_str().is_empty())
-            || !(60..=86400).contains(&self.interval_seconds)
-            || [&self.key_hex_env, &self.iv_hex_env]
-                .iter()
-                .any(|s| s.is_empty())
-        {
-            return Err(AppError::Config("Master updater requires a directory, secret references and a 60..86400 second interval"));
-        }
+        Ok(collect(|problems| {
+            self.check(problems, region, directory, credential)
+        })?)
+    }
+    pub fn check(
+        &self,
+        problems: &mut Problems,
+        region: Region,
+        directory: Option<&Path>,
+        credential: bool,
+    ) {
+        problems.within("network", |problems| self.network.check(problems));
+        needs_directory(problems, directory);
+        problems.range("interval_seconds", self.interval_seconds, 60..=86_400);
+        problems.present("key_hex_env", &self.key_hex_env);
+        problems.present("iv_hex_env", &self.iv_hex_env);
         match self.cdn_authorization {
             CdnAuthorization::Basic => {
-                if self.username_env.as_ref().is_none_or(|s| s.is_empty()) || !credential {
-                    return Err(AppError::Config(
-                        "Master CDN Basic authorization requires a username and a credential reference for the default CDN",
-                    ));
-                }
+                problems.unless(
+                    self.username_env.as_ref().is_some_and(|s| !s.is_empty()),
+                    "username_env",
+                    "is needed for basic authorization",
+                );
+                problems.unless(
+                    credential,
+                    "cdn_authorization",
+                    "basic needs an entry of cdn_credential_env for the default CDN",
+                );
             }
             CdnAuthorization::None => {
                 // JP Master requires its credential; anonymous access is verified only for
                 // Global. A configured credential for the same root would be ambiguous.
-                if !region.family().allows_anonymous_cdn()
-                    || self.username_env.is_some()
-                    || credential
-                {
-                    return Err(AppError::Config(
-                        "anonymous Master CDN access is only for HK/EN/KR without a credential for the default CDN",
-                    ));
-                }
+                problems.unless(
+                    region.family().allows_anonymous_cdn(),
+                    "cdn_authorization",
+                    "none is only for HK/EN/KR",
+                );
+                problems.unless(
+                    self.username_env.is_none(),
+                    "username_env",
+                    "must be absent with cdn_authorization none",
+                );
+                problems.unless(
+                    !credential,
+                    "cdn_authorization",
+                    "none needs a default CDN without an entry of cdn_credential_env",
+                );
             }
         }
-        Ok(())
     }
-    /// Reads the CDN user, if there is one, and the key and the IV of the Master files.
-    pub fn secrets(&self) -> Result<Secrets, UpdateError> {
-        let read = |name: &String| secret(name).map_err(|_| UpdateError::Config);
-        let username = match self.cdn_authorization {
-            CdnAuthorization::Basic => {
-                let name = self.username_env.as_ref().ok_or(UpdateError::Config)?;
-                Some(read(name)?)
-            }
-            CdnAuthorization::None => None,
-        };
-        Ok(Secrets {
-            username,
-            key: key_from_hex(&read(&self.key_hex_env)?)?,
-            iv: key_from_hex(&read(&self.iv_hex_env)?)?,
+    /// Reads the CDN user, if there is one, and the key and the IV of the Master files. Also names
+    /// what is wrong with the variables of the proxy.
+    pub fn secrets(&self) -> Result<Secrets, ConfigProblems> {
+        gather(|problems| {
+            let username = match self.cdn_authorization {
+                CdnAuthorization::Basic => {
+                    let name = self.username_env.as_deref().unwrap_or_default();
+                    let user = problems.secret("username_env", name);
+                    problems.holds(
+                        user.as_ref().is_none_or(|user| !user.contains(':')),
+                        "username_env",
+                        name,
+                        "must hold a user name without a colon",
+                    );
+                    user
+                }
+                CdnAuthorization::None => None,
+            };
+            problems.within("network", |problems| {
+                self.network.check_environment(problems);
+            });
+            let mut key = |setting: &str, name: &str| {
+                let key = key_from_hex(&problems.secret(setting, name)?).ok();
+                problems.holds(
+                    key.is_some(),
+                    setting,
+                    name,
+                    "must hold 64 hexadecimal digits",
+                );
+                key
+            };
+            let key_and_iv = (
+                key("key_hex_env", &self.key_hex_env),
+                key("iv_hex_env", &self.iv_hex_env),
+            );
+            Some(Secrets {
+                username,
+                key: key_and_iv.0?,
+                iv: key_and_iv.1?,
+            })
         })
     }
 }

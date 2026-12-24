@@ -7,7 +7,7 @@ use crate::config::{
     },
     Config,
 };
-use sirius_core::{error::AppError, region::Region};
+use sirius_core::region::Region;
 use sirius_master_pipeline::update::MasterUpdateConfig;
 use std::{collections::BTreeMap, path::Path};
 
@@ -82,7 +82,11 @@ fn region_config_defaults_and_reserved_cn_fail_closed() {
     assert!(cfg.validate().is_ok());
     assert_eq!(cfg.protocol_path(), Path::new("protocol/global/1.0.3"));
     cfg.region = Region::Cn;
-    assert!(matches!(cfg.validate(), Err(AppError::Config(_))));
+    let refused = cfg.validate().unwrap_err().to_string();
+    assert!(
+        refused.contains("region: cn is reserved; no verified endpoint or protocol is available"),
+        "{refused}"
+    );
     assert!(yaml_serde::from_str::<Region>("global").is_err());
     for bad in [
         "https://cdn.example/prod/../en",
@@ -134,7 +138,12 @@ fn known_region_endpoints_cannot_be_relabelled() {
     }
     let mut cfg = config();
     cfg.region = Region::Hk;
-    assert!(matches!(cfg.validate(), Err(AppError::Config(_))));
+    assert_eq!(
+        cfg.validate().unwrap_err().to_string(),
+        "endpoint: must not be a known service of another region\n\
+         default_cdn_root: must not be a known service of another region\n\
+         cdn_credential_env: must not be a known service of another region"
+    );
 }
 
 #[test]

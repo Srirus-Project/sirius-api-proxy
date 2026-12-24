@@ -120,12 +120,18 @@ fn registry_yaml_is_judged_without_its_variables() {
         let refused = prepare_registry(&config).err();
         (config.validate().is_ok(), refused.unwrap().to_string())
     };
-    let missing = "invalid configuration: environment variable CONTRACT_REGISTRY_UNSET is not set";
+    // Everything that is missing is named at once.
+    let missing = "invalid configuration:\n\
+                   token_env: environment variable CONTRACT_REGISTRY_UNSET is not set\n\
+                   backend.connection.password_env: environment variable \
+                   CONTRACT_REGISTRY_UNSET_PASSWORD is not set";
     assert_eq!(refusal(&connection), (true, missing.into()));
-    let invalid = "invalid configuration: invalid standalone registry configuration";
     for name in ["", "bad name!", &"A".repeat(129)] {
         connection.password_env = name.into();
-        assert_eq!(refusal(&connection), (false, invalid.into()), "{name}");
+        let (accepted, text) = refusal(&connection);
+        let start = "invalid configuration: backend.connection.password_env: ";
+        assert!(!accepted && text.starts_with(start), "{text}");
+        assert!(name.is_empty() || !text.contains(name), "{text}");
     }
 }
 #[test]

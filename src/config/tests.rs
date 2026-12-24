@@ -6,5 +6,6 @@ mod credentials;
 mod deployment;
 mod examples;
 mod game_settings;
+mod load;
 mod network;
 mod region;

@@ -1,12 +1,14 @@
 //! Validation and preparation of whole deployments.
 
-use crate::config::{
-    credentials,
-    fixtures::{
-        listener_tls_config, master_database_config, master_sync_config, notification_policy,
-        regional_config, routing_target,
+use crate::{
+    assembly::fixtures::separate,
+    config::{
+        fixtures::{
+            listener_tls_config, master_database_config, master_sync_config, notification_policy,
+            regional_config, routing_target,
+        },
+        DeploymentConfig, MultiConfig,
     },
-    DeploymentConfig, MultiConfig,
 };
 use hyper::Request;
 use serde_json::json;
@@ -70,7 +72,7 @@ fn deployment_rejects_ambiguous_region_and_token_scope() {
     .is_err());
     let single =
         DeploymentConfig::parse(include_str!("../../../sirius-api-config.example.yaml")).unwrap();
-    assert_eq!(single.single().unwrap().region, Region::Jp);
+    assert_eq!(single.single().unwrap().config.region, Region::Jp);
 }
 
 #[test]
@@ -312,7 +314,7 @@ fn master_notification_configuration_and_deployment_separate_credentials() {
     // Another profile's credentials are protected, even if unrelated to JP Master.
     let other = regional_config(Region::Hk);
     std::env::set_var(&base.targets[0].token_env, "internal-hk");
-    assert!(credentials::notifications(&[&cfg, &other]).is_err());
+    assert!(separate(&[&cfg, &other]).is_err());
     std::env::set_var(&base.targets[0].token_env, "consumer-admin");
     let prepared = DeploymentConfig::Single(Box::new(cfg)).prepare().unwrap();
     assert_eq!(prepared.workers.notifiers.len(), 1);
@@ -333,7 +335,7 @@ fn master_database_worker_config_and_credentials_are_scoped() {
         interval_seconds: 10,
     });
     cfg.validate().unwrap();
-    credentials::databases(&[&cfg]).unwrap();
+    assert!(separate(&[&cfg]).is_ok());
     for interval in [0, 9, 86401] {
         let mut invalid = cfg.clone();
         invalid.master_database.as_mut().unwrap().interval_seconds = interval;
@@ -365,7 +367,7 @@ fn master_database_worker_config_and_credentials_are_scoped() {
         &other.api_token_env,
     ] {
         std::env::set_var(&connection.password_env, std::env::var(name).unwrap());
-        assert!(credentials::databases(&[&cfg, &other]).is_err());
+        assert!(separate(&[&cfg, &other]).is_err());
     }
     std::env::set_var(&connection.password_env, "separate-database-password");
     let mut proxy = cfg.clone();
@@ -379,7 +381,7 @@ fn master_database_worker_config_and_credentials_are_scoped() {
         ),
     );
     proxy.upstream.proxy_authorization_env = Some(proxy_env);
-    assert!(credentials::databases(&[&cfg, &proxy]).is_err());
+    assert!(separate(&[&cfg, &proxy]).is_err());
     let prepared = DeploymentConfig::Single(Box::new(cfg)).prepare().unwrap();
     assert_eq!(prepared.workers.database_publishers.len(), 1);
 }
@@ -405,11 +407,16 @@ fn a_deployment_is_refused_early_for_a_variable_of_its_git_remote() {
     let deployment = DeploymentConfig::Single(Box::new(cfg));
     let refusal = || deployment.prepare().err().map(|e| e.to_string());
     assert_eq!(refusal(), None);
-    let early = "invalid configuration: invalid Master Git remote configuration";
+    let name = variable.name().to_owned();
+    let early = |reason| {
+        let setting = "invalid configuration: master_git.remote.authorization_env";
+        Some(format!("{setting}: environment variable {name} {reason}"))
+    };
+    let header = "must hold a whole header: Authorization: Basic or Bearer and one word";
     variable.set("not a header");
-    assert_eq!(refusal().as_deref(), Some(early));
+    assert_eq!(refusal(), early(header));
     drop(variable);
-    assert_eq!(refusal().as_deref(), Some(early));
+    assert_eq!(refusal(), early("is not set"));
     // The text alone is still a valid configuration.
     deployment.validate().unwrap();
 }

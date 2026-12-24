@@ -7,6 +7,7 @@ use crate::{
     store::{predecessor, WriterLock},
 };
 use serde::Deserialize;
+use sirius_core::problems::{collect, Problems};
 use std::{collections::BTreeSet, fs, path::Path};
 
 /// Optional file snapshot retention. The newest `keep_snapshots` installations along the
@@ -21,7 +22,11 @@ impl Retention {
     /// At least 2: the snapshot CURRENT just replaced stays readable for pinned readers.
     /// At most the committed history walk limit, so migration still reads the whole window.
     pub fn valid(&self) -> bool {
-        (2..=10_000).contains(&self.keep_snapshots)
+        collect(|problems| self.check(problems)).is_ok()
+    }
+    /// Reports what [`Self::valid`] refuses.
+    pub fn check(&self, problems: &mut Problems) {
+        problems.range("keep_snapshots", self.keep_snapshots, 2..=10_000);
     }
 }
 

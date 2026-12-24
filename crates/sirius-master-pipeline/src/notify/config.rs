@@ -1,7 +1,12 @@
 //! The section `master_notify` and what a worker is built from.
-use super::Target;
+use crate::section::{needs_directory, NO_MASTER};
 use serde::Deserialize;
-use sirius_core::{error::AppError, scope::Scope, secret::secret};
+use sirius_core::{
+    error::AppError,
+    problems::{collect, target_secrets, ConfigProblems, Problems},
+    scope::Scope,
+};
+use sirius_net::origin::Origin;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -36,57 +41,38 @@ pub struct TargetConfig {
 impl Config {
     /// `directory` is where the region installs its snapshots.
     pub fn validate(&self, scope: &Scope, directory: Option<&Path>) -> Result<(), AppError> {
-        if directory.is_none_or(|p| p.as_os_str().is_empty()) {
-            return Err(bad_config());
-        }
-        self.validate_policy(scope)
+        Ok(collect(|problems| self.check(problems, scope, directory))?)
+    }
+    pub fn check(&self, problems: &mut Problems, scope: &Scope, directory: Option<&Path>) {
+        needs_directory(problems, directory);
+        self.check_policy(problems, scope);
     }
     /// Checks independent of the service assembly that owns the published state.
     pub fn validate_policy(&self, scope: &Scope) -> Result<(), AppError> {
-        if !scope.region.master_supported()
-            || self.targets.is_empty()
-            || self.targets.len() > 16
-            || !(10..=3600).contains(&self.interval_seconds)
-            || !(100..=30_000).contains(&self.request_timeout_ms)
-        {
-            return Err(bad_config());
-        }
+        Ok(collect(|problems| self.check_policy(problems, scope))?)
+    }
+    pub fn check_policy(&self, problems: &mut Problems, scope: &Scope) {
+        problems.unless(scope.region.master_supported(), "", NO_MASTER);
+        problems.unless(
+            (1..=16).contains(&self.targets.len()),
+            "targets",
+            "must have 1 to 16 entries",
+        );
+        problems.range("interval_seconds", self.interval_seconds, 10..=3600);
+        problems.range("request_timeout_ms", self.request_timeout_ms, 100..=30_000);
         let mut names = BTreeSet::new();
-        for target in &self.targets {
-            if target.name.is_empty()
-                || target.name.len() > 64
-                || !target
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                || !names.insert(&target.name)
-                || target.token_env.is_empty()
-                || target.token_env.len() > 256
-                || !target
-                    .token_env
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err(bad_config());
+        problems.each("targets", &self.targets, |problems, target| {
+            problems.identifier("name", &target.name);
+            problems.unless(names.insert(&target.name), "name", "must be unique");
+            problems.variable("token_env", &target.token_env, 256);
+            if let Err(error) = Origin::parse(&target.origin, target.allow_http) {
+                problems.push("origin", error.to_string());
             }
-            Target::new(
-                &target.origin,
-                "validation",
-                scope.clone(),
-                target.regional_paths,
-                target.allow_http,
-                self.request_timeout_ms,
-            )
-            .map_err(|_| bad_config())?;
-        }
-        Ok(())
+        });
     }
     /// Reads the token of every target, in their order.
-    pub fn tokens(&self) -> Result<Vec<String>, AppError> {
-        self.targets
-            .iter()
-            .map(|t| Ok(secret(&t.token_env)?))
-            .collect()
+    pub fn tokens(&self) -> Result<Vec<String>, ConfigProblems> {
+        target_secrets(self.targets.iter().map(|t| &t.token_env))
     }
 }
 pub(super) fn bad_config() -> AppError {

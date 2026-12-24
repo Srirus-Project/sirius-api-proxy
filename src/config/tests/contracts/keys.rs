@@ -24,7 +24,7 @@ pub(super) struct Document {
     pub(super) read: fn(Value) -> Result<Value, String>,
 }
 /// The documents of a file, in the text of the file.
-pub(super) fn documents(file: &str) -> Vec<String> {
+pub(in crate::config::tests) fn documents(file: &str) -> Vec<String> {
     recorded(file).split("\n---\n").map(str::to_owned).collect()
 }
 

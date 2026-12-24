@@ -80,7 +80,7 @@ async fn regions_that_fail_at_the_same_time_are_told_apart() {
     }));
     let (stop, stopping) = watch::channel(false);
     let tasks = deployment.prepare().unwrap().workers.spawn(&stopping);
-    run_until(&log, 2, stop, tasks).await;
+    run_until(&log, 3, stop, tasks).await;
     let mut events = events(&log);
     events.sort_by_key(|event| event["region"].as_str().unwrap().to_owned());
     let failed = |region: Region| {
@@ -93,7 +93,14 @@ async fn regions_that_fail_at_the_same_time_are_told_apart() {
             "worker": "master_sync",
         })
     };
-    assert_eq!(events, [failed(Region::Hk), failed(Region::Jp)]);
+    // The variables are read before anything is built. Without this one only the CDN is out of reach.
+    let unset = json!({
+        "error_code": "credential_unavailable",
+        "message": "environment variable UNSET_FIXTURE_CDN is not set; what needs it will fail",
+        "region": "hk",
+        "setting": "regions.hk.cdn_credential_env",
+    });
+    assert_eq!(events, [unset, failed(Region::Hk), failed(Region::Jp)]);
 }
 
 #[tokio::test]

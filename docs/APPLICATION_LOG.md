@@ -50,9 +50,10 @@ the fields `event` and `error_code`, or match every target that begins with `sir
 
 | Field | Content |
 | --- | --- |
-| `message` | What happened, as a fixed text |
+| `message` | What happened, as a fixed text; for a setting, what is wrong with it |
 | `event` | A stable name for the event, for queries |
 | `error_code` | A stable name for the failure, or a code that the game, the SDK or a peer sent |
+| `setting` | The path of a setting in the configuration, such as `regions.hk.api_token_env` |
 | `region` | `jp`, `hk`, `en` or `kr` |
 | `request_id` | The request that the event belongs to; see [Context](#context) |
 | `route` | The template of its route, such as `/api/v1/players/by-profile-id/{profile_id}` |
@@ -91,6 +92,21 @@ credentials, raw decoder errors and resource names are not recorded by applicati
 This is a field/target policy, not a sanitizer for arbitrary secrets embedded in allowed fields;
 keep future event messages static and use sanitized error codes. CLI error diagnostics and
 per-resource export reports retain their existing, separate behavior.
+
+An event about a setting (`setting`) is the exception to static messages. Its text can name other
+settings, the permitted range, a directory for the protocol and an environment variable, if the name
+looks like one: letters, digits and underscores. It never has the value of the setting or the content of
+the variable. These events have the following `error_code`:
+
+| `error_code` | Meaning |
+| --- | --- |
+| `invalid_configuration` | The setting or its variable cannot be used. Every such setting has an event, then the program ends with `operation_failed` |
+| `credential_unavailable` | A variable for the CDN is not set, empty or unusable. The service runs until something needs it |
+| `credential_reused` | The variables of two settings hold the same credential, so a leak of one is a leak of both |
+| `protocol_directory_replaced` | The setting names the default bundle of JP for another region, which uses its own |
+
+A CDN root is a URL, so an event about the credential of one has `cdn_credential_env` as the end of its
+path and does not say which root it is.
 
 What the game answers although the protocol bundle does not define it (`protocol_unknown_*`, see
 [PROTO_RELOAD.md](PROTO_RELOAD.md#answers-newer-than-the-bundle)) is named with `definition` (a message

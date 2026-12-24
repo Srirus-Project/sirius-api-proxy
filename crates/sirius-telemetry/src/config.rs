@@ -1,7 +1,7 @@
 //! The `logging` section of a service.
 use crate::sink::{Format, Output};
 use serde::Deserialize;
-use std::{io, path::Path};
+use std::io;
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +31,7 @@ impl Level {
 pub struct Config {
     pub level: Level,
     pub format: Format,
+    #[serde(deserialize_with = "crate::sink::output")]
     pub output: Output,
     pub queue_capacity: usize,
 }
@@ -56,21 +57,12 @@ impl Config {
             .validate(self.queue_capacity)
             .map_err(|_| invalid())
     }
-    /// CLI bootstrap reads only the root logging section; the command validates the full config.
-    pub fn from_file(path: Option<&Path>) -> io::Result<Self> {
-        let Some(path) = path else {
-            return Ok(Self::default());
-        };
-        let value: yaml_serde::Value =
-            yaml_serde::from_str(&std::fs::read_to_string(path).map_err(|_| invalid())?)
-                .map_err(|_| invalid())?;
-        let config = match value.get("logging") {
-            Some(value) if !value.is_null() => {
-                yaml_serde::from_value(value.clone()).map_err(|_| invalid())?
-            }
-            _ => Self::default(),
-        };
-        config.validate()?;
-        Ok(config)
+    /// The settings of this section that [`Self::validate`] refuses, each with the reason. The
+    /// program has a type for these pairs, which this crate does not know.
+    pub fn problems(&self) -> Vec<(&'static str, String)> {
+        let faults = self.output.faults(self.queue_capacity).into_iter();
+        faults
+            .map(|fault| (fault.setting(), fault.to_string()))
+            .collect()
     }
 }

@@ -135,7 +135,6 @@ async fn public_api_compression_routing_and_conditional_revalidation() {
 #[tokio::test]
 async fn multi_region_compression_is_root_only_and_peer_stays_identity() {
     use crate::config::MultiConfig;
-    use sirius_core::error::AppError;
     let mut jp = regional_config(Region::Jp);
     let peer = format!("SIRIUS_TEST_PEER_{}", uuid::Uuid::new_v4().simple());
     std::env::set_var(&peer, "compression-peer");
@@ -205,8 +204,9 @@ async fn multi_region_compression_is_root_only_and_peer_stays_identity() {
     );
     // A region-level setting is rejected; the setting is deployment-wide.
     m.regions.get_mut("hk").unwrap().http_compression = compression_on();
-    match DeploymentConfig::Multi(Box::new(m)).validate() {
-        Err(AppError::Config(message)) => assert!(message.contains("http_compression")),
-        _ => panic!("region-level http_compression must be rejected"),
-    }
+    let refused = DeploymentConfig::Multi(Box::new(m)).validate();
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "regions.hk.http_compression: belongs at the root of the file"
+    );
 }

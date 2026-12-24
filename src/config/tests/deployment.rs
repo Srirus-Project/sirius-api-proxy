@@ -29,7 +29,7 @@ fn hk_is_canonical_and_the_deprecated_alias_is_configuration_input_only() {
     let legacy = example.replacen("\"region\": \"hk\"", "\"region\": \"tw\"", 1);
     assert_ne!(legacy, example);
     let parsed = DeploymentConfig::parse(&legacy).unwrap();
-    assert_eq!(parsed.single().unwrap().region, Region::Hk);
+    assert_eq!(parsed.single().unwrap().config.region, Region::Hk);
     let standalone: sirius_registry::Config = yaml_serde::from_str(
         "listen: 127.0.0.1:0\ntoken_env: SIRIUS_UNUSED\nscope: {region: tw, environment: release, platform: Android}\nbackend: {kind: files, directory: data/hk/master}\n",
     )

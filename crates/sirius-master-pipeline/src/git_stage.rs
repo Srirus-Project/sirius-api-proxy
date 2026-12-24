@@ -3,10 +3,16 @@
 use crate::{
     hub::PublicationHub,
     reconciler::{reconcile, PublicationStage},
+    section::{needs_directory, NO_MASTER},
     status::Publications,
 };
 use serde::Deserialize;
-use sirius_core::{error::AppError, region::Region, scope::Scope};
+use sirius_core::{
+    error::AppError,
+    problems::{collect, Problems},
+    region::Region,
+    scope::Scope,
+};
 use sirius_master_git as git;
 use std::{
     path::{Path, PathBuf},
@@ -53,29 +59,28 @@ impl Config {
     /// `directory` is where the region installs its snapshots. The variables that the remote names
     /// are not read.
     pub fn validate(&self, region: Region, directory: Option<&Path>) -> Result<(), AppError> {
-        self.commit
-            .validate()
-            .map_err(|_| AppError::Config("invalid Master Git commit policy"))?;
-        self.options().validate().map_err(|error| match error {
-            git::Error::TimeoutConfig => AppError::Config("invalid Master Git timeout_seconds"),
-            _ => AppError::Config("invalid Master Git branch"),
-        })?;
-        if !cfg!(any(unix, windows))
-            || !region.master_supported()
-            || self.state_directory.as_os_str().is_empty()
-            || directory.is_none_or(|p| p.as_os_str().is_empty() || p == self.state_directory)
-            || !(10..=86400).contains(&self.interval_seconds)
-        {
-            return Err(AppError::Config(
-                "invalid Master Git publication configuration",
-            ));
-        }
+        Ok(collect(|problems| self.check(problems, region, directory))?)
+    }
+    pub fn check(&self, problems: &mut Problems, region: Region, directory: Option<&Path>) {
+        problems.within("commit", |problems| self.commit.check(problems));
+        self.options().check(problems);
+        problems.unless(cfg!(any(unix, windows)), "", "is only for Unix and Windows");
+        problems.unless(region.master_supported(), "", NO_MASTER);
+        problems.unless(
+            !self.state_directory.as_os_str().is_empty(),
+            "state_directory",
+            "must not be empty",
+        );
+        needs_directory(problems, directory);
+        problems.unless(
+            directory != Some(&self.state_directory),
+            "state_directory",
+            "must not be the master_directory of the region",
+        );
+        problems.range("interval_seconds", self.interval_seconds, 10..=86_400);
         if let Some(remote) = &self.remote {
-            remote
-                .validate_settings()
-                .map_err(|_| AppError::Config("invalid Master Git remote configuration"))?;
+            problems.within("remote", |problems| remote.check(problems));
         }
-        Ok(())
     }
 }
 /// What a [`Worker`] is built from. Git reads its credentials itself, from the variables that
@@ -167,7 +172,7 @@ fn code(error: &git::Error) -> &'static str {
         git::Error::Ownership => "ownership",
         git::Error::Locked => "locked",
         git::Error::Snapshot => "snapshot",
-        git::Error::RemoteConfig => "remote_config",
+        git::Error::RemoteConfig(_) => "remote_config",
         git::Error::RemoteChanged => "remote_history",
         git::Error::Git => "git_operation",
         git::Error::LayoutConfig => "layout_config",

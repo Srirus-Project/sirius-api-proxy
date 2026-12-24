@@ -6,7 +6,10 @@ mod sections;
 pub(crate) use sections::*;
 
 use super::Config;
-use sirius_core::region::Region;
+use sirius_core::{
+    problems::{collect, ConfigProblems},
+    region::Region,
+};
 use sirius_game::{AccountConfig, LoginConfig, ResourceSnapshotConfig};
 use sirius_master::fixtures::registry_scope;
 use sirius_master_pipeline::{fixtures::update_policy, hub::PublicationHub};
@@ -21,6 +24,13 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+impl Config {
+    /// The program judges the whole file, see `DeploymentConfig::validate`.
+    pub(crate) fn validate(&self) -> Result<(), ConfigProblems> {
+        collect(|problems| self.check(problems))
+    }
+}
 
 /// JP without an account.
 pub(crate) fn config() -> Config {
@@ -37,7 +47,7 @@ pub(crate) fn config() -> Config {
         logging: None,
         region: Region::Jp,
         platform: None,
-        protocol_directory: sirius_game::DEFAULT_PROTOCOL_DIRECTORY.into(),
+        protocol_directory: None,
         listen: Some("127.0.0.1:0".parse().unwrap()),
         tls: None,
         access_log: None,

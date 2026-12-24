@@ -37,7 +37,8 @@ impl Service {
             return Ok(());
         }
         // Without the port no worker may run: another process may be at work with the same state.
-        let listener = TcpListener::bind(self.listen).await?;
+        let listener = TcpListener::bind(self.listen).await;
+        let listener = listener.map_err(|error| format!("cannot use {}: {error}", self.listen))?;
         let (shutdown, stopping) = watch::channel(false);
         let workers = start(stopping);
         tracing::info!(listen = %self.listen, "{} listening", self.name);

@@ -8,7 +8,7 @@ use crate::{
     source::Source,
 };
 use axum::Router;
-use sirius_core::error::AppError;
+use sirius_core::{error::AppError, problems::ConfigProblem};
 use sirius_http::{
     access_log::AccessLog,
     compression, health,
@@ -48,7 +48,7 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
         .as_ref()
         .map(|t| t.load())
         .transpose()
-        .map_err(|_| invalid())?;
+        .map_err(|error| ConfigProblem::new("tls", error.to_string()))?;
     let source = Arc::new(Source::new(&config.backend, config.scope.clone())?);
     let owner = match &config.owner {
         Some(policy) => Some(build_owner(config, policy, secrets.source)?),
@@ -85,7 +85,7 @@ pub fn prepare(config: &Config, secrets: Secrets, program: Program) -> Result<Pr
     router = request_id::in_region(router, config.scope.region.name());
     if let Some(log) = &config.access_log {
         router = AccessLog::new(log.clone())
-            .map_err(|_| invalid())?
+            .map_err(|error| ConfigProblem::new("access_log", error.to_string()))?
             .wrap(router);
     }
     Ok(Prepared {

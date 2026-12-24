@@ -107,11 +107,15 @@ equal is in `sirius-master-http`; `tests/fixtures/contracts` records the rest.
 3. `src/config` reads the YAML file and judges its text alone, before any secret. The file holds none, it
    only names them: tokens, keys and passwords are in environment variables, the key of the listener and
    the credentials of game accounts (`credentials_file`, `global_identity_file`) can be in private files.
-4. `src/assembly` checks that no credential opens two doors, then builds the SDK sessions and, for each
+   Each section judges its own settings and reports every problem with its path (`ConfigProblem` in
+   `sirius-core`), so an operator learns all of them at once.
+4. `src/assembly` lets `src/config` read every credential that the settings name and check that none opens
+   two doors. Again all problems are told together. Then it builds the SDK sessions and, for each
    region, the game client, the state of the routes, the workers and the router. Every part reads the
-   secrets that its settings name when it is built. The game client reads those of its accounts again with
-   every reload of the accounts, and the SDK sessions keep theirs in `global_login.state_directory`.
-   Nothing listens or runs yet, and neither the game nor a CDN is contacted.
+   secrets that its settings name again when it is built. The game client reads those of its accounts
+   again with every reload of the accounts, and the SDK sessions keep theirs in
+   `global_login.state_directory`. Nothing listens or runs yet, and neither the game nor a CDN is
+   contacted.
 5. `src/cli/service.rs` ends the program if it was asked to stop in the meantime. Otherwise it takes the
    port. Only then do the workers start, because another process may be at work with the same state as
    long as the port is taken.
@@ -123,8 +127,9 @@ equal is in `sirius-master-http`; `tests/fixtures/contracts` records the rest.
 regions.
 
 Every component has a settings type beside its code. The keys of a region are one flat mapping that only
-`src/config/region.rs` knows; it builds the settings from it. Which credentials may be equal is decided in
-`src/config/credentials.rs` alone.
+`src/config/region.rs` knows; it builds the settings from it. Every setting that names a variable with a
+credential is listed in `src/config/credentials/refs.rs`, and which of them may be equal is decided in
+`src/config/credentials/rules.rs` alone.
 
 ## Rules
 

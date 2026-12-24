@@ -2,6 +2,10 @@
 
 use crate::Error;
 use serde::Deserialize;
+use sirius_core::{
+    problems::{collect, Problems},
+    secret::password,
+};
 use sirius_postgres::Connection;
 use sqlx::postgres::PgConnectOptions;
 use std::{path::PathBuf, time::Duration};
@@ -49,16 +53,32 @@ fn read_connections() -> u32 {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), Error> {
-        if !(1..=600).contains(&self.timeout_seconds)
-            || self
-                .read_timeout_seconds
-                .is_some_and(|s| !(1..=600).contains(&s))
-            || !(1..=10000).contains(&self.keep_snapshots)
-            || !(1..=64).contains(&self.max_read_connections)
-        {
-            return Err(Error::Config);
+        collect(|problems| self.check(problems)).map_err(|_| Error::Config)
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.range("timeout_seconds", self.timeout_seconds, 1..=600);
+        if let Some(seconds) = self.read_timeout_seconds {
+            problems.range("read_timeout_seconds", seconds, 1..=600);
         }
-        Ok(self.connection().validate()?)
+        problems.range("keep_snapshots", self.keep_snapshots, 1..=10_000);
+        problems.range("max_read_connections", self.max_read_connections, 1..=64);
+        for fault in self.connection().faults() {
+            problems.push(fault.setting(), fault.to_string());
+        }
+    }
+    /// Reports a variable that would change the connection, and a password that cannot be used.
+    pub fn check_environment(&self, problems: &mut Problems) {
+        if let Err(fault) = self.connection().check_environment() {
+            problems.push(fault.setting(), fault.to_string());
+        }
+        let name = &self.password_env;
+        match password(name) {
+            Ok(password) => {
+                let short = password.len() <= 4096;
+                problems.holds(short, "password_env", name, "must hold at most 4096 bytes");
+            }
+            Err(fault) => problems.push("password_env", fault.to_string()),
+        }
     }
     fn connection(&self) -> Connection {
         Connection {

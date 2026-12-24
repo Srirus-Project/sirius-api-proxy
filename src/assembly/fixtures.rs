@@ -5,12 +5,16 @@ pub(crate) mod global;
 use super::prepare_registry_behind;
 use crate::{
     adapters::GameSnapshots,
-    config::{fixtures::access_log_config, Config, VERSION},
+    config::{
+        credentials::{self, Accepted},
+        fixtures::access_log_config,
+        Config, Profile, VERSION,
+    },
 };
 use axum::Router;
 use serde_json::{json, Value};
 use sirius_api::fixtures::ServedRegion;
-use sirius_core::{error::AppError, rpc::PROFILE, scope::Scope};
+use sirius_core::{error::AppError, problems::ConfigProblems, rpc::PROFILE, scope::Scope};
 use sirius_dispatch::worker::Worker;
 use sirius_game::GameClient;
 use sirius_http::{access_log::AccessLog, error::json_client_errors, health};
@@ -20,7 +24,7 @@ use sirius_master_pipeline::{
     hub::PublicationHub,
     notify,
     sync::{self, Syncer},
-    update::{MasterUpdater, UpdateError},
+    update::MasterUpdater,
 };
 use sirius_registry::{Config as RegistryConfig, Prepared};
 use sirius_telemetry::sink;
@@ -30,6 +34,12 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// Applies the rules about credentials to these regions.
+pub(crate) fn separate(configs: &[&Config]) -> Result<Accepted, ConfigProblems> {
+    let profiles: Vec<_> = configs.iter().map(|c| Profile::alone(c)).collect();
+    credentials::separate(&profiles, None)
+}
 
 /// A client with the game of the test.
 pub(crate) fn client(f: &Fixture, mut cfg: Config) -> Arc<GameClient> {
@@ -74,7 +84,7 @@ pub(crate) fn service_routes(region: &ServedRegion) -> Router {
 pub(crate) fn master_updater(
     cfg: &Config,
     region: &ServedRegion,
-) -> Result<Arc<MasterUpdater>, UpdateError> {
+) -> Result<Arc<MasterUpdater>, Box<dyn Error>> {
     super::master_updater(cfg, region.client.clone(), region.hub.clone())
 }
 

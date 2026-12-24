@@ -50,6 +50,7 @@ pub const FIELDS: &[&str] = &[
     "request_id",
     "route",
     "sdk_code",
+    "setting",
     "stage",
     "status",
     "target",

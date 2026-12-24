@@ -111,16 +111,16 @@ fn master_import_takes_its_options_from_arguments_and_its_key_from_the_environme
         run(directory, &arguments, secrets)
     };
 
-    import(&[], &[]).refused("\"SIRIUS_MASTER_KEY_HEX is missing\"");
-    import(&[], &secrets[..1]).refused("\"SIRIUS_MASTER_IV_HEX is missing\"");
-    import(&["--region", "cn"], &secrets).refused("\"--region must be jp, hk, en or kr\"");
+    import(&[], &[]).refused("SIRIUS_MASTER_KEY_HEX is missing");
+    import(&[], &secrets[..1]).refused("SIRIUS_MASTER_IV_HEX is missing");
+    import(&["--region", "cn"], &secrets).refused("--region must be jp, hk, en or kr");
     for wrong in [
         &["--region"][..],
         &["--region", "en", "--region", "en"],
         &["--region", "en", "--platform", "iOS"],
     ] {
         let refusal = import(wrong, &secrets);
-        assert!(refusal.stderr.contains("Error: \"usage: sirius-api-proxy"));
+        assert!(refusal.stderr.contains("Error: usage: sirius-api-proxy"));
         assert_eq!(refusal.code, Some(1));
     }
     assert!(!directory.join("output").exists());
@@ -133,7 +133,7 @@ fn master_import_takes_its_options_from_arguments_and_its_key_from_the_environme
     assert!(directory.join("output/CURRENT").is_file());
     let options = ["--resource-version", "r1", "--region", "en"];
     // One directory never holds the snapshots of two regions.
-    import(&options, &secrets).refused("\"invalid Master manifest or JSON\"");
+    import(&options, &secrets).refused("invalid Master manifest or JSON");
     std::fs::remove_dir_all(directory.join("output")).unwrap();
     let full = import(&options, &secrets).json();
     assert_eq!(full["region"], "en");
@@ -165,6 +165,11 @@ fn master_git_commands_take_the_configuration_of_the_service_and_the_given_remot
         .status();
     assert!(created.unwrap().success());
     let url = url::Url::from_directory_path(&bare).unwrap().to_string();
+    // The manual and the smoke test of a release look for this name.
+    run(directory, &["master-git-adopt", "empty", &url], &place).refused(
+        "NotAdoptable: Master Git remote branch is absent or has no recognizable publication for \
+         this scope and layout",
+    );
     let push = run(directory, &["master-git-push", "first", &url], &place).json();
     assert_eq!(push["commit"], head);
     assert_eq!(push["remote_verified"], true);
@@ -182,15 +187,15 @@ fn master_git_commands_take_the_configuration_of_the_service_and_the_given_remot
         &["master-git-commit", "third"][..],
         &["master-git-push", "third", &url],
     ] {
-        run(directory, arguments, &[]).refused("\"master_directory is required\"");
+        run(directory, arguments, &[]).refused("master_directory is required");
     }
     let budget = [("SIRIUS_MASTER_GIT_TIMEOUT_SECONDS", "9")];
     run(directory, &["master-git-adopt", "third", &url], &budget)
-        .refused("\"SIRIUS_MASTER_GIT_TIMEOUT_SECONDS must be an integer from 10 to 600\"");
+        .refused("SIRIUS_MASTER_GIT_TIMEOUT_SECONDS must be an integer from 10 to 600");
     let several = json!({"listen": "127.0.0.1:0", "regions": {"jp": region("jp")}});
     configure(directory, &several);
     run(directory, &["master-git-adopt", "third", &url], &[])
-        .refused("Config(\"Master commands require a single-region configuration\")");
+        .refused("Master commands require a single-region configuration");
     for untouched in ["service", "third"] {
         assert!(!directory.join(untouched).exists());
     }
@@ -202,13 +207,17 @@ fn database_commands_read_a_small_file_of_their_own() {
     let directory = directory.path();
     std::fs::write(directory.join("large.yaml"), " ".repeat(65_537)).unwrap();
     std::fs::write(directory.join("wrong.yaml"), "source: master\nother: 1\n").unwrap();
+    let missing = std::fs::read(directory.join("missing.yaml")).unwrap_err();
+    let missing = format!("the file cannot be read: {missing}");
+    let unknown = "unknown setting, expected one of `source`, `scope`, `database`";
     for command in ["master-db-import", "master-db-migrate"] {
         for (file, reason) in [
-            ("missing.yaml", "\"database configuration unavailable\""),
-            ("large.yaml", "\"database configuration too large\""),
-            ("wrong.yaml", "\"invalid database configuration\""),
+            ("missing.yaml", missing.as_str()),
+            ("large.yaml", "the file is longer than 65536 bytes"),
+            ("wrong.yaml", &format!("{unknown} (line 2, column 1)")),
         ] {
-            run(directory, &[command, file], &[]).refused(reason);
+            let reason = format!("invalid configuration {file}: {reason}");
+            run(directory, &[command, file], &[]).refused(&reason);
         }
     }
 }
@@ -222,7 +231,7 @@ fn asset_dispatch_commands_recover_existing_state_only() {
         let arguments = [&[name, "state"], rest].concat();
         run(directory, &arguments, &[])
     };
-    let absent = "\"existing asset dispatch state is required\"";
+    let absent = "existing asset dispatch state is required";
     command("asset-dispatch-status", &[]).refused(absent);
     assert!(!directory.join("state").exists());
 
@@ -255,7 +264,8 @@ fn asset_dispatch_commands_recover_existing_state_only() {
     assert_eq!(adopted["state"], submitted);
     let entry = command("asset-dispatch-entry", &[&key]).json();
     assert_eq!(entry, adopted);
-    command("asset-dispatch-archive", &[&key, JOB]).refused("Invalid");
+    command("asset-dispatch-archive", &[&key, JOB])
+        .refused("invalid asset dispatch identity or transition");
 
     write(json!({
         "state": "completed",
@@ -307,7 +317,7 @@ fn global_account_bootstrap_only_plans_by_default() {
         &["--sdk-origin"],
     ] {
         let refusal = run(directory, &[&arguments, wrong].concat(), &[]);
-        assert!(refusal.stderr.contains("Error: \"usage: sirius-api-proxy"));
+        assert!(refusal.stderr.contains("Error: usage: sirius-api-proxy"));
         assert_eq!(refusal.code, Some(1));
     }
 }
@@ -321,20 +331,21 @@ fn global_account_verify_finds_its_region() {
         run(directory, &[&arguments, region].concat(), &[])
     };
     configure(directory, &region("hk"));
-    verify(&["--region", "en"]).refused("\"--region does not match the configuration\"");
+    verify(&["--region", "en"]).refused("--region does not match the configuration");
     let several = json!({
         "listen": "127.0.0.1:0",
         "regions": {"hk": region("hk"), "jp": region("jp")},
     });
     configure(directory, &several);
-    verify(&[]).refused("\"--region is required for a multi-region configuration\"");
-    verify(&["--region", "en"]).refused("\"the region is not configured\"");
-    verify(&["--region", "zz"]).refused("\"--region must be hk, en or kr\"");
+    verify(&[]).refused("--region is required for a multi-region configuration");
+    verify(&["--region", "en"]).refused("the region is not configured");
+    verify(&["--region", "zz"]).refused("--region must be hk, en or kr");
     // The region is found, but its accounts do not log in through the SDK.
     let mut jp = region("jp");
     jp["protocol_directory"] = json!(sirius_testkit::paths::protocol_directory("jp"));
     configure(directory, &jp);
     for selection in [&[][..], &["--region", "jp"]] {
-        verify(selection).refused("UnsupportedRegionOperation");
+        verify(selection)
+            .refused("operation is not supported by the verified protocol for this region");
     }
 }

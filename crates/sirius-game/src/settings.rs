@@ -8,10 +8,12 @@ use sirius_core::{
     error::AppError,
     family::Family,
     names::{cdn_root, https_root},
+    problems::{collect, Problems},
     region::{Platform, Region},
 };
 use sirius_global_sdk::OriginPolicy;
-use sirius_net::{authorization::CdnAuthorization, download::Network};
+use sirius_net::{authorization::CdnAuthorization, download::Network, proxy::proxy_uri};
+use sirius_protocol::{ProtocolBundle, ProtocolError};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -62,77 +64,112 @@ pub struct GameSettings {
 impl GameSettings {
     /// Reads neither the environment nor a file. `origins` limits `global_login.sdk_origin`.
     pub fn validate(&self, origins: OriginPolicy) -> Result<(), AppError> {
-        self.validate_accounts_and_calls(origins)?;
-        self.validate_services()
+        Ok(collect(|problems| {
+            self.check_accounts_and_calls(problems, origins);
+            self.check_services(problems);
+        })?)
     }
     /// The first half of [`Self::validate`]: whether the region is operational, and how it logs
     /// in and calls. A configuration checks its Master updater before the second half.
-    pub fn validate_accounts_and_calls(&self, origins: OriginPolicy) -> Result<(), AppError> {
-        accounts::validate(self, origins)?;
-        self.upstream.validate()?;
-        self.response_cache.validate()?;
-        if self.region == Region::Cn {
-            return Err(AppError::Config(
-                "cn is reserved; no verified endpoint or protocol is available",
-            ));
-        }
-        Ok(())
+    pub fn check_accounts_and_calls(&self, problems: &mut Problems, origins: OriginPolicy) {
+        accounts::check(problems, self, origins);
+        problems.within("upstream", |problems| self.upstream.check(problems));
+        problems.within("response_cache", |problems| {
+            self.response_cache.check(problems);
+        });
+        problems.unless(
+            self.region != Region::Cn,
+            "region",
+            "cn is reserved; no verified endpoint or protocol is available",
+        );
     }
     /// The second half of [`Self::validate`]: the addresses and what is asked of them.
-    pub fn validate_services(&self) -> Result<(), AppError> {
+    pub fn check_services(&self, problems: &mut Problems) {
         let credential = self.cdn_credential_env.contains_key(&self.default_cdn_root);
         if let Some(snapshot) = &self.resource_snapshot {
-            snapshot.validate(self.region.family(), credential)?;
+            problems.within("resource_snapshot", |problems| {
+                snapshot.check(problems, self.region.family(), credential);
+            });
         }
-        for value in std::iter::once(&self.endpoint)
-            .chain(std::iter::once(&self.default_cdn_root))
-            .chain(self.cdn_credential_env.keys())
-        {
-            if let Ok(url) = url::Url::parse(value) {
-                if !self
-                    .region
-                    .matches_known_service(url.host_str().unwrap_or(""), url.path())
-                {
-                    return Err(AppError::Config(
-                        "known service URL does not belong to configured region",
-                    ));
-                }
-            }
+        self.check_address(problems, "endpoint", &self.endpoint, https_root, ENDPOINT);
+        self.check_address(
+            problems,
+            "default_cdn_root",
+            &self.default_cdn_root,
+            cdn_root,
+            CDN_ROOT,
+        );
+        for root in self.cdn_credential_env.keys() {
+            self.check_address(problems, "cdn_credential_env", root, cdn_root, CDN_ROOTS);
         }
-        if !https_root(&self.endpoint)
-            || !cdn_root(&self.default_cdn_root)
-            || self.cdn_credential_env.keys().any(|k| !cdn_root(k))
-        {
-            return Err(AppError::Config(
-                "API endpoint must be an HTTPS origin and CDN roots must be safe HTTPS base URLs without a trailing slash",
-            ));
-        }
-        if self.environment.is_empty()
-            || !self
-                .environment
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return Err(AppError::Config("invalid environment name"));
-        }
-        semver::Version::parse(&self.client_version)
-            .map_err(|_| AppError::Config("invalid client version"))?;
-        if self.player_id_env.is_some() != self.player_credential_env.is_some() {
-            return Err(AppError::Config(
-                "both account environment references are required",
-            ));
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        problems.unless(
+            !self.environment.is_empty() && self.environment.bytes().all(plain),
+            "environment",
+            "must have letters, digits and hyphens only",
+        );
+        problems.unless(
+            semver::Version::parse(&self.client_version).is_ok(),
+            "client_version",
+            "must be a version such as 1.2.3",
+        );
+        for (setting, name, other) in [
+            (
+                "player_id_env",
+                &self.player_id_env,
+                &self.player_credential_env,
+            ),
+            (
+                "player_credential_env",
+                &self.player_credential_env,
+                &self.player_id_env,
+            ),
+        ] {
+            problems.unless(
+                name.is_some() || other.is_none(),
+                setting,
+                "is needed: the ID and the credential of the account belong together",
+            );
         }
         // JP CDN access always needs its credential. Global credential references are optional:
         // no Global CDN credential is verified, and anonymous Master access is explicit in
         // `master_update`.
-        if self.region == Region::Jp && !credential {
-            return Err(AppError::Config(
-                "default CDN must have a credential reference",
-            ));
+        problems.unless(
+            self.region != Region::Jp || credential,
+            "cdn_credential_env",
+            "needs an entry for default_cdn_root",
+        );
+    }
+    /// An address that is none at all has the wrong form; one of another region is refused too.
+    fn check_address(
+        &self,
+        problems: &mut Problems,
+        setting: &str,
+        address: &str,
+        well_formed: fn(&str) -> bool,
+        form: &'static str,
+    ) {
+        problems.unless(well_formed(address), setting, form);
+        if let Ok(url) = url::Url::parse(address) {
+            let host = url.host_str().unwrap_or("");
+            problems.unless(
+                self.region.matches_known_service(host, url.path()),
+                setting,
+                "must not be a known service of another region",
+            );
         }
-        Ok(())
+    }
+    /// Why the protocol bundle of this region cannot be used, once a client was refused for it.
+    /// The client itself only tells that it was.
+    pub fn protocol_fault(&self) -> Option<ProtocolError> {
+        let family = self.region.family();
+        let loaded = ProtocolBundle::load(&self.protocol_directory);
+        loaded.and_then(|bundle| bundle.expect_family(family)).err()
     }
 }
+const ENDPOINT: &str = "must be an HTTPS origin";
+const CDN_ROOT: &str = "must be a safe HTTPS base URL without a trailing slash";
+const CDN_ROOTS: &str = "every key must be a safe HTTPS base URL without a trailing slash";
 
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -181,37 +218,90 @@ impl Default for UpstreamConfig {
 }
 impl UpstreamConfig {
     pub fn validate(&self) -> Result<(), AppError> {
-        if !(100..=300_000).contains(&self.connect_timeout_ms)
-            || (self.proxy_authorization_env.is_some() && self.proxy_url_env.is_none())
-            || self.proxy_url_env.as_ref().is_some_and(|v| v.is_empty())
-            || self
-                .proxy_authorization_env
-                .as_ref()
-                .is_some_and(|v| v.is_empty())
-            || !(100..=300_000).contains(&self.timeout_ms)
-            || !(1024..=128 * 1024 * 1024).contains(&self.max_response_bytes)
-            || !(1..=4096).contains(&self.max_inflight)
-            || !(1..=5).contains(&self.anonymous_attempts)
-            || !(1..=10_000).contains(&self.retry_delay_ms)
-            || self
-                .anonymous_max_inflight
-                .is_some_and(|n| !(1..=64).contains(&n) || n > self.max_inflight)
-            || (self.http2_keepalive_timeout_ms.is_some()
-                && self.http2_keepalive_interval_ms == Some(0))
-            || self
-                .http2_keepalive_interval_ms
-                .is_some_and(|v| v != 0 && !(1_000..=300_000).contains(&v))
-            || self
-                .http2_keepalive_timeout_ms
-                .is_some_and(|v| !(1_000..=60_000).contains(&v))
-            || self.explicit_keepalive_misses_deadline()
-            || !(60..=86_400).contains(&self.version_max_age_seconds)
-        {
-            return Err(AppError::Config(
-                "upstream request policy exceeds supported bounds",
-            ));
+        Ok(collect(|problems| self.check(problems))?)
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.range("connect_timeout_ms", self.connect_timeout_ms, 100..=300_000);
+        for (setting, name) in [
+            ("proxy_url_env", &self.proxy_url_env),
+            ("proxy_authorization_env", &self.proxy_authorization_env),
+        ] {
+            if let Some(name) = name {
+                problems.present(setting, name);
+            }
         }
-        Ok(())
+        problems.unless(
+            self.proxy_url_env.is_some() || self.proxy_authorization_env.is_none(),
+            "proxy_authorization_env",
+            "needs proxy_url_env",
+        );
+        problems.range("timeout_ms", self.timeout_ms, 100..=300_000);
+        problems.range(
+            "max_response_bytes",
+            self.max_response_bytes,
+            1024..=128 * 1024 * 1024,
+        );
+        problems.range("max_inflight", self.max_inflight, 1..=4096);
+        problems.range("anonymous_attempts", self.anonymous_attempts, 1..=5);
+        problems.range("retry_delay_ms", self.retry_delay_ms, 1..=10_000);
+        if let Some(calls) = self.anonymous_max_inflight {
+            problems.range("anonymous_max_inflight", calls, 1..=64);
+            problems.unless(
+                calls <= self.max_inflight,
+                "anonymous_max_inflight",
+                "must not exceed max_inflight",
+            );
+        }
+        self.check_keepalive(problems);
+        problems.range(
+            "version_max_age_seconds",
+            self.version_max_age_seconds,
+            60..=86_400,
+        );
+    }
+    /// Reports variables of the proxy that the transport cannot use.
+    pub fn check_environment(&self, problems: &mut Problems) {
+        if let Some(name) = &self.proxy_url_env {
+            let address = problems.secret("proxy_url_env", name);
+            problems.holds(
+                address.is_none_or(|address| proxy_uri(&address).is_ok()),
+                "proxy_url_env",
+                name,
+                "must hold an HTTP or HTTPS origin without credentials",
+            );
+        }
+        if let Some(name) = &self.proxy_authorization_env {
+            let header = problems.secret("proxy_authorization_env", name);
+            problems.holds(
+                header.is_none_or(|header| header.len() <= 4096),
+                "proxy_authorization_env",
+                name,
+                "must hold at most 4096 bytes",
+            );
+        }
+    }
+    fn check_keepalive(&self, problems: &mut Problems) {
+        let interval = self.http2_keepalive_interval_ms;
+        problems.unless(
+            interval.is_none_or(|v| v == 0 || (1_000..=300_000).contains(&v)),
+            "http2_keepalive_interval_ms",
+            "must be 0 or 1000 to 300000",
+        );
+        if let Some(timeout) = self.http2_keepalive_timeout_ms {
+            problems.range("http2_keepalive_timeout_ms", timeout, 1_000..=60_000);
+            problems.unless(
+                interval != Some(0),
+                "http2_keepalive_timeout_ms",
+                "must be absent when http2_keepalive_interval_ms is 0",
+            );
+        }
+        let both_and_deadline = "together with http2_keepalive_timeout_ms must be less than \
+                                 timeout_ms, or the deadline of a call comes first";
+        problems.unless(
+            !self.explicit_keepalive_misses_deadline(),
+            "http2_keepalive_interval_ms",
+            both_and_deadline,
+        );
     }
     /// HTTP/2 keepalive (PING interval, acknowledgement timeout) for the game connection pool.
     /// Derived values sum to at most 3/4 of `timeout_ms`, so a dead connection fails a call
@@ -272,31 +362,35 @@ fn default_catalog_hash_ttl() -> u64 {
 }
 impl ResourceSnapshotConfig {
     /// `credential` says whether the default CDN root has one.
-    fn validate(&self, family: Family, credential: bool) -> Result<(), AppError> {
-        if !family.builds_snapshots_from_catalog() {
-            return Err(AppError::Config(
-                "resource_snapshot is only for HK/EN/KR; JP resource snapshots come from x-asset-version",
-            ));
-        }
-        self.network
-            .validate()
-            .map_err(|_| AppError::Config("invalid resource snapshot network configuration"))?;
-        if !(10..=300).contains(&self.catalog_hash_ttl_seconds) {
-            return Err(AppError::Config(
-                "resource_snapshot.catalog_hash_ttl_seconds must be 10..300",
-            ));
-        }
-        let valid = match self.cdn_authorization {
-            CdnAuthorization::Basic => {
-                self.username_env.as_ref().is_some_and(|s| !s.is_empty()) && credential
-            }
-            CdnAuthorization::None => self.username_env.is_none() && !credential,
+    fn check(&self, problems: &mut Problems, family: Family, credential: bool) {
+        problems.unless(
+            family.builds_snapshots_from_catalog(),
+            "",
+            "is only for HK/EN/KR; JP resource snapshots come from x-asset-version",
+        );
+        problems.within("network", |problems| self.network.check(problems));
+        problems.range(
+            "catalog_hash_ttl_seconds",
+            self.catalog_hash_ttl_seconds,
+            10..=300,
+        );
+        let (user, access) = match self.cdn_authorization {
+            CdnAuthorization::Basic => (
+                self.username_env.as_ref().is_some_and(|s| !s.is_empty()),
+                credential,
+            ),
+            CdnAuthorization::None => (self.username_env.is_none(), !credential),
         };
-        if !valid {
-            return Err(AppError::Config(
-                "resource CDN authorization: basic needs username_env and a credential for the default CDN; none needs neither",
-            ));
-        }
-        Ok(())
+        problems.unless(
+            user,
+            "username_env",
+            "is needed for basic authorization and must be absent without one",
+        );
+        problems.unless(
+            access,
+            "cdn_authorization",
+            "basic needs an entry of cdn_credential_env for the default CDN; none needs that there \
+             is no such entry",
+        );
     }
 }

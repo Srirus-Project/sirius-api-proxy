@@ -35,7 +35,7 @@ async fn regional_routes_isolate_authorization_protocol_reload_and_capabilities(
     for region in [Region::Jp, Region::Hk, Region::En, Region::Kr] {
         let mut c = regional_config(region);
         if region == Region::Jp {
-            c.protocol_directory = bundle.path().into();
+            c.protocol_directory = Some(bundle.path().into());
             let token_env = format!("SIRIUS_DISPATCH_TEST_{}", uuid::Uuid::new_v4().simple());
             std::env::set_var(&token_env, "dispatch-only-token");
             c.asset_dispatch = Some(sirius_dispatch::config::Config {

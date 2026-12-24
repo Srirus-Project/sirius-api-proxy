@@ -1,6 +1,6 @@
 //! Where a log is written: standard output, standard error or a file with rotation, always behind a
 //! bounded queue. The application log and the access log share it, each with its own configuration.
-use serde::Deserialize;
+use serde::{de::Error as _, Deserialize, Deserializer};
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
@@ -43,6 +43,12 @@ impl Default for Output {
         Self::Stdout {}
     }
 }
+/// Reads the setting `output` of a log. What is wrong inside a section with variants is reported
+/// without its place, so this names at least the section.
+pub fn output<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Output, D::Error> {
+    let output = Output::deserialize(deserializer);
+    output.map_err(|error| D::Error::custom(format_args!("output: {error}")))
+}
 fn max_files() -> usize {
     7
 }
@@ -61,22 +67,41 @@ pub enum Error {
     Open,
 }
 
+impl Error {
+    /// The setting that the refusal is about, seen from the section of a log.
+    pub fn setting(&self) -> &'static str {
+        match self {
+            Self::QueueCapacity => "queue_capacity",
+            Self::FileName | Self::Open => "output.path",
+            Self::MaxFiles => "output.max_files",
+        }
+    }
+}
+
 impl Output {
     /// Checks the output and the number of records that may wait for it, without opening anything.
     pub fn validate(&self, queue_capacity: usize) -> Result<(), Error> {
+        self.faults(queue_capacity)
+            .into_iter()
+            .next()
+            .map_or(Ok(()), Err)
+    }
+    /// Everything that [`Self::validate`] refuses.
+    pub fn faults(&self, queue_capacity: usize) -> Vec<Error> {
+        let mut faults = Vec::new();
         if !(1..=65536).contains(&queue_capacity) {
-            return Err(Error::QueueCapacity);
+            faults.push(Error::QueueCapacity);
         }
         if let Self::File {
             path, max_files, ..
         } = self
         {
-            file_name(path)?;
+            faults.extend(file_name(path).err());
             if !(1..=3650).contains(max_files) {
-                return Err(Error::MaxFiles);
+                faults.push(Error::MaxFiles);
             }
         }
-        Ok(())
+        faults
     }
     /// Checks and opens the output. A full queue drops records and counts them instead of blocking
     /// the writer; dropping the guard writes what is still queued.

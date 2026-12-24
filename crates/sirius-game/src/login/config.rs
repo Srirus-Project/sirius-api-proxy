@@ -1,7 +1,10 @@
 //! The `global_login` section.
 use crate::settings::GameSettings;
 use serde::Deserialize;
-use sirius_core::error::AppError;
+use sirius_core::{
+    error::AppError,
+    problems::{collect, Problems},
+};
 use sirius_global_sdk::{OriginPolicy, DEFAULT_SDK_ORIGIN};
 use std::path::PathBuf;
 
@@ -53,29 +56,48 @@ impl Default for LoginConfig {
 }
 impl LoginConfig {
     pub fn validate(&self, origins: OriginPolicy) -> Result<(), AppError> {
-        if !origins.allows(&self.sdk_origin) {
-            return Err(AppError::Config(
-                "global_login.sdk_origin must be one of the official SDK HTTPS origins",
-            ));
-        }
-        if self.sdk_app_key_env.is_empty()
-            || !(1_000..=60_000).contains(&self.sdk_timeout_ms)
-            || self.login_min_interval_seconds > 86_400
-            || !(1..=100).contains(&self.max_logins_per_day)
-            || !(60..=86_400).contains(&self.aegis_cooldown_seconds)
-            || !(1..=100).contains(&self.concurrent_device_limit)
-            || !(3_600..=30 * 86_400).contains(&self.sdk_refusal_retry_seconds)
-            || !(86_400..=28 * 86_400).contains(&self.sdk_keepalive_seconds)
-            || self
-                .state_directory
-                .as_ref()
-                .is_some_and(|d| d.as_os_str().is_empty())
-        {
-            return Err(AppError::Config(
-                "global_login values exceed supported bounds",
-            ));
-        }
-        Ok(())
+        Ok(collect(|problems| self.check(problems, origins))?)
+    }
+    pub fn check(&self, problems: &mut Problems, origins: OriginPolicy) {
+        problems.unless(
+            origins.allows(&self.sdk_origin),
+            "sdk_origin",
+            "must be one of the official SDK HTTPS origins",
+        );
+        problems.present("sdk_app_key_env", &self.sdk_app_key_env);
+        problems.range("sdk_timeout_ms", self.sdk_timeout_ms, 1_000..=60_000);
+        problems.range(
+            "login_min_interval_seconds",
+            self.login_min_interval_seconds,
+            0..=86_400,
+        );
+        problems.range("max_logins_per_day", self.max_logins_per_day, 1..=100);
+        problems.range(
+            "aegis_cooldown_seconds",
+            self.aegis_cooldown_seconds,
+            60..=86_400,
+        );
+        problems.range(
+            "concurrent_device_limit",
+            self.concurrent_device_limit,
+            1..=100,
+        );
+        problems.range(
+            "sdk_refusal_retry_seconds",
+            self.sdk_refusal_retry_seconds,
+            3_600..=30 * 86_400,
+        );
+        problems.range(
+            "sdk_keepalive_seconds",
+            self.sdk_keepalive_seconds,
+            86_400..=28 * 86_400,
+        );
+        let directory = self.state_directory.as_ref();
+        problems.unless(
+            directory.is_none_or(|d| !d.as_os_str().is_empty()),
+            "state_directory",
+            "must not be empty",
+        );
     }
 }
 impl GameSettings {

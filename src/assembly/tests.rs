@@ -9,6 +9,7 @@ mod compression;
 mod contracts;
 mod credentials;
 mod deployment;
+mod diagnostics;
 mod dispatch_worker;
 mod global_accounts;
 mod log_context;

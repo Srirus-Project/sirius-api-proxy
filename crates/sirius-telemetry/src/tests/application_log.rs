@@ -255,6 +255,7 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
             request_id = %"id-1",
             route = "/servers",
             sdk_code = -7_i64,
+            setting = "listen",
             stage = "verify",
             status = 503_u16,
             target = "a1b2",
@@ -277,7 +278,7 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
         r#""definition":"Synthetic","error_code":"synthetic_failure","event":"synthetic","failed":6,"#,
         r#""failover":true,"job_id":"job-1","listen":"127.0.0.1","message":"one event","#,
         r#""new_player":false,"node":"peer-1","number":9,"operation":"read","profile":"default","region":"jp","#,
-        r#""request_id":"id-1","route":"/servers","sdk_code":-7,"stage":"verify","status":503,"target":"a1b2","#,
+        r#""request_id":"id-1","route":"/servers","sdk_code":-7,"setting":"listen","stage":"verify","status":503,"target":"a1b2","#,
         r#""total":8,"wire_type":"varint","worker":"sdk_keepalive"}"#,
     );
     assert_eq!(
@@ -300,51 +301,44 @@ fn application_logging_writes_exactly_these_fields_in_this_form() {
     );
 }
 
+/// A section can be judged before a file is opened. Whoever starts the log anyway learns less.
 #[test]
-fn application_logging_reads_only_its_section_and_refuses_it_with_one_text() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.yaml");
-    let read = |text: &str| {
-        std::fs::write(&path, text).unwrap();
-        Config::from_file(Some(&path))
+fn application_logging_names_every_setting_that_it_refuses() {
+    let read = |text: &str| yaml_serde::from_str::<Config>(text).unwrap();
+    let settings = |text: &str| {
+        let problems = read(text).problems();
+        assert_eq!(read(text).validate().is_err(), !problems.is_empty());
+        problems
+            .into_iter()
+            .map(|(setting, _)| setting)
+            .collect::<Vec<_>>()
     };
-    for config in [
-        Config::from_file(None),
-        read("listen: 127.0.0.1:0\nunknown: [1]\n"),
-        read("logging:\n"),
-        read("logging: {}\n"),
-    ] {
-        let config = config.unwrap();
-        assert!(matches!(config.level, Level::Info));
-        assert!(matches!(config.format, Format::Text));
-        assert!(matches!(config.output, Output::Stderr {}));
-        assert_eq!(config.queue_capacity, 4096);
-    }
-    let config = read("logging: {level: warn, format: json, queue_capacity: 65536}\n").unwrap();
-    assert!(matches!(config.level, Level::Warn));
-    assert!(matches!(config.format, Format::Json));
-    assert_eq!(config.queue_capacity, 65536);
-
-    let refused = [
-        Config::from_file(Some(&directory.path().join("missing.yaml"))),
-        read("logging: [\n"),
-        read("logging: info\n"),
-        read("logging: {level: verbose}\n"),
-        read("logging: {unknown: 1}\n"),
-        read("logging: {queue_capacity: 0}\n"),
-        read("logging: {output: {type: file, path: /}}\n"),
-        read("logging: {output: {type: file, path: log, max_files: 3651}}\n"),
-    ];
+    let none: [&str; 0] = [];
+    assert_eq!(settings("{level: warn, queue_capacity: 65536}"), none);
+    assert_eq!(settings("queue_capacity: 0"), ["queue_capacity"]);
+    assert_eq!(
+        settings("{output: {type: file, path: log, max_files: 3651}}"),
+        ["output.max_files"]
+    );
+    assert_eq!(
+        settings("{queue_capacity: 65537, output: {type: file, path: /, max_files: 0}}"),
+        ["queue_capacity", "output.path", "output.max_files"]
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("file");
+    std::fs::write(&file, "").unwrap();
     let unopened = Config {
         output: Output::File {
-            path: path.join("application.log"),
+            path: file.join("application.log"),
             rotation: Default::default(),
             max_files: 1,
         },
         ..Default::default()
     };
-    let refused = refused.into_iter().map(|config| config.err());
-    for error in refused.chain([unopened.subscriber().err()]) {
+    for error in [
+        read("queue_capacity: 0").validate().err(),
+        unopened.subscriber().err(),
+    ] {
         let error = error.unwrap();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(error.to_string(), "invalid application log configuration");

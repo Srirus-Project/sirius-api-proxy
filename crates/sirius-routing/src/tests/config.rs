@@ -16,14 +16,18 @@ fn policy() -> Config {
         ..Default::default()
     }
 }
-/// The text of the refusal, which names neither the destination nor the credential.
-fn refusal(change: fn(&mut Config), region: Region) -> &'static str {
+/// The settings that are refused. The text names neither the destination nor the credential.
+fn refusal(change: fn(&mut Config), region: Region) -> Vec<String> {
     let mut policy = policy();
     change(&mut policy);
     match policy.validate(region) {
-        Err(AppError::Config(text)) => text,
+        Err(AppError::Settings(problems)) => {
+            let text = problems.to_string();
+            assert!(!text.contains("example.invalid") && !text.contains("A-B"));
+            problems.iter().map(|p| p.path().to_owned()).collect()
+        }
         Err(other) => panic!("{other}"),
-        Ok(()) => "accepted",
+        Ok(()) => Vec::new(),
     }
 }
 
@@ -57,54 +61,61 @@ fn bounds_names_and_destinations_are_checked() {
             c.targets[1].regional_paths = true;
         },
     ];
-    let bounds: &[fn(&mut Config)] = &[
-        |c| c.targets = vec![c.targets[0].clone(); 17],
-        |c| c.timeout_ms = 99,
-        |c| c.timeout_ms = 300_001,
-        |c| c.max_inflight = 0,
-        |c| c.max_inflight = 4097,
-        |c| c.failure_threshold = 0,
-        |c| c.failure_threshold = 101,
-        |c| c.cooldown_ms = 99,
-        |c| c.cooldown_ms = 300_001,
-    ];
-    let names: &[fn(&mut Config)] = &[
-        |c| c.targets[0].name.clear(),
-        |c| c.targets[0].name = "n".repeat(65),
-        |c| c.targets[0].name = "local".into(),
-        |c| c.targets[0].name = "a b".into(),
-        |c| c.targets[1].name = c.targets[0].name.clone(),
-        |c| c.targets[0].token_env.clear(),
-        |c| c.targets[0].token_env = "T".repeat(257),
-        |c| c.targets[0].token_env = "A-B".into(),
-    ];
-    let destinations: &[fn(&mut Config)] = &[
-        |c| c.targets[0].origin = "https://a.example.invalid/path".into(),
-        |c| {
+    for (n, change) in accepted.iter().enumerate() {
+        assert_eq!(refusal(*change, Region::Jp), [""; 0], "{n}");
+    }
+    type Change = fn(&mut Config);
+    let refused: &[(&str, Change)] = &[
+        ("timeout_ms", |c| c.timeout_ms = 99),
+        ("timeout_ms", |c| c.timeout_ms = 300_001),
+        ("max_inflight", |c| c.max_inflight = 0),
+        ("max_inflight", |c| c.max_inflight = 4097),
+        ("failure_threshold", |c| c.failure_threshold = 0),
+        ("failure_threshold", |c| c.failure_threshold = 101),
+        ("cooldown_ms", |c| c.cooldown_ms = 99),
+        ("cooldown_ms", |c| c.cooldown_ms = 300_001),
+        ("targets[0].name", |c| c.targets[0].name.clear()),
+        ("targets[0].name", |c| c.targets[0].name = "n".repeat(65)),
+        ("targets[0].name", |c| c.targets[0].name = "local".into()),
+        ("targets[0].name", |c| c.targets[0].name = "a b".into()),
+        ("targets[1].name", |c| {
+            c.targets[1].name = c.targets[0].name.clone()
+        }),
+        ("targets[0].token_env", |c| c.targets[0].token_env.clear()),
+        ("targets[0].token_env", |c| {
+            c.targets[0].token_env = "T".repeat(257)
+        }),
+        ("targets[0].token_env", |c| {
+            c.targets[0].token_env = "A-B".into()
+        }),
+        ("targets[0].origin", |c| {
+            c.targets[0].origin = "https://a.example.invalid/path".into()
+        }),
+        ("targets[0].origin", |c| {
             c.targets[0].origin = "http://a.example.invalid".into();
             c.targets[0].allow_http = false;
-        },
+        }),
+        ("targets[1].origin", |c| {
+            c.targets[1].origin = c.targets[0].origin.clone() + "/"
+        }),
     ];
-    let transport: &[fn(&mut Config)] = &[|c| c.transport.request_timeout_ms = 0];
-    let duplicates: &[fn(&mut Config)] =
-        &[|c| c.targets[1].origin = c.targets[0].origin.clone() + "/"];
-    for (changes, text) in [
-        (accepted, "accepted"),
-        (bounds, "invalid node routing bounds"),
-        (transport, "invalid peer transport policy"),
-        (
-            names,
-            "invalid or duplicate node name or credential reference",
-        ),
-        (destinations, "invalid peer destination"),
-        (duplicates, "duplicate peer destination"),
-    ] {
-        for (n, change) in changes.iter().enumerate() {
-            assert_eq!(refusal(*change, Region::Jp), text, "{n}");
-        }
+    for (n, (path, change)) in refused.iter().enumerate() {
+        assert_eq!(refusal(*change, Region::Jp), [*path], "{n}");
     }
+    // A connection cannot take longer than the request that waits for it.
+    let transport = refusal(|c| c.transport.request_timeout_ms = 0, Region::Jp);
+    assert_eq!(
+        transport,
+        [
+            "transport.request_timeout_ms",
+            "transport.connect_timeout_ms"
+        ]
+    );
+    let many = refusal(|c| c.targets = vec![c.targets[0].clone(); 17], Region::Jp);
+    assert_eq!(many[0], "targets");
     // Reserved: no other node can answer for it.
-    assert_eq!(refusal(|_| {}, Region::Cn), "invalid peer destination");
+    let reserved = refusal(|_| {}, Region::Cn);
+    assert_eq!(reserved, ["targets[0].origin", "targets[1].origin"]);
 }
 
 #[test]

@@ -24,3 +24,17 @@ pub enum Error {
     #[error("the database password is missing, empty or longer than 4096 bytes")]
     Password,
 }
+impl Error {
+    /// The setting that the refusal is about, under its name in the configuration sections.
+    pub fn setting(&self) -> &'static str {
+        match self {
+            Self::Host | Self::Environment(_) => "host",
+            Self::Port => "port",
+            Self::Database => "database",
+            Self::Username => "username",
+            Self::PasswordVariable | Self::Password => "password_env",
+            Self::Plaintext => "plaintext_loopback",
+            Self::RootCertificate => "root_certificate",
+        }
+    }
+}

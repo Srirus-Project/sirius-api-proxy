@@ -5,6 +5,7 @@ use super::repositories::{adopt_local_ref, adopt_remote};
 use crate::{adopt_with_options, commit_with_options, CommitPolicy, Error, Options, Remote};
 #[cfg(unix)]
 use crate::{commit, publish, publish_with_options};
+use sirius_core::problems::collect;
 use sirius_master::fixtures::{registry_fixture, registry_scope};
 #[cfg(unix)]
 use sirius_master::{
@@ -199,17 +200,22 @@ fn master_git_remote_settings_are_checked_without_their_variables() {
         allow_http: false,
         allow_file: false,
     };
-    assert!(remote.validate_settings().is_ok());
-    assert!(remote.validate().is_err());
+    let settings = |remote: &Remote| collect(|problems| remote.check(problems));
+    settings(&remote).unwrap();
+    assert_eq!(
+        remote.validate().unwrap_err().to_string(),
+        "proxy_url_env: environment variable SIRIUS_GIT_TEST_UNSET is not set\n\
+         authorization_env: environment variable SIRIUS_GIT_TEST_UNSET is not set"
+    );
     let long = "A".repeat(257);
     // `GIT_` variables would change what Git itself does.
     for name in ["", "GIT_TOKEN", "WITH-DASH", &long] {
         let mut invalid = remote.clone();
         invalid.authorization_env = Some(name.into());
-        assert!(invalid.validate_settings().is_err(), "{name}");
+        assert!(settings(&invalid).is_err(), "{name}");
         let mut invalid = remote.clone();
         invalid.proxy_url_env = Some(name.into());
-        assert!(invalid.validate_settings().is_err(), "{name}");
+        assert!(settings(&invalid).is_err(), "{name}");
     }
 }
 

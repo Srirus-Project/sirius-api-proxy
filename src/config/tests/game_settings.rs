@@ -2,10 +2,7 @@
 
 use crate::config::fixtures::regional_config;
 use serde_json::json;
-use sirius_core::{
-    error::AppError,
-    region::{Platform, Region},
-};
+use sirius_core::region::{Platform, Region};
 use sirius_game::{AccountConfig, LoginConfig};
 use sirius_testkit::{
     paths::{protocol_directory, workspace_root},
@@ -60,5 +57,9 @@ fn a_configuration_with_a_loopback_sdk_origin_is_refused() {
     });
     cfg.validate().unwrap();
     cfg.global_login.as_mut().unwrap().sdk_origin = "http://127.0.0.1:9".into();
-    assert!(matches!(cfg.validate(), Err(AppError::Config(_))));
+    let refused = cfg.validate().unwrap_err().to_string();
+    assert!(
+        refused.starts_with("global_login.sdk_origin: "),
+        "{refused}"
+    );
 }

@@ -1,6 +1,9 @@
 //! The `client_auth` section of a region profile.
 use serde::Deserialize;
-use sirius_core::error::AppError;
+use sirius_core::{
+    error::AppError,
+    problems::{collect, Problems},
+};
 use sirius_postgres::Connection;
 use std::path::PathBuf;
 
@@ -53,24 +56,33 @@ pub(crate) fn invalid() -> AppError {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), AppError> {
-        if self.signing_key_env.is_empty()
-            || self.signing_key_env.len() > 128
-            || !self
-                .signing_key_env
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            || self.signing_key_env == self.database.password_env
-            || self.cache_seconds > 3600
-            || !(1..=100_000).contains(&self.cache_entries)
-            || !(1..=60).contains(&self.database.timeout_seconds)
-            || !(1..=64).contains(&self.database.max_connections)
-        {
-            return Err(invalid());
-        }
-        self.database.connection().validate().map_err(|_| invalid())
+        Ok(collect(|problems| self.check(problems))?)
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.variable("signing_key_env", &self.signing_key_env, 128);
+        problems.unless(
+            self.signing_key_env != self.database.password_env,
+            "signing_key_env",
+            "must not be the variable of database.password_env",
+        );
+        problems.range("cache_seconds", self.cache_seconds, 0..=3600);
+        problems.range("cache_entries", self.cache_entries, 1..=100_000);
+        problems.within("database", |problems| {
+            problems.range("timeout_seconds", self.database.timeout_seconds, 1..=60);
+            problems.range("max_connections", self.database.max_connections, 1..=64);
+            for fault in self.database.connection().faults() {
+                problems.push(fault.setting(), fault.to_string());
+            }
+        });
     }
 }
 impl Database {
+    /// Reports a variable that would change the connection. The password is not looked at.
+    pub fn check_environment(&self, problems: &mut Problems) {
+        if let Err(fault) = self.connection().check_environment() {
+            problems.push(fault.setting(), fault.to_string());
+        }
+    }
     pub(crate) fn connection(&self) -> Connection {
         Connection {
             host: self.host.clone(),

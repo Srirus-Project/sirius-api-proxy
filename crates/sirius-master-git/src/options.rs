@@ -1,11 +1,14 @@
 //! Layout, branch and time budget of a publication.
 use crate::{error::Error, layout::Layout};
+use sirius_core::problems::Problems;
 use std::{ffi::OsStr, time::Duration};
 use tokio::time::Instant;
 
 pub const DEFAULT_BRANCH: &str = "master-data";
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
 const TIMEOUT_SECONDS: std::ops::RangeInclusive<u64> = 10..=600;
+const BRANCH_RULE: &str =
+    "must be a plain branch name: at most 128 letters, digits, dots, underscores, hyphens and slashes";
 
 /// Publication layout, target branch (`refs/heads/<branch>` locally and remotely) and time
 /// budget.
@@ -35,6 +38,11 @@ impl Options {
         } else {
             Ok(())
         }
+    }
+    /// Reports what [`Self::validate`] refuses.
+    pub fn check(&self, problems: &mut Problems) {
+        problems.unless(valid_branch(&self.branch), "branch", BRANCH_RULE);
+        problems.range("timeout_seconds", self.timeout_seconds, TIMEOUT_SECONDS);
     }
     /// Apply an explicit override such as `SIRIUS_MASTER_GIT_TIMEOUT_SECONDS`: `None` keeps
     /// the current budget; otherwise 1-3 ASCII digits without sign, padding or unit, in

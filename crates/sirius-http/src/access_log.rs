@@ -9,6 +9,7 @@ use axum::{
 };
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
+use sirius_core::problems::Problems;
 use sirius_telemetry::sink::{Format, Output};
 use std::{
     io::{self, Write},
@@ -28,6 +29,7 @@ fn proxy_header() -> String {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub format: Format,
+    #[serde(deserialize_with = "sirius_telemetry::sink::output")]
     pub output: Output,
     pub queue_capacity: usize,
     pub trusted_proxies: Vec<String>,
@@ -51,18 +53,33 @@ impl Config {
             .validate(self.queue_capacity)
             .map_err(|_| invalid())
     }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.unless(
+            self.trusted_proxies.len() <= 128,
+            "trusted_proxies",
+            "must have at most 128 entries",
+        );
+        problems.unless(
+            trusted_header(&self.proxy_header).is_some(),
+            "proxy_header",
+            "must be the name of a header that proxies add, not of one with credentials",
+        );
+        for (index, proxy) in self.trusted_proxies.iter().enumerate() {
+            problems.unless(
+                proxy.parse::<IpNet>().is_ok(),
+                &format!("trusted_proxies[{index}]"),
+                "must be a network such as 10.0.0.0/8",
+            );
+        }
+        for fault in self.output.faults(self.queue_capacity) {
+            problems.push(fault.setting(), fault.to_string());
+        }
+    }
     fn trust(&self) -> io::Result<Trust> {
         if self.trusted_proxies.len() > 128 {
             return Err(invalid());
         }
-        let header = HeaderName::from_bytes(self.proxy_header.as_bytes()).map_err(|_| invalid())?;
-        // These cannot be reinterpreted as source-address assertions.
-        if matches!(
-            header.as_str(),
-            "authorization" | "proxy-authorization" | "cookie" | "host"
-        ) {
-            return Err(invalid());
-        }
+        let header = trusted_header(&self.proxy_header).ok_or_else(invalid)?;
         let proxies = self
             .trusted_proxies
             .iter()
@@ -70,6 +87,12 @@ impl Config {
             .collect::<io::Result<Vec<IpNet>>>()?;
         Ok(Trust { proxies, header })
     }
+}
+/// The header that names the client. Those with another meaning are no assertion about an address.
+fn trusted_header(name: &str) -> Option<HeaderName> {
+    let header = HeaderName::from_bytes(name.as_bytes()).ok()?;
+    let other = ["authorization", "proxy-authorization", "cookie", "host"];
+    (!other.contains(&header.as_str())).then_some(header)
 }
 fn invalid() -> io::Error {
     io::Error::new(

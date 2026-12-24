@@ -80,11 +80,15 @@ fn a_service_whose_metrics_token_is_used_elsewhere_does_not_start() {
         let install = |_| panic!("collected before the tokens were compared");
         deployment.prepare_with(install).err().unwrap().to_string()
     };
-    for token in ["public-jp", "internal-jp", "fixture-cdn-secret"] {
+    for (token, setting) in [
+        ("public-jp", "api_token_env"),
+        ("internal-jp", "internal_token_env"),
+        ("fixture-cdn-secret", "cdn_credential_env"),
+    ] {
+        let start = "invalid configuration: metrics.token_env";
         assert_eq!(
             refused(with_token(token)),
-            "invalid configuration: the metrics token must be distinct from every other credential of the service",
-            "{token}"
+            format!("{start}: must not hold the same credential as {setting}")
         );
     }
     for token in ["", "two words"] {
@@ -95,7 +99,7 @@ fn a_service_whose_metrics_token_is_used_elsewhere_does_not_start() {
     };
     assert_eq!(
         refused(unnamed),
-        "invalid configuration: metrics.token_env must name an environment variable"
+        "invalid configuration: metrics.token_env: must name an environment variable"
     );
 }
 
@@ -123,6 +127,6 @@ fn metrics_belong_to_the_deployment_and_not_to_a_region() {
     let refused = deployment(None, section()).unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "invalid configuration: listen, tls, logging, access_log, http_compression and metrics belong at the deployment root, not inside regions"
+        "regions.jp.metrics: belongs at the root of the file"
     );
 }

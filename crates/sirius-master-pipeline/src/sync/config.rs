@@ -1,6 +1,10 @@
 //! The section `master_sync` and what a syncer is built from.
 use serde::Deserialize;
-use sirius_core::{error::AppError, scope::Scope, secret::secret};
+use sirius_core::{
+    error::AppError,
+    problems::{collect, setting_secret, ConfigProblem, Problems},
+    scope::Scope,
+};
 use sirius_master::retention::Retention;
 use sirius_net::origin::Origin;
 use std::path::PathBuf;
@@ -28,25 +32,20 @@ fn request_timeout() -> u64 {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), AppError> {
-        if !(60..=86400).contains(&self.interval_seconds)
-            || !(1..=3600).contains(&self.timeout_seconds)
-            || !(100..=300_000).contains(&self.request_timeout_ms)
-            || self.token_env.is_empty()
-            || self.token_env.len() > 256
-            || !self
-                .token_env
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            return Err(AppError::Config("invalid Master sync policy"));
+        Ok(collect(|problems| self.check(problems))?)
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.range("interval_seconds", self.interval_seconds, 60..=86_400);
+        problems.range("timeout_seconds", self.timeout_seconds, 1..=3600);
+        problems.range("request_timeout_ms", self.request_timeout_ms, 100..=300_000);
+        problems.variable("token_env", &self.token_env, 256);
+        if let Err(error) = Origin::parse(&self.origin, self.allow_http) {
+            problems.push("origin", error.to_string());
         }
-        Origin::parse(&self.origin, self.allow_http)
-            .map_err(|_| AppError::Config("invalid Master owner origin"))?;
-        Ok(())
     }
     /// Reads the token for the owner.
-    pub fn token(&self) -> Result<String, AppError> {
-        Ok(secret(&self.token_env)?)
+    pub fn token(&self) -> Result<String, ConfigProblem> {
+        setting_secret("token_env", &self.token_env)
     }
 }
 

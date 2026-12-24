@@ -1,16 +1,17 @@
 //! What the rules about credentials refuse when a service is prepared.
 
 #[cfg(unix)]
-use crate::config::{
-    credentials,
-    fixtures::{publication_hub, regional_config},
-    DeploymentConfig,
+use crate::{
+    assembly::fixtures::separate,
+    config::{
+        fixtures::{publication_hub, regional_config},
+        DeploymentConfig,
+    },
 };
 use crate::{
     assembly::{prepare_registry, prepare_registry_behind},
     config::fixtures::{master_database_config, notification_policy, registry_owner_config},
 };
-use sirius_core::error::AppError;
 #[cfg(unix)]
 use sirius_core::region::Region;
 use sirius_http::metrics;
@@ -52,10 +53,10 @@ fn master_git_worker_rejects_credential_scope_reuse_and_invalid_configuration() 
         "Authorization: Basic malformed".to_owned(),
     ] {
         std::env::set_var(&name, value);
-        assert!(credentials::git(&[&cfg]).is_err());
+        assert!(separate(&[&cfg]).is_err());
     }
     std::env::set_var(&name, "Authorization: Bearer independent-git-fixture");
-    assert!(credentials::git(&[&cfg]).is_ok());
+    assert!(separate(&[&cfg]).is_ok());
     assert!(cfg.validate().is_ok());
     let mut other = regional_config(Region::En);
     let other_name = format!("SIRIUS_GIT_OTHER_{}", uuid::Uuid::new_v4().simple());
@@ -75,10 +76,10 @@ fn master_git_worker_rejects_credential_scope_reuse_and_invalid_configuration() 
             base64::engine::general_purpose::STANDARD.encode("user:independent-git-fixture")
         ),
     );
-    assert!(credentials::git(&[&cfg, &other]).is_err());
+    assert!(separate(&[&cfg, &other]).is_err());
     other.master_git = None;
     std::env::set_var(&name, "Authorization: Bearer internal-en");
-    assert!(credentials::git(&[&cfg, &other]).is_err());
+    assert!(separate(&[&cfg, &other]).is_err());
     std::env::set_var(&name, "Authorization: Bearer independent-git-fixture");
     std::env::remove_var(other_name);
     cfg.master_git.as_mut().unwrap().interval_seconds = 86401;
@@ -126,6 +127,15 @@ async fn a_registry_shares_a_credential_only_between_its_consumers() {
         consumers.targets[1].token_env.clone(),
         metrics.clone(),
     ];
+    let settings = [
+        "token_env",
+        "owner.internal_token_env",
+        "owner.source.token_env",
+        "backend.connection.password_env",
+        "notify.targets[0].token_env",
+        "notify.targets[1].token_env",
+        "metrics.token_env",
+    ];
     cfg.backend = sirius_registry::Backend::Postgres { connection };
     cfg.notify = Some(consumers);
     cfg.metrics = Some(metrics::Config { token_env: metrics });
@@ -137,12 +147,15 @@ async fn a_registry_shares_a_credential_only_between_its_consumers() {
     for (i, own) in variables.iter().enumerate() {
         for other in 0..i {
             std::env::set_var(own, format!("secret-{other}"));
-            let accepted = match prepare(&cfg) {
-                Ok(_) => true,
-                Err(AppError::Config("invalid standalone registry configuration")) => false,
-                Err(error) => panic!("{error}"),
-            };
-            assert_eq!(accepted, (other, i) == (4, 5), "{other} {i}");
+            let refused = prepare(&cfg).err().map(|error| error.to_string());
+            if (other, i) == (4, 5) {
+                assert_eq!(refused, None);
+                continue;
+            }
+            let refused = refused.unwrap();
+            let both = [settings[i], settings[other]];
+            assert!(both.iter().all(|s| refused.contains(s)), "{refused}");
+            assert!(refused.contains("must not hold the same credential as"));
         }
         std::env::set_var(own, format!("secret-{i}"));
     }

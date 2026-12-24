@@ -10,7 +10,7 @@ mod health;
 mod pool;
 
 pub(crate) use account::{Account, SessionGuard};
-pub(crate) use config::validate;
+pub(crate) use config::{check, validate};
 pub use config::{AccountConfig, PoolPolicy};
 pub(crate) use credentials::Auth;
 pub(crate) use health::{Charge, Verdict};

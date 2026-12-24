@@ -7,21 +7,21 @@ use crate::{
     owner::{Owner, Settings},
     prepare, Backend, Config, OwnerConfig, Program,
 };
-use sirius_core::{error::AppError, region::Region};
+use sirius_core::{error::AppError, problems::ConfigProblem, region::Region};
 use sirius_http::{access_log, listener::TlsConfig, metrics};
 use sirius_master::{admission::Gate, fixtures::registry_scope, retention::Retention};
 use sirius_testkit::env::TempEnv;
 use std::path::PathBuf;
 
-/// What an operator reads about most mistakes.
-const GENERIC: &str = "invalid standalone registry configuration";
-const FILE: &str = "listen: 127.0.0.1:0\ntoken_env: X\nscope: {region: jp, environment: production, platform: Android}\nbackend: {kind: files, directory: m}\n";
-
-fn refusal<T>(result: Result<T, AppError>) -> &'static str {
-    match result.err() {
-        Some(AppError::Config(text)) => text,
+/// The settings that are refused, one after the other.
+fn refused<T>(result: Result<T, impl Into<AppError>>) -> String {
+    match result.err().map(Into::into) {
+        Some(AppError::Settings(problems)) => {
+            let paths: Vec<_> = problems.iter().map(ConfigProblem::path).collect();
+            paths.join(" ")
+        }
         Some(other) => panic!("{other}"),
-        None => "",
+        None => String::new(),
     }
 }
 fn owned() -> Config {
@@ -69,103 +69,98 @@ fn every_part_of_the_text_has_its_bounds() {
     for (i, change) in accepted.into_iter().enumerate() {
         let mut c = owned();
         change(&mut c);
-        assert_eq!(refusal(c.validate()), "", "accepted {i}");
+        assert_eq!(refused(c.validate()), "", "accepted {i}");
     }
-    let generic: [Change; 15] = [
-        |c| c.scope.region = Region::Cn,
-        |c| c.scope.environment = String::new(),
-        |c| c.scope.environment = "a".repeat(257),
-        |c| c.scope.environment = "a/b".into(),
-        |c| c.token_env = String::new(),
-        |c| c.token_env = "A".repeat(129),
-        |c| c.token_env = "A-B".into(),
-        |c| {
+    let refusals: [(&str, Change); 22] = [
+        ("scope.region", |c| c.scope.region = Region::Cn),
+        ("scope.environment", |c| c.scope.environment = String::new()),
+        ("scope.environment", |c| {
+            c.scope.environment = "a".repeat(257)
+        }),
+        ("scope.environment", |c| c.scope.environment = "a/b".into()),
+        ("token_env", |c| c.token_env = String::new()),
+        ("token_env", |c| c.token_env = "A".repeat(129)),
+        ("token_env", |c| c.token_env = "A-B".into()),
+        ("logging.queue_capacity", |c| {
             c.logging = Some(sirius_telemetry::Config {
                 queue_capacity: 0,
                 ..Default::default()
             })
-        },
-        |c| {
+        }),
+        ("tls.private_key_file", |c| {
             c.tls = Some(TlsConfig {
                 certificate_file: "certificate.pem".into(),
                 private_key_file: PathBuf::new(),
                 handshake_timeout_ms: 10_000,
             })
-        },
-        |c| {
+        }),
+        ("access_log.trusted_proxies[0]", |c| {
             c.access_log = Some(access_log::Config {
                 trusted_proxies: vec!["everyone".into()],
                 ..Default::default()
             })
-        },
-        |c| {
+        }),
+        ("backend.directory", |c| {
             c.backend = Backend::Files {
                 directory: PathBuf::new(),
             }
-        },
-        |c| {
+        }),
+        ("backend.connection.password_env", |c| {
             c.backend = database("A-B");
             owner(c).staging_directory = Some("staging".into());
-        },
+        }),
         // Only a database has a directory beside the served one, and an owner needs it there.
-        |c| owner(c).staging_directory = Some("staging".into()),
-        |c| c.backend = database("X"),
-        |c| owner(c).internal_token_env = "A-B".into(),
+        ("owner.staging_directory", |c| {
+            owner(c).staging_directory = Some("staging".into())
+        }),
+        ("owner.staging_directory", |c| c.backend = database("X")),
+        ("owner.internal_token_env", |c| {
+            owner(c).internal_token_env = "A-B".into()
+        }),
+        ("metrics.token_env", |c| {
+            c.metrics = Some(metrics::Config {
+                token_env: String::new(),
+            })
+        }),
+        ("owner.source.interval_seconds", |c| {
+            owner(c).source.as_mut().unwrap().interval_seconds = 59
+        }),
+        ("owner.source.origin", |c| {
+            owner(c).source.as_mut().unwrap().allow_http = false
+        }),
+        ("owner.local_interval_seconds", |c| {
+            owner(c).local_interval_seconds = Some(300)
+        }),
+        ("owner.local_interval_seconds", |c| {
+            owner(c).source = None;
+            owner(c).local_interval_seconds = Some(59);
+        }),
+        ("owner.local_interval_seconds", |c| {
+            owner(c).source = None;
+            owner(c).local_interval_seconds = Some(86401);
+        }),
+        ("notify.interval_seconds", |c| {
+            let mut policy = notification_policy("http://127.0.0.1:9".into());
+            policy.interval_seconds = 9;
+            c.notify = Some(policy);
+        }),
     ];
-    for (i, change) in generic.into_iter().enumerate() {
+    let mut every = owned();
+    for (path, change) in refusals {
         let mut c = owned();
         change(&mut c);
-        assert_eq!(refusal(c.validate()), GENERIC, "refused {i}");
+        assert_eq!(refused(c.validate()), path);
+        change(&mut every);
     }
-    let named: [(Change, &str); 7] = [
-        (
-            |c| {
-                c.metrics = Some(metrics::Config {
-                    token_env: String::new(),
-                })
-            },
-            "metrics.token_env must name an environment variable",
-        ),
-        (
-            |c| owner(c).source.as_mut().unwrap().interval_seconds = 59,
-            "invalid Master sync policy",
-        ),
-        (
-            |c| owner(c).source.as_mut().unwrap().allow_http = false,
-            "invalid Master owner origin",
-        ),
-        (
-            |c| owner(c).local_interval_seconds = Some(300),
-            "local interval requires a local-only registry publisher",
-        ),
-        (
-            |c| {
-                owner(c).source = None;
-                owner(c).local_interval_seconds = Some(59);
-            },
-            "invalid registry publication interval",
-        ),
-        (
-            |c| {
-                owner(c).source = None;
-                owner(c).local_interval_seconds = Some(86401);
-            },
-            "invalid registry publication interval",
-        ),
-        (
-            |c| {
-                let mut policy = notification_policy("http://127.0.0.1:9".into());
-                policy.interval_seconds = 9;
-                c.notify = Some(policy);
-            },
-            "invalid Master notification configuration",
-        ),
-    ];
-    for (change, text) in named {
-        let mut c = owned();
-        change(&mut c);
-        assert_eq!(refusal(c.validate()), text);
-    }
+    // All mistakes are told at once, in the order of the checks and each once. The region without a
+    // Master concerns the notifications, too.
+    let expected = "scope.region scope.environment token_env logging.queue_capacity \
+                    tls.private_key_file access_log.trusted_proxies[0] metrics.token_env \
+                    backend.connection.password_env owner.internal_token_env \
+                    owner.staging_directory owner.local_interval_seconds notify notify.interval_seconds";
+    every.backend = database("A-B");
+    owner(&mut every).staging_directory = None;
+    assert_eq!(refused(every.validate()), expected);
 }
 
 #[test]
@@ -193,15 +188,14 @@ fn an_owner_prunes_only_what_it_has_synchronized() {
             source_token: Some("owner-read".into()),
         })
     };
-    let text = "registry owner retention requires a source and keep_snapshots 2..10000";
     owner.retention = keep(2);
     assert!(build(&owner).is_ok());
     owner.retention = keep(1);
-    assert_eq!(refusal(build(&owner)), text);
+    assert_eq!(refused(build(&owner)), "retention.keep_snapshots");
     owner.retention = keep(2);
     owner.source = None;
     owner.local_interval_seconds = Some(300);
-    assert_eq!(refusal(build(&owner)), text);
+    assert_eq!(refused(build(&owner)), "retention");
     let parsed: OwnerConfig =
         yaml_serde::from_str("internal_token_env: X\nretention:\n  keep_snapshots: 5\n").unwrap();
     assert_eq!(parsed.retention.unwrap().keep_snapshots, 5);
@@ -212,36 +206,13 @@ fn an_owner_prunes_only_what_it_has_synchronized() {
 }
 
 #[test]
-fn a_configuration_file_is_bounded_and_names_only_known_keys() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("registry.yaml");
-    assert_eq!(refusal(Config::load(&path)), GENERIC);
-    let load = |text: String| {
-        std::fs::write(&path, text).unwrap();
-        Config::load(&path)
-    };
-    let padded = |length| FILE.to_owned() + &" ".repeat(length - FILE.len());
-    let config = load(padded(65536)).unwrap();
-    config.validate().unwrap();
-    assert!(config.owner.is_none() && config.notify.is_none() && !config.regional_paths);
-    for text in [
-        padded(65537),
-        format!("{FILE}unknown: 1\n"),
-        format!("{FILE}owner: {{internal_token_env: X, unknown: 1}}\n"),
-        format!("{FILE}notify: {{targets: [], unknown: 1}}\n"),
-        FILE.replace("kind: files,", "kind: files, unknown: 1,"),
-        FILE.replace("kind: files,", "kind: sqlite,"),
-        FILE.replace("region: jp", "region: global"),
-    ] {
-        assert_ne!(text, FILE);
-        assert_eq!(refusal(load(text)), GENERIC);
-    }
-}
-
-#[test]
 fn a_token_for_callers_fits_into_a_header() {
     let c = local();
-    for name in [&c.token_env, &c.owner.as_ref().unwrap().internal_token_env] {
+    let admin = &c.owner.as_ref().unwrap().internal_token_env;
+    for (setting, name) in [
+        ("token_env", &c.token_env),
+        ("owner.internal_token_env", admin),
+    ] {
         for (token, accepted) in [
             ("!".to_owned(), true),
             ("a".repeat(4096), true),
@@ -250,11 +221,13 @@ fn a_token_for_callers_fits_into_a_header() {
             ("k\u{e9}y".to_owned(), false),
         ] {
             std::env::set_var(name, token);
-            assert_eq!(c.secrets().is_ok(), accepted);
+            let expected = if accepted { "" } else { setting };
+            assert_eq!(refused(c.secrets()), expected);
         }
         std::env::remove_var(name);
         let missing = c.secrets().err().unwrap().to_string();
-        assert!(missing.ends_with(&format!("variable {name} is not set")));
+        let expected = format!("{setting}: environment variable {name} is not set");
+        assert_eq!(missing, expected);
         std::env::set_var(name, "restored");
     }
 }
@@ -296,18 +269,19 @@ async fn nothing_is_built_from_a_refused_text_or_for_an_owner_without_its_token(
         }
         prepare(c, secrets, program(Gate::tables()))
     };
+    let generic = |error| matches!(error, Some(AppError::Config(_)));
     let mut c = owned();
-    assert_eq!(refusal(build(&c, false)), "");
-    assert_eq!(refusal(build(&c, true)), GENERIC);
+    assert!(build(&c, false).is_ok());
+    assert!(generic(build(&c, true).err()));
     // Nor for a configuration with metrics that the program does not collect.
     let token_env = TempEnv::new("SIRIUS_REGISTRY_METRICS", "registry-metrics").keep();
     c.metrics = Some(metrics::Config { token_env });
-    assert_eq!(refusal(build(&c, false)), "");
+    assert!(build(&c, false).is_ok());
     let nothing = Program {
         scrape: None,
         ..program(Gate::tables())
     };
-    assert_eq!(refusal(prepare(&c, c.secrets().unwrap(), nothing)), GENERIC);
+    assert!(generic(prepare(&c, c.secrets().unwrap(), nothing).err()));
     c.scope.region = Region::Cn;
-    assert_eq!(refusal(build(&c, false)), GENERIC);
+    assert_eq!(refused(build(&c, false)), "scope.region");
 }

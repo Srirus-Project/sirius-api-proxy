@@ -3,7 +3,10 @@ use super::{Failure, Identity, Outcome, Reply, Request, CONTRACT_VERSION};
 use crate::paths;
 use reqwest::{header, StatusCode, Url};
 use serde::Deserialize;
-use sirius_core::region::Region;
+use sirius_core::{
+    problems::{collect, Problems},
+    region::Region,
+};
 use sirius_net::{
     client::http_client,
     origin::Origin,
@@ -30,14 +33,21 @@ impl Default for Policy {
 }
 impl Policy {
     pub fn validate(&self) -> Result<(), Error> {
-        if !(100..=300_000).contains(&self.connect_timeout_ms)
-            || !(100..=300_000).contains(&self.request_timeout_ms)
-            || self.connect_timeout_ms > self.request_timeout_ms
-            || !(1024..=128 * 1024 * 1024).contains(&self.max_response_bytes)
-        {
-            return Err(Error::Config);
-        }
-        Ok(())
+        collect(|problems| self.check(problems)).map_err(|_| Error::Config)
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.range("connect_timeout_ms", self.connect_timeout_ms, 100..=300_000);
+        problems.range("request_timeout_ms", self.request_timeout_ms, 100..=300_000);
+        problems.unless(
+            self.connect_timeout_ms <= self.request_timeout_ms,
+            "connect_timeout_ms",
+            "must not exceed request_timeout_ms",
+        );
+        problems.range(
+            "max_response_bytes",
+            self.max_response_bytes,
+            1024..=128 * 1024 * 1024,
+        );
     }
 }
 #[derive(Debug, thiserror::Error)]

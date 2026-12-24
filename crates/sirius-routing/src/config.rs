@@ -1,6 +1,10 @@
 //! The `node_routing` section of a region profile.
 use serde::Deserialize;
-use sirius_core::{error::AppError, region::Region, secret::secret};
+use sirius_core::{
+    error::AppError,
+    problems::{collect, target_secrets, ConfigProblems, Problems},
+    region::Region,
+};
 use sirius_internal::peer::client::{Client, Error, Policy};
 use std::collections::BTreeSet;
 
@@ -46,56 +50,61 @@ fn priority() -> i32 {
 }
 impl Config {
     pub fn validate(&self, region: Region) -> Result<(), AppError> {
-        if self.targets.len() > 16
-            || (self.targets.is_empty() && self.local_priority.is_none())
-            || !(100..=300_000).contains(&self.timeout_ms)
-            || !(1..=4096).contains(&self.max_inflight)
-            || !(1..=100).contains(&self.failure_threshold)
-            || !(100..=300_000).contains(&self.cooldown_ms)
-        {
-            return Err(AppError::Config("invalid node routing bounds"));
-        }
-        self.transport
-            .validate()
-            .map_err(|_| AppError::Config("invalid peer transport policy"))?;
+        Ok(collect(|problems| self.check(problems, region))?)
+    }
+    pub fn check(&self, problems: &mut Problems, region: Region) {
+        problems.unless(
+            self.targets.len() <= 16,
+            "targets",
+            "must have at most 16 entries",
+        );
+        problems.unless(
+            !self.targets.is_empty() || self.local_priority.is_some(),
+            "",
+            "needs a target or local_priority",
+        );
+        problems.range("timeout_ms", self.timeout_ms, 100..=300_000);
+        problems.range("max_inflight", self.max_inflight, 1..=4096);
+        problems.range("failure_threshold", self.failure_threshold, 1..=100);
+        problems.range("cooldown_ms", self.cooldown_ms, 100..=300_000);
+        problems.within("transport", |problems| self.transport.check(problems));
         let mut names = BTreeSet::new();
         let mut destinations = BTreeSet::new();
-        for target in &self.targets {
-            if target.name.is_empty()
-                || target.name.len() > 64
-                || target.name == "local"
-                || !target
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                || !names.insert(&target.name)
-                || target.token_env.is_empty()
-                || target.token_env.len() > 256
-                || !target
-                    .token_env
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err(AppError::Config(
-                    "invalid or duplicate node name or credential reference",
-                ));
+        problems.each("targets", &self.targets, |problems, target| {
+            problems.identifier("name", &target.name);
+            problems.unless(
+                target.name != "local" && names.insert(&target.name),
+                "name",
+                "must be unique, and not the reserved name local",
+            );
+            problems.variable("token_env", &target.token_env, 256);
+            let client = Client::new(
+                &target.origin,
+                "validation",
+                region,
+                target.regional_paths,
+                target.allow_http,
+                Policy::default(),
+            );
+            problems.unless(
+                client.is_ok(),
+                "origin",
+                "must be an HTTPS origin, or HTTP with allow_http, without credentials, path or \
+                 query, for a region that has nodes",
+            );
+            if let Ok(url) = url::Url::parse(&target.origin) {
+                let destination = (url.origin().ascii_serialization(), target.regional_paths);
+                problems.unless(
+                    destinations.insert(destination),
+                    "origin",
+                    "must not be the origin of another target with the same kind of paths",
+                );
             }
-            self.peer(target, "validation", region)
-                .map_err(|_| AppError::Config("invalid peer destination"))?;
-            let url = url::Url::parse(&target.origin)
-                .map_err(|_| AppError::Config("invalid peer destination"))?;
-            if !destinations.insert((url.origin().ascii_serialization(), target.regional_paths)) {
-                return Err(AppError::Config("duplicate peer destination"));
-            }
-        }
-        Ok(())
+        });
     }
     /// Reads the token of every target, in their order.
-    pub fn tokens(&self) -> Result<Vec<String>, AppError> {
-        self.targets
-            .iter()
-            .map(|t| Ok(secret(&t.token_env)?))
-            .collect()
+    pub fn tokens(&self) -> Result<Vec<String>, ConfigProblems> {
+        target_secrets(self.targets.iter().map(|t| &t.token_env))
     }
     /// The client of one of the targets.
     pub(crate) fn peer(

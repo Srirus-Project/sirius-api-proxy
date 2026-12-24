@@ -1,8 +1,9 @@
 //! The keys of one region and the settings that its components are built from.
 use super::{credentials, USER_AGENT};
-use serde::Deserialize;
+use serde::{de::Error, Deserialize, Deserializer};
 use sirius_core::{
     error::AppError,
+    problems::{ConfigProblem, ConfigProblems},
     region::{config_region, Platform, Region},
     scope::Scope,
 };
@@ -15,9 +16,13 @@ use sirius_master_pipeline::{
     database_stage, git_stage,
     hub::Workers,
     notify, sync,
-    update::{self, MasterUpdateConfig, UpdateError},
+    update::{self, MasterUpdateConfig},
 };
-use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,8 +51,9 @@ pub struct Config {
     pub region: Region,
     #[serde(default)]
     pub platform: Option<Platform>,
-    #[serde(default = "default_protocol_directory")]
-    pub protocol_directory: PathBuf,
+    /// Absent stands for the default bundle of the region.
+    #[serde(default, deserialize_with = "named")]
+    pub protocol_directory: Option<PathBuf>,
     pub listen: Option<SocketAddr>,
     #[serde(default)]
     pub tls: Option<TlsConfig>,
@@ -67,7 +73,7 @@ pub struct Config {
     pub session_lock: bool,
     #[serde(default)]
     pub upstream: UpstreamConfig,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "response_cache")]
     pub response_cache: sirius_cache::Config,
     pub api_token_env: String,
     pub internal_token_env: String,
@@ -100,8 +106,18 @@ fn default_session_lock() -> bool {
     true
 }
 
-fn default_protocol_directory() -> PathBuf {
-    sirius_game::DEFAULT_PROTOCOL_DIRECTORY.into()
+/// A setting that may be left out, but not be empty.
+fn named<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<PathBuf>, D::Error> {
+    PathBuf::deserialize(deserializer).map(Some)
+}
+
+/// What is wrong inside a section with variants is reported without its place, so this names at least
+/// the section.
+fn response_cache<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<sirius_cache::Config, D::Error> {
+    let cache = sirius_cache::Config::deserialize(deserializer);
+    cache.map_err(|error| D::Error::custom(format_args!("response_cache: {error}")))
 }
 
 impl Config {
@@ -117,7 +133,14 @@ impl Config {
         }
     }
     pub fn protocol_path(&self) -> PathBuf {
-        sirius_game::protocol_directory(self.region, &self.protocol_directory)
+        let named = self.protocol_directory.as_deref();
+        let directory = named.unwrap_or(Path::new(sirius_game::DEFAULT_PROTOCOL_DIRECTORY));
+        sirius_game::protocol_directory(self.region, directory)
+    }
+    /// Whether the region uses another bundle than the one that its configuration names.
+    pub fn protocol_is_replaced(&self) -> bool {
+        let named = self.protocol_directory.as_ref();
+        named.is_some_and(|named| *named != self.protocol_path())
     }
     /// The game itself. Its client reads the credentials, now and with every reload.
     pub fn game_settings(&self) -> GameSettings {
@@ -148,7 +171,7 @@ impl Config {
         let routing = match &self.node_routing {
             Some(policy) => Some(sirius_routing::Settings {
                 region: self.region,
-                tokens: policy.tokens()?,
+                tokens: under("node_routing", policy.tokens())?,
                 policy: policy.clone(),
             }),
             None => None,
@@ -158,7 +181,7 @@ impl Config {
             .clone()
             .map(|policy| sirius_api::ClientAuth {
                 policy,
-                protected: credentials::protected(&[self]),
+                protected: credentials::protected(self),
             });
         Ok(sirius_api::Settings {
             scope: self.scope(),
@@ -178,12 +201,12 @@ impl Config {
         }
     }
     /// Fails without `master_update`. Reads the CDN user, the key and the IV.
-    pub fn update_settings(&self) -> Result<update::Settings, UpdateError> {
-        let policy = self.master_update.clone().ok_or(UpdateError::Config)?;
+    pub fn update_settings(&self) -> Result<update::Settings, AppError> {
+        let policy = section(&self.master_update, "master_update")?;
         Ok(update::Settings {
             region: self.region,
-            directory: self.master_directory.clone().ok_or(UpdateError::Config)?,
-            secrets: policy.secrets()?,
+            directory: self.published_directory()?,
+            secrets: under("master_update", policy.secrets())?,
             policy,
             cdn_root: self.default_cdn_root.clone(),
             cdn_credential: self.has_cdn_credential(),
@@ -193,11 +216,11 @@ impl Config {
     }
     /// Fails without `master_sync`. Reads the token for the owner.
     pub fn sync_settings(&self) -> Result<sync::Settings, AppError> {
-        let policy = section(&self.master_sync, "Master sync is not configured")?;
+        let policy = section(&self.master_sync, "master_sync")?;
         Ok(sync::Settings {
             scope: self.scope(),
-            directory: section(&self.master_directory, "Master sync output is required")?,
-            token: policy.token()?,
+            directory: self.published_directory()?,
+            token: under("master_sync", policy.token())?,
             policy,
             retention: self.master_retention,
         })
@@ -205,7 +228,7 @@ impl Config {
     /// Fails without `master_git`. Git reads its credentials itself.
     pub fn git_settings(&self) -> Result<git_stage::Settings, AppError> {
         Ok(git_stage::Settings {
-            policy: section(&self.master_git, "Master Git is not configured")?,
+            policy: section(&self.master_git, "master_git")?,
             scope: self.scope(),
             directory: self.published_directory()?,
         })
@@ -213,43 +236,45 @@ impl Config {
     /// Fails without `master_database`. The password is read for every connection.
     pub fn database_settings(&self) -> Result<database_stage::Settings, AppError> {
         Ok(database_stage::Settings {
-            policy: section(&self.master_database, "Master database is not configured")?,
+            policy: section(&self.master_database, "master_database")?,
             scope: self.scope(),
             directory: self.published_directory()?,
         })
     }
     /// Fails without `master_notify`. Reads the tokens for the consumers.
     pub fn notify_settings(&self) -> Result<notify::Settings, AppError> {
-        let policy = section(
-            &self.master_notify,
-            "Master notifications are not configured",
-        )?;
+        let policy = section(&self.master_notify, "master_notify")?;
         Ok(notify::Settings {
             scope: self.scope(),
             directory: self.published_directory()?,
-            tokens: policy.tokens()?,
+            tokens: under("master_notify", policy.tokens())?,
             policy,
         })
     }
     /// Fails without `asset_dispatch`. Reads the tokens for the updaters.
     pub fn dispatch_settings(&self) -> Result<sirius_dispatch::config::Settings, AppError> {
-        let policy = section(&self.asset_dispatch, "missing asset dispatch config")?;
+        let policy = section(&self.asset_dispatch, "asset_dispatch")?;
         Ok(sirius_dispatch::config::Settings {
             scope: self.scope(),
-            tokens: policy.tokens()?,
+            tokens: under("asset_dispatch", policy.tokens())?,
             policy,
         })
     }
     /// Where the snapshots are that the Master workers publish.
     fn published_directory(&self) -> Result<PathBuf, AppError> {
-        section(&self.master_directory, "Master directory is required")
+        section(&self.master_directory, "master_directory")
     }
     /// Whether the configuration names a credential for its own CDN root.
     pub(super) fn has_cdn_credential(&self) -> bool {
         self.cdn_credential_env.contains_key(&self.default_cdn_root)
     }
 }
-/// A section that the caller cannot do without.
-fn section<T: Clone>(value: &Option<T>, missing: &'static str) -> Result<T, AppError> {
-    value.clone().ok_or(AppError::Config(missing))
+/// The setting `key`, which the caller cannot do without.
+fn section<T: Clone>(value: &Option<T>, key: &str) -> Result<T, AppError> {
+    let missing = || ConfigProblem::new(key, "is missing").into();
+    value.clone().ok_or_else(missing)
+}
+/// What the section `key` answered.
+fn under<T>(key: &str, answer: Result<T, impl Into<ConfigProblems>>) -> Result<T, AppError> {
+    answer.map_err(|problems| problems.into().under(key).into())
 }

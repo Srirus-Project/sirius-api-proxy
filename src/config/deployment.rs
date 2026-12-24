@@ -1,12 +1,8 @@
 //! The configuration of the whole service: one region, or several under one listener.
-use super::{
-    credentials::{self, distinct},
-    validate::process_sections,
-    Config,
-};
+use super::{credentials, Config};
 use serde::Deserialize;
 use sirius_core::{
-    error::AppError,
+    problems::ConfigProblems,
     region::{is_deprecated_alias, note_deprecated_alias, Region},
 };
 use sirius_http::{access_log, compression, listener::TlsConfig, metrics};
@@ -68,86 +64,16 @@ pub(crate) struct Process<'a> {
 }
 
 impl DeploymentConfig {
-    pub fn single(&self) -> Result<&Config, AppError> {
+    pub fn single(&self) -> Result<Profile<'_>, &'static str> {
         match self {
-            Self::Single(c) => Ok(c),
-            Self::Multi(_) => Err(AppError::Config(
-                "Master commands require a single-region configuration",
-            )),
-        }
-    }
-
-    pub fn validate(&self) -> Result<(), AppError> {
-        match self {
-            Self::Single(c) => c.validate(),
-            Self::Multi(m) => {
-                process_sections(
-                    m.logging.as_ref(),
-                    m.tls.as_ref(),
-                    m.access_log.as_ref(),
-                    m.metrics.as_ref(),
-                )?;
-                if m.regions.is_empty() || m.regions.len() > 4 {
-                    return Err(AppError::Config(
-                        "configure one to four operational regions",
-                    ));
-                }
-                for (name, c) in &m.regions {
-                    if name != c.region.name() {
-                        return Err(AppError::Config(
-                            "region map key must equal the explicit region identity",
-                        ));
-                    }
-                    if c.listen.is_some()
-                        || c.tls.is_some()
-                        || c.access_log.is_some()
-                        || c.logging.is_some()
-                        || c.http_compression.is_some()
-                        || c.metrics.is_some()
-                    {
-                        return Err(AppError::Config(
-                            "listen, tls, logging, access_log, http_compression and metrics belong at the deployment root, not inside regions",
-                        ));
-                    }
-                    c.validate()?;
-                }
-                // Each region owns its Master state: snapshot directories, Git state
-                // directories and Git remotes are never shared between regions.
-                let mut directories = Vec::new();
-                let mut remotes = Vec::new();
-                for c in m.regions.values() {
-                    directories.extend(c.master_directory.iter());
-                    if let Some(git) = &c.master_git {
-                        directories.push(&git.state_directory);
-                        remotes.extend(git.remote.as_ref().map(|r| r.url.trim_end_matches('/')));
-                    }
-                }
-                if !distinct(&directories) || !distinct(&remotes) {
-                    return Err(AppError::Config(
-                        "Master directories, Git state directories and Git remotes must be distinct per region",
-                    ));
-                }
-                // The regions share one SDK session per identity, so one state directory.
-                let mut sdk_state = m
-                    .regions
-                    .values()
-                    .filter_map(|c| c.global_login.as_ref())
-                    .map(|l| &l.state_directory);
-                if let Some(first) = sdk_state.next() {
-                    if sdk_state.any(|d| d != first) {
-                        return Err(AppError::Config(
-                            "global_login.state_directory must be the same in every region",
-                        ));
-                    }
-                }
-                Ok(())
-            }
+            Self::Single(c) => Ok(Profile::alone(c)),
+            Self::Multi(_) => Err("Master commands require a single-region configuration"),
         }
     }
 
     /// What a command checks before it does anything: whether Git can use the variables that the
     /// configuration names. All other parts read theirs when they are built.
-    pub fn check_environment(&self) -> Result<(), AppError> {
+    pub fn check_environment(&self) -> Result<(), ConfigProblems> {
         credentials::git_remotes(&self.regions())
     }
 
@@ -174,10 +100,44 @@ impl DeploymentConfig {
         }
     }
     /// Every region, in the order of their names.
-    pub(crate) fn regions(&self) -> Vec<&Config> {
+    pub(crate) fn regions(&self) -> Vec<Profile<'_>> {
         match self {
-            Self::Single(c) => vec![c],
-            Self::Multi(m) => m.regions.values().collect(),
+            Self::Single(c) => vec![Profile::alone(c)],
+            Self::Multi(m) => {
+                let regions = m.paths();
+                regions
+                    .map(|(path, config)| Profile { path, config })
+                    .collect()
+            }
+        }
+    }
+}
+impl MultiConfig {
+    /// Every region with the path of its settings.
+    pub(super) fn paths(&self) -> impl Iterator<Item = (String, &Config)> {
+        let regions = self.regions.values();
+        regions.map(|c| (format!("regions.{}", c.region.name()), c))
+    }
+}
+
+/// A region with the path of its settings in the document: empty, or such as `regions.hk`.
+pub(crate) struct Profile<'a> {
+    pub path: String,
+    pub config: &'a Config,
+}
+impl<'a> Profile<'a> {
+    /// The only region of a document.
+    pub(crate) fn alone(config: &'a Config) -> Self {
+        Self {
+            path: String::new(),
+            config,
+        }
+    }
+    /// The path of one of its settings.
+    pub(crate) fn setting(&self, key: &str) -> String {
+        match self.path.as_str() {
+            "" => key.into(),
+            path => format!("{path}.{key}"),
         }
     }
 }

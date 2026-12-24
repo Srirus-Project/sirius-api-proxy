@@ -72,8 +72,8 @@ struct Settings {
 }
 impl Settings {
     fn read() -> Result<Self, Box<dyn Error>> {
-        let deployment = config::read()?;
-        let config = deployment.single()?;
+        let deployment = config::read_for_command()?;
+        let config = deployment.single()?.config;
         let git = config.master_git.as_ref();
         let mut options = git.map(|g| g.options()).unwrap_or_default();
         options

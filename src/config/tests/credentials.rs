@@ -6,7 +6,7 @@ use crate::config::{
         client_auth_config, master_database_config, master_sync_settings, notification_policy,
         publication_hub, regional_config, routing_target,
     },
-    Config,
+    Config, Profile,
 };
 use sirius_client_auth::Authenticator;
 use sirius_core::{error::AppError, region::Region};
@@ -16,60 +16,76 @@ use sirius_http::metrics;
 use sirius_master_pipeline::{database_stage, git_stage, notify, update::MasterUpdateConfig};
 use sirius_net::download::Network;
 use sirius_routing::{fixtures::FakeExecutor, QueryService};
-use sirius_testkit::env::TempEnv;
+use sirius_testkit::{capture::logged, env::TempEnv};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// The pairs that share a secret, one row for each credential and one column for each of those
-/// above it. `+` is accepted, a letter names the rule that refuses it. Recorded before the rules came
-/// together in one module. No rule looks at the last four: their rows record a gap, not a decision.
+/// above it. `+` is accepted and `x` refused, as it was when the rules were spread over the program:
+/// the places of `x` were recorded then. `w` was accepted without a word and is told by now.
 const SHARED: &str = "\
 jp api
-jp internal           a
-jp peer               pp
-jp cdn                ++p
-jp game proxy         ++++
-jp other node         nn+n+
-jp updater            uuuu+n
-jp account            ++p++n+
-jp client signing key kkkkkkkk
-jp client database    ssssssssk
-jp cdn proxy          ++++++++ks
-jp cdn user           ++++++++ks+
-jp master key         ++++++++ks++
-jp master iv          ++++++++ks+++
-jp consumer           cccccccc++cccc
-jp database           dddddddd++ddddd
-jp git                gggggggg++gggggd
-jp git proxy          +++++++++++++++d+
-hk api                +ap++nu+++++++cdg+
-hk internal           a+p++nu+++++++cdg+a
-hk peer               pppp+nup++++++cdg+pp
-hk cdn                ++p++nu+++++++cdg+++p
-hk game proxy         ++++++++++++++cdg+++++
-hk other node         nnnn+nnn++++++cdg+nn+n+
-hk updater            uuuu+n++++++++cdg+uuuu+n
-hk owner              +ooo+ooo++++++cdg++ooo+oo
-hk consumer           cccccccc++cccccdg+cccccccc
-hk database           dddddddd++ddddd+ddddddddddd
-hk git                gggggggg++gggggdg+gggggggggd
-hk git proxy          +++++++++++++++d+++++++++++d+
-hk sdk key            ++++++++++++++++++++++++++++++
-hk cache              +++++++++++++++++++++++++++++++
-hk snapshot user      ++++++++++++++++++++++++++++++++
-hk snapshot proxy     +++++++++++++++++++++++++++++++++
+jp internal           x
+jp peer               xx
+jp cdn                wwx
+jp game proxy         wwww
+jp other node         xx+xw
+jp updater            xxxxwx
+jp account            wwxwwxw
+jp client signing key xxxxxxxx
+jp client database    xxxxxxxxx
+jp cdn proxy          wwww+wwwxx
+jp cdn user           wwwwwwwwxxw
+jp master key         wwwwwwwwxxww
+jp master iv          wwwwwwwwxxww+
+jp consumer           xxxxxxxxwwxxxx
+jp database           xxxxxxxxw+xxxxx
+jp git                xxxxxxxxwwxxxxxx
+jp git proxy          wwww+wwwww+wwwwxw
+hk api                +xxwwxxwwwwwwwxxxw
+hk internal           x+xwwxxwwwwwwwxxxwx
+hk peer               xxxxwxxxwwwwwwxxxwxx
+hk cdn                wwx+wxxwwwwwwwxxxwwwx
+hk game proxy         wwww+wwwww+wwwxxx+wwww
+hk other node         xxxxwxxxwwwwwwxxxwxx+xw
+hk updater            xxxxwx+wwwwwwwxxxwxxxxwx
+hk owner              +xxxwxxxwwwwwwxxxw+xxxwxx
+hk consumer           xxxxxxxxwwxxxxxxxwxxxxxxxx
+hk database           xxxxxxxxw+xxxxx+xxxxxxxxxxx
+hk git                xxxxxxxxwwxxxxxxxwxxxxxxxxxx
+hk git proxy          wwww+wwwww+wwwwxw+wwww+wwwwxw
+hk sdk key            wwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+hk cache              wwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+hk snapshot user      wwwwwwwwwww+wwwwwwwwwwwwwwwwwwww
+hk snapshot proxy     wwww+wwwww+wwwwww+wwww+wwwwww+www
 ";
-/// The letters of [`SHARED`] with what an operator reads.
-const RULES: [(char, &str); 10] = [
-    ('a', "API and internal tokens must be distinct across all regions"),
-    ('p', "peer tokens must be region-scoped and distinct from API/internal/game/CDN credentials"),
-    ('u', "asset updater token must be distinct from API/internal/CDN credentials"),
-    ('n', "outgoing peer tokens must be region scoped and distinct from administrative/game/CDN/updater credentials"),
-    ('o', "Master owner read token must be distinct from administrative/peer/game/CDN/updater credentials"),
-    ('c', "Master notification tokens must be region-scoped and distinct from local API/internal/peer/game/CDN/sync/updater credentials"),
-    ('g', "Master Git credentials must be distinct from all other service scopes"),
-    ('d', "Master database password must be distinct from API/game/CDN/peer/notification/Git credentials"),
-    ('k', "client token signing key must be at least 32 bytes and distinct from other credentials"),
-    ('s', "invalid client authorization configuration"),
+/// The settings of the credentials below in their region.
+const SETTINGS: [(&str, &str); 23] = [
+    ("api", "api_token_env"),
+    ("internal", "internal_token_env"),
+    ("peer", "peer_token_env"),
+    ("cdn", "cdn_credential_env"),
+    ("game proxy", "upstream.proxy_authorization_env"),
+    ("other node", "node_routing.targets[0].token_env"),
+    ("updater", "asset_dispatch.targets[0].token_env"),
+    ("account", "accounts[0].credential_env"),
+    ("client signing key", "client_auth.signing_key_env"),
+    ("client database", "client_auth.database.password_env"),
+    ("cdn proxy", "master_update.network.proxy_authorization_env"),
+    ("cdn user", "master_update.username_env"),
+    ("master key", "master_update.key_hex_env"),
+    ("master iv", "master_update.iv_hex_env"),
+    ("owner", "master_sync.token_env"),
+    ("consumer", "master_notify.targets[0].token_env"),
+    ("database", "master_database.connection.password_env"),
+    ("git", "master_git.remote.authorization_env"),
+    ("git proxy", "master_git.remote.proxy_url_env"),
+    ("sdk key", "global_login.sdk_app_key_env"),
+    ("cache", "response_cache.url_env"),
+    ("snapshot user", "resource_snapshot.username_env"),
+    (
+        "snapshot proxy",
+        "resource_snapshot.network.proxy_authorization_env",
+    ),
 ];
 /// Where the secret stands in the content of a variable.
 #[derive(Clone, Copy)]
@@ -84,6 +100,8 @@ enum Form {
 struct Credential {
     /// The region and the purpose.
     name: String,
+    /// Its path in the document.
+    setting: String,
     variable: String,
     form: Form,
 }
@@ -110,8 +128,10 @@ fn every_credential(root: &std::path::Path) -> (Vec<Config>, Vec<Credential>) {
         let mut variable = |purpose: &str, form| {
             let name = format!("{} {purpose}", region.name());
             let variable = TempEnv::new("SIRIUS_CREDENTIAL", "").keep();
+            let known = SETTINGS.iter().find(|(known, _)| *known == purpose);
             let credential = Credential {
                 name,
+                setting: format!("regions.{}.{}", region.name(), known.unwrap().1),
                 variable: variable.clone(),
                 form,
             };
@@ -236,36 +256,49 @@ fn every_credential(root: &std::path::Path) -> (Vec<Config>, Vec<Credential>) {
     (configs.into(), credentials)
 }
 
-/// Whether the rules accept these regions, as a character of [`SHARED`].
-fn answer(configs: &[&Config]) -> char {
-    let verdict = || {
-        credentials::separate(configs, None)?;
-        // The client authorization compares its own secrets when it is built.
-        for c in configs {
-            if let Some(auth) = c.api_settings()?.client_auth {
-                Authenticator::new(&auth.policy, c.region, &auth.protected)?;
-            }
-        }
-        Ok(())
+/// The regions as they are in a file of several.
+fn profiles(configs: &[Config]) -> Vec<Profile<'_>> {
+    let path = |c: &Config| format!("regions.{}", c.region.name());
+    let profile = |config| Profile {
+        path: path(config),
+        config,
     };
-    match verdict() {
-        Ok(()) => '+',
-        Err(AppError::Config(text)) => {
-            let rule = RULES.iter().find(|(_, rule)| *rule == text);
-            rule.unwrap_or_else(|| panic!("{text}")).0
-        }
-        Err(error) => panic!("{error}"),
+    configs.iter().map(profile).collect()
+}
+/// What the rules say about these regions, as a character of [`SHARED`] with the texts. Those have a
+/// line for each pair of credentials that are equal.
+async fn answer(configs: &[Config]) -> (char, Vec<String>) {
+    let verdict = async { credentials::separate(&profiles(configs), None).map(drop) };
+    let (verdict, told) = logged(verdict).await;
+    if let Err(problems) = verdict {
+        let refused = problems.iter().map(ToString::to_string);
+        return ('x', refused.collect());
     }
+    // The client authorization compares its own secrets again when it is built.
+    for c in configs {
+        if let Some(auth) = c.api_settings().unwrap().client_auth {
+            Authenticator::new(&auth.policy, c.region, &auth.protected).unwrap();
+        }
+    }
+    (if told.is_empty() { '+' } else { 'w' }, told)
 }
 /// Lets every pair share the secret of the first and answers in the form of [`SHARED`].
-fn shared(configs: &[&Config], credentials: &[Credential]) -> String {
+async fn shared(configs: &[Config], credentials: &[Credential]) -> String {
     let mut table = String::new();
     for (i, own) in credentials.iter().enumerate() {
-        let answers = credentials[..i].iter().map(|other| {
+        let mut row = format!("{:<22}", own.name);
+        for other in &credentials[..i] {
             own.set(&other.own_secret());
-            answer(configs)
-        });
-        let row = format!("{:<22}{}", own.name, answers.collect::<String>());
+            let (verdict, texts) = answer(configs).await;
+            row.push(verdict);
+            // One text for the one pair, and with both settings.
+            assert_eq!(texts.len(), usize::from(verdict != '+'), "{texts:?}");
+            for text in texts {
+                let both = [&own.setting, &other.setting];
+                assert!(both.iter().all(|s| text.contains(*s)), "{text}");
+                assert!(!text.contains(&other.own_secret()), "{text}");
+            }
+        }
         own.set(&own.own_secret());
         table += row.trim_end();
         table += "\n";
@@ -276,20 +309,20 @@ fn shared(configs: &[&Config], credentials: &[Credential]) -> String {
 #[tokio::test]
 async fn only_the_recorded_pairs_of_credentials_may_be_equal() {
     let root = tempfile::tempdir().unwrap();
-    let (mut configs, credentials) = every_credential(root.path());
+    let (mut configs, mut credentials) = every_credential(root.path());
     for c in &configs {
         c.validate().unwrap();
     }
-    assert_eq!(answer(&configs.iter().collect::<Vec<_>>()), '+');
-    let table = shared(&configs.iter().collect::<Vec<_>>(), &credentials);
-    assert_eq!(table, SHARED);
+    assert_eq!(answer(&configs).await, ('+', Vec::new()));
+    assert_eq!(shared(&configs, &credentials).await, SHARED);
     // The older keys for a single account name the same credential.
     let account = configs[0].accounts.pop().unwrap();
     configs[0].player_id_env = account.player_id_env;
     configs[0].player_credential_env = account.credential_env;
     configs[0].validate().unwrap();
-    let table = shared(&configs.iter().collect::<Vec<_>>(), &credentials);
-    assert_eq!(table, SHARED);
+    let known = credentials.iter_mut().find(|c| c.name == "jp account");
+    known.unwrap().setting = "regions.jp.player_credential_env".into();
+    assert_eq!(shared(&configs, &credentials).await, SHARED);
 }
 
 /// Unlike the pairs above, this has no exceptions.
@@ -297,20 +330,20 @@ async fn only_the_recorded_pairs_of_credentials_may_be_equal() {
 async fn the_metrics_token_is_no_other_credential() {
     let root = tempfile::tempdir().unwrap();
     let (configs, credentials) = every_credential(root.path());
-    let configs: Vec<_> = configs.iter().collect();
     let variable = TempEnv::new("SIRIUS_CREDENTIAL_METRICS", "metrics");
     let metrics = metrics::Config {
         token_env: variable.name().into(),
     };
-    let separate = || credentials::separate(&configs, Some(&metrics));
+    let separate = || credentials::separate(&profiles(&configs), Some(&metrics));
     let accepted = separate().unwrap();
     assert_eq!(accepted.metrics.as_deref(), Some("metrics"));
     assert_eq!(accepted.regions.len(), configs.len());
     for other in &credentials {
         variable.set(other.own_secret());
         let refused = separate().err().map(|error| error.to_string());
-        let text = "invalid configuration: the metrics token must be distinct from every other credential of the service";
-        assert_eq!(refused.as_deref(), Some(text), "{}", other.name);
+        let same = &other.setting;
+        let text = format!("metrics.token_env: must not hold the same credential as {same}");
+        assert_eq!(refused, Some(text));
     }
     // A password in a header counts like a token.
     let git = credentials.iter().find(|c| c.name == "hk git").unwrap();
@@ -325,7 +358,7 @@ async fn the_metrics_token_is_no_other_credential() {
     }
     let name = variable.name().to_owned();
     drop(variable);
-    let missing = format!("invalid configuration: environment variable {name} is not set");
+    let missing = format!("metrics.token_env: environment variable {name} is not set");
     assert_eq!(separate().err().unwrap().to_string(), missing);
 }
 

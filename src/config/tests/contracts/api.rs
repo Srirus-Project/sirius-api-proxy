@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use sirius_master_pipeline::{database_stage, git_stage, update::MasterUpdateConfig};
 use sirius_net::download::Network;
 use sirius_testkit::contracts::assert_recorded;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 fn list<T>(items: &[T], write: impl Fn(&T) -> Value) -> Value {
     items.iter().map(write).collect()
@@ -50,7 +50,10 @@ fn profile(c: &Config) -> Value {
         logging = logging.as_ref().map(sections::logging),
         region,
         platform,
-        protocol_directory,
+        // Absent is not the same as the default, which is that of another region.
+        protocol_directory = protocol_directory
+            .as_deref()
+            .unwrap_or(Path::new(sirius_game::DEFAULT_PROTOCOL_DIRECTORY)),
         listen,
         tls = tls.as_ref().map(sections::tls),
         access_log = access_log.as_ref().map(sections::access_log),

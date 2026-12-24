@@ -132,23 +132,23 @@ async fn a_maintenance_of_the_game_is_an_observation_of_its_own() {
 fn a_worker_that_cannot_start_names_the_cause() {
     let directory = tempfile::tempdir().unwrap();
     let origins = ["https://updater.example"];
+    let mut settings_of = settings(directory.path(), &origins);
+    settings_of.policy.interval_seconds = 1;
+    let refused = Worker::new(settings_of, Box::new(NoSnapshots)).err();
+    assert_eq!(
+        refused.unwrap().to_string(),
+        "invalid configuration: interval_seconds: must be 10 to 86400"
+    );
     let refusal = |settings: Settings| {
         let error = Worker::new(settings, Box::new(NoSnapshots)).err().unwrap();
         (format!("{error:?}"), error.to_string())
     };
     let new = || settings(directory.path(), &origins);
-    let mut bounds = new();
-    bounds.policy.interval_seconds = 1;
     let mut tokens = new();
     tokens.tokens.clear();
     let mut token = new();
     token.tokens = vec!["two words".into()];
     for (settings, debug, text) in [
-        (
-            bounds,
-            r#"Config("invalid asset dispatch bounds")"#,
-            "invalid configuration: invalid asset dispatch bounds",
-        ),
         (
             tokens,
             r#"Config("asset dispatch needs one token for every target")"#,

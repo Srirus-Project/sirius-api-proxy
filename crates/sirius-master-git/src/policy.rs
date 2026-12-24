@@ -1,6 +1,7 @@
 //! Who a commit names and who signs it.
 use crate::error::Error;
 use serde::Deserialize;
+use sirius_core::problems::{collect, Problems};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -20,6 +21,24 @@ impl Default for Identity {
         }
     }
 }
+impl Identity {
+    fn check(&self, problems: &mut Problems) {
+        let plain = |v: &str| !v.chars().any(|c| c.is_control() || matches!(c, '<' | '>'));
+        problems.unless(
+            !self.name.trim().is_empty() && self.name.len() <= 256 && plain(&self.name),
+            "name",
+            "must have 1 to 256 characters without control characters, < and >",
+        );
+        problems.unless(
+            (1..=320).contains(&self.email.len())
+                && self.email.contains('@')
+                && !self.email.contains(char::is_whitespace)
+                && plain(&self.email),
+            "email",
+            "must be an address with @ of at most 320 characters without spaces, < and >",
+        );
+    }
+}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SigningFormat {
@@ -35,6 +54,36 @@ pub struct Signing {
     pub key: String,
     pub program: Option<PathBuf>,
 }
+impl Signing {
+    fn check(&self, problems: &mut Problems) {
+        match self.format {
+            SigningFormat::Openpgp => problems.unless(
+                (16..=64).contains(&self.key.len())
+                    && self.key.bytes().all(|b| b.is_ascii_hexdigit()),
+                "key",
+                "must be the fingerprint of an OpenPGP key: 16 to 64 hexadecimal digits",
+            ),
+            SigningFormat::Ssh => problems.unless(
+                self.key.len() <= 1024
+                    && !self.key.contains(char::is_control)
+                    && Path::new(&self.key).is_absolute(),
+                "key",
+                "must be the absolute path of an SSH key, at most 1024 characters",
+            ),
+        }
+        // Git may shell-interpret a custom signing program; permit one executable path only.
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-".contains(&b);
+        problems.unless(
+            self.program.as_ref().is_none_or(|program| {
+                let text = program.to_str();
+                program.is_absolute()
+                    && text.is_some_and(|p| p.len() <= 1024 && p.bytes().all(plain))
+            }),
+            "program",
+            "must be an absolute path of letters, digits, dots, underscores, hyphens and slashes",
+        );
+    }
+}
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommitPolicy {
@@ -45,57 +94,16 @@ pub struct CommitPolicy {
 }
 impl CommitPolicy {
     pub fn validate(&self) -> Result<(), Error> {
-        for identity in [
-            &self.author,
-            self.committer.as_ref().unwrap_or(&self.author),
-        ] {
-            if identity.name.trim().is_empty()
-                || identity.name.len() > 256
-                || identity.email.is_empty()
-                || identity.email.len() > 320
-                || !identity.email.contains('@')
-                || identity.email.chars().any(char::is_whitespace)
-                || [&identity.name, &identity.email]
-                    .iter()
-                    .any(|v| v.chars().any(|c| c.is_control() || matches!(c, '<' | '>')))
-            {
-                return Err(Error::CommitConfig);
-            }
+        collect(|problems| self.check(problems)).map_err(|_| Error::CommitConfig)
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.within("author", |problems| self.author.check(problems));
+        if let Some(committer) = &self.committer {
+            problems.within("committer", |problems| committer.check(problems));
         }
         if let Some(signing) = &self.signing {
-            if signing.key.is_empty()
-                || signing.key.len() > 1024
-                || signing.key.chars().any(char::is_control)
-            {
-                return Err(Error::CommitConfig);
-            }
-            match signing.format {
-                SigningFormat::Openpgp
-                    if !(16..=64).contains(&signing.key.len())
-                        || !signing.key.bytes().all(|b| b.is_ascii_hexdigit()) =>
-                {
-                    return Err(Error::CommitConfig)
-                }
-                SigningFormat::Ssh if !Path::new(&signing.key).is_absolute() => {
-                    return Err(Error::CommitConfig)
-                }
-                _ => {}
-            }
-            if let Some(program) = &signing.program {
-                // Git may shell-interpret a custom signing program; permit one executable path only.
-                if !program.is_absolute()
-                    || program.to_str().is_none_or(|p| {
-                        p.len() > 1024
-                            || !p
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
-                    })
-                {
-                    return Err(Error::CommitConfig);
-                }
-            }
+            problems.within("signing", |problems| signing.check(problems));
         }
-        Ok(())
     }
     /// The `-c` options that carry this policy into every Git command.
     pub(crate) fn arguments(&self) -> Vec<OsString> {

@@ -618,6 +618,6 @@ async fn master_git_adopt_respects_owner_lock_and_ownership() {
             }
         )
         .await,
-        Err(Error::RemoteConfig)
+        Err(Error::RemoteConfig(_))
     ));
 }

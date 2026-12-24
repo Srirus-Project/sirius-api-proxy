@@ -1,10 +1,16 @@
 //! The `asset_dispatch` section of a region and what the worker is built from.
 use crate::{
     jobs::{self, Operation, Request},
+    names::component,
     outbox::Identity,
 };
 use serde::Deserialize;
-use sirius_core::{digest::digest, error::AppError, region::Region, scope::Scope, secret::secret};
+use sirius_core::{
+    digest::digest,
+    error::AppError,
+    problems::{collect, target_secrets, ConfigProblems, Problems},
+    scope::Scope,
+};
 use sirius_internal::snapshot::ResourceSnapshot;
 use std::{collections::HashSet, path::PathBuf};
 
@@ -34,65 +40,63 @@ pub struct Target {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), AppError> {
-        if self.state_directory.as_os_str().is_empty()
-            || !(1..=16).contains(&self.targets.len())
-            || !(10..=86400).contains(&self.interval_seconds)
-            || !(100..=300_000).contains(&self.request_timeout_ms)
-            || !(1..=100_000).contains(&self.history_capacity)
-        {
-            return Err(AppError::Config("invalid asset dispatch bounds"));
-        }
+        Ok(collect(|problems| self.check(problems))?)
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.unless(
+            !self.state_directory.as_os_str().is_empty(),
+            "state_directory",
+            "must not be empty",
+        );
+        problems.unless(
+            (1..=16).contains(&self.targets.len()),
+            "targets",
+            "must have 1 to 16 entries",
+        );
+        problems.range("interval_seconds", self.interval_seconds, 10..=86_400);
+        problems.range("request_timeout_ms", self.request_timeout_ms, 100..=300_000);
+        problems.range("history_capacity", self.history_capacity, 1..=100_000);
         let mut keys = HashSet::new();
-        for target in &self.targets {
-            if target.token_env.is_empty()
-                || target.token_env.len() > 256
-                || !target
-                    .token_env
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                || !keys.insert((target.destination()?, target.profile.clone()))
-            {
-                return Err(AppError::Config(
-                    "invalid or duplicate asset dispatch target",
-                ));
+        problems.each("targets", &self.targets, |problems, target| {
+            target.check(problems);
+            if let Ok(destination) = target.destination() {
+                problems.unless(
+                    keys.insert((destination, &target.profile)),
+                    "profile",
+                    "another target already gets this profile at the same origin",
+                );
             }
-            target
-                .client("configuration-validation", self.request_timeout_ms)
-                .map_err(|_| AppError::Config("invalid asset dispatch transport"))?;
-            target
-                .identity(&ResourceSnapshot {
-                    schema_version: 2,
-                    region: Region::Jp,
-                    environment: "validation".into(),
-                    platform: "iOS",
-                    client_version: "1".into(),
-                    protocol_version: "1".into(),
-                    master_version: None,
-                    resource_version: "1".into(),
-                    platform_hash: "hash".into(),
-                    effective_cdn_root: String::new(),
-                    credential_ref: String::new(),
-                    observed_at: chrono::Utc::now(),
-                    source: "remote",
-                    catalog_layout: None,
-                    catalog_url: None,
-                    bundle_base_url: None,
-                    cdn_authorization: None,
-                })?
-                .key()
-                .map_err(|_| AppError::Config("invalid asset dispatch profile"))?;
-        }
-        Ok(())
+        });
     }
     /// Reads the token of every target, in their order.
-    pub fn tokens(&self) -> Result<Vec<String>, AppError> {
-        self.targets
-            .iter()
-            .map(|t| Ok(secret(&t.token_env)?))
-            .collect()
+    pub fn tokens(&self) -> Result<Vec<String>, ConfigProblems> {
+        target_secrets(self.targets.iter().map(|t| &t.token_env))
     }
 }
 impl Target {
+    fn check(&self, problems: &mut Problems) {
+        problems.variable("token_env", &self.token_env, 256);
+        // The time limit of the section has a check of its own, so any valid one will do here.
+        let client = jobs::Client::new(&self.origin, "validation", self.allow_http, 1_000);
+        match client {
+            Ok(client) => problems.unless(
+                client.with_user_agent(self.user_agent.as_deref()).is_ok(),
+                "user_agent",
+                "must have 1 to 256 printable ASCII characters",
+            ),
+            Err(_) => problems.push(
+                "origin",
+                "must be an HTTPS origin, or HTTP with allow_http, without credentials, path or \
+                 query",
+            ),
+        }
+        problems.identifier("profile", &self.profile);
+        problems.unless(
+            component(&self.profile_revision),
+            "profile_revision",
+            "must have 1 to 256 letters, digits, dots, underscores and hyphens",
+        );
+    }
     /// The digest of the normalized origin, which stands for it in the ledger and in the log.
     pub(crate) fn destination(&self) -> Result<String, AppError> {
         let url = url::Url::parse(&self.origin)

@@ -4,7 +4,11 @@ use sqlx::{
     postgres::{PgConnectOptions, PgSslMode},
     ConnectOptions,
 };
-use std::{net::IpAddr, path::PathBuf, time::Duration};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 pub struct Connection {
     pub host: String,
@@ -21,39 +25,44 @@ pub struct Connection {
 impl Connection {
     /// Checks the settings alone: neither the password nor the environment is read.
     pub fn validate(&self) -> Result<(), Error> {
+        self.faults().into_iter().next().map_or(Ok(()), Err)
+    }
+    /// Everything that [`Self::validate`] refuses, in the order of the settings.
+    pub fn faults(&self) -> Vec<Error> {
         let text = |s: &str| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control);
-        if !text(&self.host) || self.host.contains(['/', '\\', '@', '?', '#', ' ']) {
-            return Err(Error::Host);
-        }
-        if self.port == 0 {
-            return Err(Error::Port);
-        }
-        if !text(&self.database) {
-            return Err(Error::Database);
-        }
-        if !text(&self.username) {
-            return Err(Error::Username);
-        }
-        if self.password_env.is_empty()
-            || self.password_env.len() > 128
-            || !self
-                .password_env
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            return Err(Error::PasswordVariable);
-        }
+        let variable = |s: &str| {
+            (1..=128).contains(&s.len())
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        };
         let loopback = || self.address().is_some_and(|ip| ip.is_loopback());
-        if self.plaintext_loopback && (self.root_certificate.is_some() || !loopback()) {
-            return Err(Error::Plaintext);
-        }
-        if let Some(path) = &self.root_certificate {
-            let m = std::fs::symlink_metadata(path).map_err(|_| Error::RootCertificate)?;
-            if !m.is_file() || m.file_type().is_symlink() || m.len() > 1024 * 1024 || m.len() == 0 {
-                return Err(Error::RootCertificate);
-            }
-        }
-        Ok(())
+        let checks = [
+            (
+                text(&self.host) && !self.host.contains(['/', '\\', '@', '?', '#', ' ']),
+                Error::Host,
+            ),
+            (self.port != 0, Error::Port),
+            (text(&self.database), Error::Database),
+            (text(&self.username), Error::Username),
+            (variable(&self.password_env), Error::PasswordVariable),
+            (
+                !self.plaintext_loopback || (self.root_certificate.is_none() && loopback()),
+                Error::Plaintext,
+            ),
+            (
+                self.root_certificate.as_deref().is_none_or(small_file),
+                Error::RootCertificate,
+            ),
+        ];
+        let refused = checks.into_iter().filter(|(valid, _)| !valid);
+        refused.map(|(_, error)| error).collect()
+    }
+    /// Whether the environment leaves the connection alone. The password is not looked at.
+    ///
+    /// SQLx's defaults read PG* options, including client certificate/key paths. Reject ambient
+    /// libpq configuration that would survive the explicit settings of [`Self::options`] instead of
+    /// accidentally importing another service's identity, trust roots or server options.
+    pub fn check_environment(&self) -> Result<(), Error> {
+        ambient::conflict(&self.host).map_or(Ok(()), |variable| Err(Error::Environment(variable)))
     }
     /// The checked options of one pool, with the password. The server itself ends a statement or
     /// a wait for a lock at `deadline`, so one that the client has given up does not run on.
@@ -63,12 +72,7 @@ impl Connection {
         deadline: Duration,
     ) -> Result<PgConnectOptions, Error> {
         self.validate()?;
-        // SQLx's defaults read PG* options, including client certificate/key paths. Reject ambient
-        // libpq configuration that would survive the explicit settings below instead of
-        // accidentally importing another service's identity, trust roots or server options.
-        if let Some(variable) = ambient::conflict(&self.host) {
-            return Err(Error::Environment(variable));
-        }
+        self.check_environment()?;
         let password = std::env::var(&self.password_env).map_err(|_| Error::Password)?;
         if password.is_empty() || password.len() > 4096 {
             return Err(Error::Password);
@@ -102,4 +106,9 @@ impl Connection {
     fn address(&self) -> Option<IpAddr> {
         self.host.parse().ok()
     }
+}
+/// Whether `path` is a regular file of 1 byte to 1 MiB.
+fn small_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && (1..=1024 * 1024).contains(&m.len()))
 }

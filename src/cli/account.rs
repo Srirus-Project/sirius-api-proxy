@@ -3,7 +3,7 @@
 use super::{print, Outcome};
 use crate::{
     assembly,
-    config::{self, Config, DeploymentConfig},
+    config::{self, DeploymentConfig, Profile},
 };
 use sirius_core::region::Region;
 use sirius_global_sdk::{BootstrapOptions, OriginPolicy, DEFAULT_SDK_ORIGIN};
@@ -61,9 +61,9 @@ async fn verify(options: &Options<'_>) -> Outcome {
         return Err(USAGE.into());
     }
     let account = options.required("--account")?;
-    let deployment = config::read()?;
-    let config = region(&deployment, options.value("--region"))?;
-    let (client, _hub) = assembly::for_command(config)?;
+    let deployment = config::read_for_command()?;
+    let region = region(&deployment, options.value("--region"))?;
+    let (client, _hub) = assembly::for_command(&region)?;
     let summary = client
         .verify_global_account(account, options.any(&["--show-player-id"]))
         .await?;
@@ -73,21 +73,22 @@ async fn verify(options: &Options<'_>) -> Outcome {
 fn region<'a>(
     deployment: &'a DeploymentConfig,
     name: Option<&str>,
-) -> Result<&'a Config, Box<dyn Error>> {
+) -> Result<Profile<'a>, Box<dyn Error>> {
     match (deployment, name) {
-        (DeploymentConfig::Single(config), None) => Ok(config),
+        (DeploymentConfig::Single(config), None) => Ok(Profile::alone(config)),
         (DeploymentConfig::Single(config), Some(name))
             if Region::from_config_name(name) == Some(config.region) =>
         {
-            Ok(config)
+            Ok(Profile::alone(config))
         }
         (DeploymentConfig::Single(_), Some(_)) => {
             Err("--region does not match the configuration".into())
         }
-        (DeploymentConfig::Multi(multi), Some(name)) => {
+        (DeploymentConfig::Multi(_), Some(name)) => {
             let region = Region::from_config_name(name).ok_or("--region must be hk, en or kr")?;
-            let config = multi.regions.get(region.name());
-            Ok(config.ok_or("the region is not configured")?)
+            let mut configured = deployment.regions().into_iter();
+            let found = configured.find(|profile| profile.config.region == region);
+            Ok(found.ok_or("the region is not configured")?)
         }
         (DeploymentConfig::Multi(_), None) => {
             Err("--region is required for a multi-region configuration".into())

@@ -269,8 +269,9 @@ async fn get(address: SocketAddr, path: &str) -> (u16, String) {
 async fn missing_configuration_file_stops_the_start() {
     for service in Service::ALL {
         let directory = tempfile::tempdir().unwrap();
+        let file = format!("Error: invalid configuration {}: ", service.file());
         Program::spawn(directory.path(), service.arguments(), &[])
-            .refuses(&["configuration"])
+            .refuses(&[&file, "the file cannot be read: "])
             .await;
     }
     // A named file that is missing is never replaced by the default one.
@@ -281,7 +282,7 @@ async fn missing_configuration_file_stops_the_start() {
             &two_regions(),
             &[("SIRIUS_CONFIG_PATH", "elsewhere.yaml")],
         )
-        .refuses(&["configuration"])
+        .refuses(&["Error: invalid configuration elsewhere.yaml: the file cannot be read: "])
         .await;
 }
 
@@ -291,11 +292,63 @@ async fn broken_yaml_stops_the_start_without_quoting_the_file() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join(service.file());
         let valid = service.config(ANY_PORT.into());
-        std::fs::write(file, format!("{valid}\npasted: [{REUSED}\n")).unwrap();
-        Program::spawn(directory.path(), service.arguments(), &[])
-            .refuses(&["configuration"])
-            .await;
+        for (text, place) in [
+            (format!("{valid}\npasted: [{REUSED}\n"), "\n"),
+            (
+                format!("listen: 1\npasted: [{REUSED}\n"),
+                "at line 3 column 1, while parsing",
+            ),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            Program::spawn(directory.path(), service.arguments(), &[])
+                .refuses(&["configuration", "the file is not valid YAML: ", place])
+                .await;
+        }
     }
+}
+
+/// An event is cut after 1024 bytes and a terminal shows lines, so no setting shares either.
+#[tokio::test]
+async fn every_unusable_setting_has_a_line_and_an_event() {
+    let mut config = two_regions();
+    config["regions"]["hk"]["environment"] = json!(REUSED.to_owned() + "/");
+    config["regions"]["en"]["region"] = json!("cn");
+    config["regions"]["en"]["upstream"] = json!({"timeout_ms": 1});
+    let directory = tempfile::tempdir().unwrap();
+    let environment = "must have letters, digits and hyphens only";
+    let reserved = "cn is reserved; no verified endpoint or protocol is available";
+    let event = |setting: &str, text: &str| {
+        let code = r#""error_code":"invalid_configuration""#;
+        format!(r#"{{{code},"message":"{text}","setting":"{setting}"}}"#)
+    };
+    Service::Api
+        .spawn(directory.path(), &config, &[])
+        .refuses(&[
+            "\nregions: the key of the region cn must be its name\n",
+            "\nregions.cn.upstream.timeout_ms: must be 100 to 300000\n",
+            &format!("\nregions.cn.region: {reserved}\n"),
+            &format!("\nregions.hk.environment: {environment}\n"),
+            &event("regions.cn.region", reserved),
+            &event("regions.hk.environment", environment),
+            r#""error_code":"operation_failed""#,
+        ])
+        .await;
+    // The registry has its own way to its file and its log.
+    let mut config = Service::Registry.config(ANY_PORT.into());
+    config["owner"]["internal_token_env"] = json!("SIRIUS_UNSET_ONE");
+    config["owner"]["source"]["token_env"] = json!("SIRIUS_UNSET_TWO");
+    Service::Registry
+        .spawn(directory.path(), &config, &[])
+        .refuses(&[
+            "\nowner.internal_token_env: environment variable SIRIUS_UNSET_ONE is not set\n",
+            "\nowner.source.token_env: environment variable SIRIUS_UNSET_TWO is not set\n",
+            &event(
+                "owner.source.token_env",
+                "environment variable SIRIUS_UNSET_TWO is not set",
+            ),
+            r#""error_code":"operation_failed""#,
+        ])
+        .await;
 }
 
 #[tokio::test]
@@ -322,16 +375,18 @@ async fn taken_port_stops_the_start_before_any_worker_runs() {
 
 #[tokio::test]
 async fn equal_public_and_internal_tokens_stop_the_start() {
-    for (service, variables, phrases) in [
+    for (service, variables, reason) in [
         (
             Service::Api,
             ["SIRIUS_HK_API_TOKEN", "SIRIUS_HK_INTERNAL_TOKEN"],
-            &["tokens", "distinct"][..],
+            "Error: invalid configuration: internal_token_env: must not hold the same credential \
+             as api_token_env\n",
         ),
         (
             Service::Registry,
             ["SIRIUS_REGISTRY_TOKEN", "SIRIUS_REGISTRY_INTERNAL_TOKEN"],
-            &["configuration"],
+            "Error: invalid configuration: owner.internal_token_env: must not hold the same \
+             credential as token_env\n",
         ),
     ] {
         let directory = tempfile::tempdir().unwrap();
@@ -341,18 +396,34 @@ async fn equal_public_and_internal_tokens_stop_the_start() {
                 &service.config(ANY_PORT.into()),
                 &variables.map(|name| (name, REUSED)),
             )
-            .refuses(phrases)
+            .refuses(&[reason])
             .await;
     }
 }
 
 #[tokio::test]
 async fn equal_tokens_across_regions_stop_the_start() {
-    for variables in [
-        ["SIRIUS_HK_API_TOKEN", "SIRIUS_EN_INTERNAL_TOKEN"],
-        ["SIRIUS_HK_INTERNAL_TOKEN", "SIRIUS_EN_API_TOKEN"],
-        ["SIRIUS_HK_PEER_TOKEN", "SIRIUS_EN_PEER_TOKEN"],
+    for (variables, setting, other) in [
+        (
+            ["SIRIUS_HK_API_TOKEN", "SIRIUS_EN_INTERNAL_TOKEN"],
+            "api_token_env",
+            "internal_token_env",
+        ),
+        (
+            ["SIRIUS_HK_INTERNAL_TOKEN", "SIRIUS_EN_API_TOKEN"],
+            "internal_token_env",
+            "api_token_env",
+        ),
+        (
+            ["SIRIUS_HK_PEER_TOKEN", "SIRIUS_EN_PEER_TOKEN"],
+            "peer_token_env",
+            "peer_token_env",
+        ),
     ] {
+        let reason = format!(
+            "Error: invalid configuration: regions.hk.{setting}: must not hold the same \
+             credential as regions.en.{other}\n"
+        );
         let directory = tempfile::tempdir().unwrap();
         Service::Api
             .spawn(
@@ -360,7 +431,7 @@ async fn equal_tokens_across_regions_stop_the_start() {
                 &two_regions(),
                 &variables.map(|name| (name, REUSED)),
             )
-            .refuses(&["tokens", "distinct"])
+            .refuses(&[&reason])
             .await;
     }
 }
@@ -389,12 +460,18 @@ async fn an_unusable_git_remote_variable_stops_the_service_and_every_command() {
         &["global-account", "verify", "--account", "guest"],
     ] {
         // Unset, and without the name of the header.
-        for environment in [&[][..], &[(VARIABLE, REUSED)]] {
+        for (environment, reason) in [
+            (&[][..], "is not set\n"),
+            (&[(VARIABLE, REUSED)], "must hold a whole header: "),
+        ] {
             let directory = tempfile::tempdir().unwrap();
             let file = directory.path().join(Service::Api.file());
             std::fs::write(file, config.to_string()).unwrap();
             Program::spawn(directory.path(), arguments, environment)
-                .refuses(&["invalid Master Git remote configuration"])
+                .refuses(&[
+                    "master_git.remote.authorization_env: ",
+                    &format!("environment variable {VARIABLE} {reason}"),
+                ])
                 .await;
         }
     }

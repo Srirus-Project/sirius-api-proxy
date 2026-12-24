@@ -11,7 +11,12 @@ use axum::{
     Router,
 };
 use serde::Deserialize;
-use sirius_core::{error::AppError, future::BoxFuture, secret::secret};
+use sirius_core::{
+    error::AppError,
+    future::BoxFuture,
+    problems::{collect, setting_secret, ConfigProblem, Problems},
+    secret::SecretError,
+};
 use sirius_telemetry::metrics;
 use std::sync::Arc;
 
@@ -24,20 +29,22 @@ pub struct Config {
 impl Config {
     /// Judges the text alone.
     pub fn validate(&self) -> Result<(), AppError> {
-        if self.token_env.is_empty() {
-            return Err(AppError::Config(
-                "metrics.token_env must name an environment variable",
-            ));
-        }
-        Ok(())
+        Ok(collect(|problems| self.check(problems))?)
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        problems.unless(
+            !self.token_env.is_empty(),
+            "token_env",
+            "must name an environment variable",
+        );
     }
     /// Reads the token. Whether something else may have the same one is for the caller to decide.
-    pub fn token(&self) -> Result<String, AppError> {
-        let token = secret(&self.token_env)?;
+    pub fn token(&self) -> Result<String, ConfigProblem> {
+        let token = setting_secret("token_env", &self.token_env)?;
         if token.len() > 4096 || !token.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(AppError::Config(
-                "the metrics token must have 1 to 4096 visible ASCII characters without spaces",
-            ));
+            let rule = "must hold 1 to 4096 visible ASCII characters without spaces";
+            let error = SecretError::refused(&self.token_env, rule);
+            return Err(ConfigProblem::new("token_env", error.to_string()));
         }
         Ok(token)
     }

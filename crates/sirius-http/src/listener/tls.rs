@@ -1,6 +1,7 @@
 //! Optional HTTPS for the local service listener; unrelated to outbound game TLS.
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use serde::Deserialize;
+use sirius_core::problems::{collect, Problems};
 use std::{
     fs,
     io::{self, Read},
@@ -24,13 +25,20 @@ fn handshake_timeout() -> u64 {
 }
 impl TlsConfig {
     pub fn validate(&self) -> io::Result<()> {
-        if self.certificate_file.as_os_str().is_empty()
-            || self.private_key_file.as_os_str().is_empty()
-            || !(100..=60_000).contains(&self.handshake_timeout_ms)
-        {
-            return Err(invalid_tls());
+        collect(|problems| self.check(problems)).map_err(|_| invalid_tls())
+    }
+    pub fn check(&self, problems: &mut Problems) {
+        for (setting, path) in [
+            ("certificate_file", &self.certificate_file),
+            ("private_key_file", &self.private_key_file),
+        ] {
+            problems.unless(!path.as_os_str().is_empty(), setting, "must not be empty");
         }
-        Ok(())
+        problems.range(
+            "handshake_timeout_ms",
+            self.handshake_timeout_ms,
+            100..=60_000,
+        );
     }
     pub fn load(&self) -> io::Result<LoadedTls> {
         self.validate()?;

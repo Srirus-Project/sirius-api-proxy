@@ -4,7 +4,7 @@ use super::support::{
     consumer, prepare_registry, registry_owner_config, standalone_registry_config, test_database,
     SERVICE, VERSION,
 };
-use crate::{Backend, Config};
+use crate::Backend;
 use axum::http::Request;
 use serde_json::Value;
 use sirius_core::{digest::digest, region::Region};
@@ -200,10 +200,6 @@ async fn standalone_registry_files_auth_integrity_scope_and_real_consumer() {
     assert_eq!(first["version"], VERSION);
     let second = health(app).await;
     assert!(second["uptime_secs"].as_u64().unwrap() >= first["uptime_secs"].as_u64().unwrap());
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("invalid.yaml");
-    std::fs::write(&path, vec![b' '; 65537]).unwrap();
-    assert!(Config::load(&path).is_err());
 }
 
 #[tokio::test]
