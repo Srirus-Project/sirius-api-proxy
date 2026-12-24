@@ -2612,7 +2612,6 @@ name = "sirius-master-pipeline"
 version = "0.0.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
  "bytes",
  "chrono",
  "futures",
@@ -2631,7 +2630,6 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
- "uuid",
  "yaml_serde",
 ]
 

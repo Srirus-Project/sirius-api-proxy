@@ -12,8 +12,4 @@ pub use sirius_master::{
     snapshot::ImportReceipt,
     store::{read_current, read_current_in, MasterDocument},
 };
-pub(crate) use sirius_master::{
-    import::{prepare_directory, prepare_registry},
-    limits::MAX_MANIFEST,
-    store::{current_table_intact, WriterLock},
-};
+pub(crate) use sirius_master::{import::prepare_registry, store::WriterLock};

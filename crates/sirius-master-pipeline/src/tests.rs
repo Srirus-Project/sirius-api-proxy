@@ -1,0 +1,7 @@
+//! The workers around a real store, Git repository, CDN and consumer. The game exists only as its
+//! port: what an updater does with a real client is tested in the root package, where the two meet.
+
+mod support;
+mod update;
+mod update_network;
+mod update_targets;

@@ -22,7 +22,6 @@ sirius-internal.workspace = true
 sirius-master.workspace = true
 sirius-master-git.workspace = true
 sirius-master-db.workspace = true
-base64.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 reqwest.workspace = true
 serde.workspace = true
@@ -31,13 +30,14 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 tracing.workspace = true
-url.workspace = true
 
 [dev-dependencies]
+sirius-master = { workspace = true, features = ["test-support"] }
+sirius-master-git = { workspace = true, features = ["test-support"] }
 sirius-testkit.workspace = true
 axum.workspace = true
 bytes.workspace = true
 futures.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
-uuid.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+url.workspace = true
 yaml_serde.workspace = true

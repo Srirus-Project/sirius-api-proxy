@@ -1,68 +1,25 @@
-//! The updater with a game that exists only as its port: no client and no game server.
+//! What the updater does with the announcements of its source.
 
+use super::support::{
+    announced, anonymous_update_settings, cdn, update_settings, updater, with_password,
+};
 use crate::{
-    config::Config,
-    master_update::{MasterUpdater, UpdateError},
-    region::Region,
-    tests::support::{
-        cdn_fixture, cdn_reply, global_master_config, master_fixture, publication_hub,
-        remote_master_config, remote_master_manifest, Fixture,
-    },
+    target::{MasterTarget, TargetError},
+    update::UpdateError,
 };
 use futures::FutureExt;
-use sirius_core::future::BoxFuture;
-use sirius_master_pipeline::{
-    hub::PublicationHub,
-    target::{MasterTarget, MasterTargetSource, TargetError},
-};
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-};
-
-type Announcement = Result<MasterTarget, TargetError>;
-
-/// Makes these announcements, one for each question.
-struct Script(Mutex<VecDeque<Announcement>>);
-impl MasterTargetSource for Script {
-    fn current(&self) -> BoxFuture<'_, Announcement> {
-        let next = self.0.lock().unwrap().pop_front();
-        Box::pin(async { next.expect("one question more than announcements") })
-    }
-}
-fn updater(
-    cfg: &Config,
-    announcements: Vec<Announcement>,
-) -> (Arc<MasterUpdater>, Arc<PublicationHub>) {
-    let hub = publication_hub(cfg);
-    let script = Box::new(Script(Mutex::new(announcements.into())));
-    let updater = MasterUpdater::new(cfg.update_settings().unwrap(), script, hub.clone()).unwrap();
-    (updater, hub)
-}
-/// The version that `cdn` has.
-fn announced(cdn: &Fixture, password: Option<&str>) -> MasterTarget {
-    MasterTarget {
-        version: "master-fixture".into(),
-        resource_version: Some("1.3.1".into()),
-        root: cdn.url.clone(),
-        password: password.map(Into::into),
-    }
-}
-async fn cdn() -> Fixture {
-    cdn_fixture(vec![
-        cdn_reply(remote_master_manifest()),
-        cdn_reply(master_fixture().2.to_vec()),
-    ])
-    .await
-}
+use sirius_testkit::cdn::cdn_fixture;
 
 #[tokio::test]
 async fn the_updater_installs_what_its_source_announces_and_wakes_the_publishers() {
     let root = tempfile::tempdir().unwrap();
     let cdn = cdn().await;
-    let target = announced(&cdn, Some("fixture-cdn-secret"));
+    let target = MasterTarget {
+        resource_version: Some("1.3.1".into()),
+        ..with_password(&cdn.url)
+    };
     let (updater, hub) = updater(
-        &remote_master_config(&cdn, root.path()),
+        update_settings(&cdn.url, root.path()),
         vec![Ok(target.clone()), Ok(target.clone()), Ok(target)],
     );
     let updated = updater.update_once().await.unwrap();
@@ -82,12 +39,12 @@ async fn maintenance_is_told_apart_but_the_status_text_stays() {
     let root = tempfile::tempdir().unwrap();
     let cdn = cdn_fixture(vec![]).await;
     let (updater, hub) = updater(
-        &remote_master_config(&cdn, root.path()),
+        update_settings(&cdn.url, root.path()),
         vec![
             Err(TargetError::Maintenance),
             Err(TargetError::Unavailable),
             // Announced, but without a password for its CDN.
-            Ok(announced(&cdn, None)),
+            Ok(announced(&cdn.url, None)),
         ],
     );
     for maintenance in [true, false, false] {
@@ -109,16 +66,16 @@ async fn maintenance_is_told_apart_but_the_status_text_stays() {
 async fn an_anonymous_updater_takes_nothing_but_the_configured_root() {
     let root = tempfile::tempdir().unwrap();
     let cdn = cdn().await;
-    let target = announced(&cdn, None);
+    let target = announced(&cdn.url, None);
     let elsewhere = MasterTarget {
         root: "https://elsewhere.example".into(),
         ..target.clone()
     };
     let (updater, _) = updater(
-        &global_master_config(Region::En, &cdn.url, root.path()),
+        anonymous_update_settings(&cdn.url, root.path()),
         vec![
             Ok(elsewhere),
-            Ok(announced(&cdn, Some("unexpected-password"))),
+            Ok(announced(&cdn.url, Some("unexpected-password"))),
             Ok(target.clone()),
             Ok(target),
         ],
@@ -140,13 +97,16 @@ async fn an_anonymous_updater_takes_nothing_but_the_configured_root() {
 async fn an_announcement_that_changes_during_the_download_is_not_installed() {
     let root = tempfile::tempdir().unwrap();
     let cdn = cdn().await;
-    let target = announced(&cdn, Some("fixture-cdn-secret"));
+    let target = MasterTarget {
+        resource_version: Some("1.3.1".into()),
+        ..with_password(&cdn.url)
+    };
     let newer = MasterTarget {
         resource_version: Some("1.3.2".into()),
         ..target.clone()
     };
     let (updater, hub) = updater(
-        &remote_master_config(&cdn, root.path()),
+        update_settings(&cdn.url, root.path()),
         vec![Ok(target), Ok(newer)],
     );
     assert!(matches!(

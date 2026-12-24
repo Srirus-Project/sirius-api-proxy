@@ -1,14 +1,15 @@
-//! The CDN updater: download, verification, installation and pruning.
+//! The CDN updater with the game client of a region: which answers of the game it follows, and what
+//! each of the two servers sees. The updater alone is tested in its crate.
 
 use crate::tests::support::{
     api_region, cdn_fixture, cdn_reply, fixture, framed, global_master_config,
-    global_version_reply, grpc_reply, master_fixture, master_snapshot_directories, master_updater,
-    message, paths, regional_config, registry_scope, remote_master_config, remote_master_manifest,
+    global_version_reply, grpc_reply, master_fixture, master_updater, message, paths,
+    regional_config, registry_scope, remote_master_config, remote_master_manifest,
     wait_for_requests, Reply,
 };
 use serde_json::{json, Value};
 use sirius_core::rpc::{ANNOUNCEMENTS, VERSION};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 #[tokio::test]
 async fn remote_master_flow_downloads_verifies_publishes_and_skips_unchanged_version() {
@@ -198,77 +199,6 @@ async fn a_call_that_fails_beside_version_does_not_fail_the_update() {
 }
 
 #[tokio::test]
-async fn remote_master_deadline_releases_writer_and_never_publishes() {
-    use crate::master_update::{MasterUpdater, UpdateError};
-    let root = tempfile::tempdir().unwrap();
-    let mut delayed = cdn_reply(remote_master_manifest());
-    delayed.delay = Duration::from_secs(1);
-    let cdn = cdn_fixture(vec![delayed]).await;
-    let game = fixture(vec![Reply::version()]).await;
-    let cfg = remote_master_config(&cdn, root.path());
-    let c = api_region(&game, cfg.clone());
-    let mut updater = master_updater(&cfg, &c).unwrap();
-    MasterUpdater::test_timing(
-        &mut updater,
-        Duration::from_millis(100),
-        Duration::from_secs(60),
-    );
-    assert!(matches!(
-        updater.update_once().await,
-        Err(UpdateError::Timeout)
-    ));
-    assert!(!root.path().join("CURRENT").exists());
-    assert_eq!(c.hub().update_status()["status"], "failed");
-    assert!(crate::master::WriterLock::acquire(root.path()).is_ok());
-}
-
-#[tokio::test]
-async fn remote_master_repairs_missing_table_in_matching_version() {
-    let root = tempfile::tempdir().unwrap();
-    let input = tempfile::tempdir().unwrap();
-    let (_, decoder, bytes) = master_fixture();
-    std::fs::write(
-        input.path().join("MasterManifest.json"),
-        remote_master_manifest(),
-    )
-    .unwrap();
-    std::fs::write(input.path().join("MasterFixture.bin"), bytes).unwrap();
-    let original = crate::master::import_directory(input.path(), root.path(), &decoder).unwrap();
-    std::fs::remove_file(
-        root.path()
-            .join(&original.snapshot)
-            .join("MasterFixture.json"),
-    )
-    .unwrap();
-    let cdn = cdn_fixture(vec![
-        cdn_reply(remote_master_manifest()),
-        cdn_reply(bytes.to_vec()),
-    ])
-    .await;
-    let game = fixture(vec![Reply::version(), Reply::version()]).await;
-    let cfg = remote_master_config(&cdn, root.path());
-    let c = api_region(&game, cfg.clone());
-    let result = master_updater(&cfg, &c)
-        .unwrap()
-        .update_once()
-        .await
-        .unwrap();
-    assert_eq!(result["action"], "updated");
-    assert_ne!(result["receipt"]["snapshot"], original.snapshot);
-    let status = crate::master::read_current(root.path(), None).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&status.bytes).unwrap()["source"],
-        "remote"
-    );
-    assert_eq!(
-        crate::master::read_current(root.path(), Some("MasterFixture"))
-            .unwrap()
-            .bytes,
-        include_bytes!("../../../tests/fixtures/master-synthetic.json")
-    );
-}
-
-#[tokio::test]
 async fn master_update_records_asset_version_from_the_same_version_observation() {
     use crate::master_registry as registry;
     let asset = |version: &str| {
@@ -404,62 +334,57 @@ async fn jp_master_download_still_requires_its_credential_and_global_ignores_ann
 }
 
 #[tokio::test]
-async fn master_updater_prunes_after_settled_result_including_unchanged_cycles() {
-    use crate::master_registry::Retention;
-    let root = tempfile::tempdir().unwrap();
-    let input = tempfile::tempdir().unwrap();
-    let (mut manifest, decoder, bytes) = master_fixture();
-    std::fs::write(input.path().join("MasterFixture.bin"), bytes).unwrap();
-    let mut install = |version: &str| {
-        manifest.version = version.into();
-        std::fs::write(
-            input.path().join("MasterManifest.json"),
-            serde_json::to_vec(&manifest).unwrap(),
-        )
-        .unwrap();
-        crate::master::import_directory(input.path(), root.path(), &decoder).unwrap();
-    };
-    install("fixture-v1");
-    install("fixture-v2");
-    let cdn = cdn_fixture(vec![
-        cdn_reply(remote_master_manifest()),
-        cdn_reply(master_fixture().2.to_vec()),
-    ])
-    .await;
-    let game = fixture(vec![
-        Reply::version(),
-        Reply::version(),
-        Reply::version(),
-        Reply::version(),
-    ])
-    .await;
-    let mut cfg = remote_master_config(&cdn, root.path());
-    cfg.master_retention = Some(Retention { keep_snapshots: 2 });
-    let c = api_region(&game, cfg.clone());
-    let updater = master_updater(&cfg, &c).unwrap();
-    let result = updater.update_once().await.unwrap();
-    assert_eq!(result["action"], "updated");
-    assert_eq!(result["pruned_snapshots"], 1);
-    let status = c.hub().update_status();
-    assert_eq!(status["status"], "ready");
-    assert_eq!(status["result"]["pruned_snapshots"], 1);
-    assert_eq!(master_snapshot_directories(root.path()).len(), 2);
-    // Identical content installed locally twice more: an unchanged cycle converges too.
-    install("master-fixture");
-    install("master-fixture");
-    let result = updater.update_once().await.unwrap();
-    assert_eq!(result["action"], "unchanged");
-    assert_eq!(result["pruned_snapshots"], 2);
-    assert_eq!(master_snapshot_directories(root.path()).len(), 2);
-    // Without retention the result shape is that of 1.2.x.
-    let mut plain = cfg.clone();
-    plain.master_retention = None;
-    let result = master_updater(&plain, &c)
-        .unwrap()
-        .update_once()
-        .await
-        .unwrap();
-    assert_eq!(result["action"], "unchanged");
-    assert!(result.get("pruned_snapshots").is_none());
-    assert_eq!(c.hub().update_status()["status"], "ready");
+async fn master_proxy_is_independent_of_game_transport_and_never_falls_back() {
+    for reject in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let direct = cdn_fixture(vec![]).await;
+        let replies = if reject {
+            let mut reply = cdn_reply(vec![]);
+            reply.http_status = 407;
+            vec![reply]
+        } else {
+            vec![
+                cdn_reply(remote_master_manifest()),
+                cdn_reply(master_fixture().2.to_vec()),
+            ]
+        };
+        // An HTTP forward-proxy fixture answers absolute-form requests itself.
+        let proxy = cdn_fixture(replies).await;
+        let game = fixture(vec![Reply::version(), Reply::version()]).await;
+        let mut cfg = remote_master_config(&direct, root.path());
+        let url_env = format!("MASTER_PROXY_URL_{}", uuid::Uuid::new_v4().simple());
+        let auth_env = format!("MASTER_PROXY_AUTH_{}", uuid::Uuid::new_v4().simple());
+        std::env::set_var(&url_env, &proxy.url);
+        std::env::set_var(&auth_env, "Bearer proxy-only");
+        let network = &mut cfg.master_update.as_mut().unwrap().network;
+        network.proxy_url_env = Some(url_env.clone());
+        network.proxy_authorization_env = Some(auth_env.clone());
+        network.attempts = 3;
+        let result = master_updater(&cfg, &api_region(&game, cfg.clone()))
+            .unwrap()
+            .update_once()
+            .await;
+        assert_eq!(result.is_ok(), !reject);
+        assert!(direct.received.lock().unwrap().is_empty());
+        for (_, headers, _) in proxy.received.lock().unwrap().iter() {
+            assert_eq!(headers["proxy-authorization"], "Bearer proxy-only");
+            assert_eq!(
+                headers["authorization"],
+                "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtY2RuLXNlY3JldA=="
+            );
+            assert!(
+                !headers.contains_key("x-player-id")
+                    && !headers.contains_key("x-player-credential")
+            );
+        }
+        for (_, headers, _) in game.received.lock().unwrap().iter() {
+            assert!(!headers.contains_key("proxy-authorization"));
+        }
+        assert_eq!(
+            proxy.received.lock().unwrap().len(),
+            if reject { 1 } else { 2 }
+        );
+        std::env::remove_var(url_env);
+        std::env::remove_var(auth_env);
+    }
 }

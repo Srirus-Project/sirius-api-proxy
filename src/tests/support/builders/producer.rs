@@ -13,7 +13,7 @@ use crate::{
 #[cfg(unix)]
 use serde_json::Value;
 use sirius_core::scope::Scope;
-use sirius_master_pipeline::hub::PublicationHub;
+use sirius_master_pipeline::{fixtures, hub::PublicationHub};
 use sirius_testkit::{
     env::{master_key_env, TempEnv},
     postgres,
@@ -77,15 +77,8 @@ pub(crate) fn remote_master_config_at(root: &str, directory: &std::path::Path) -
     cfg.default_cdn_root = root.into();
     cfg.cdn_credential_env = BTreeMap::from([(root.into(), reference)]);
     cfg.master_directory = Some(directory.into());
-    let (key_hex_env, iv_hex_env) = master_key_env();
-    cfg.master_update = Some(crate::master_update::MasterUpdateConfig {
-        network: Default::default(),
-        cdn_authorization: Default::default(),
-        username_env: Some(TempEnv::new("SIRIUS_UPDATE_USER", "fixture-user").keep()),
-        key_hex_env,
-        iv_hex_env,
-        interval_seconds: 60,
-    });
+    let user = TempEnv::new("SIRIUS_UPDATE_USER", "fixture-user").keep();
+    cfg.master_update = Some(fixtures::update_policy(Some(user), master_key_env()));
     cfg
 }
 
@@ -171,15 +164,7 @@ pub(crate) fn global_master_config(
     cfg.default_cdn_root = cdn_root.into();
     cfg.cdn_credential_env = BTreeMap::new();
     cfg.master_directory = Some(directory.into());
-    let (key_hex_env, iv_hex_env) = master_key_env();
-    cfg.master_update = Some(crate::master_update::MasterUpdateConfig {
-        network: Default::default(),
-        cdn_authorization: sirius_net::authorization::CdnAuthorization::None,
-        username_env: None,
-        key_hex_env,
-        iv_hex_env,
-        interval_seconds: 60,
-    });
+    cfg.master_update = Some(fixtures::update_policy(None, master_key_env()));
     cfg
 }
 
