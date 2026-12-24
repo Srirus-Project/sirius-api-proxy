@@ -5,8 +5,8 @@
 //! Without a recorder all of this does nothing.
 
 use crate::{
-    control::EntryCounts,
     failure::{FailureCode, OTHER},
+    progress::{Cycle, EntryCounts},
 };
 use metrics::{
     counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram, Counter,
@@ -25,27 +25,6 @@ const FAILURES: &str = "sirius_asset_dispatch_failures_total";
 const LAST_SUCCESS: &str = "sirius_asset_dispatch_last_success_timestamp_seconds";
 const ENTRIES: &str = "sirius_asset_dispatch_entries";
 const FAILED_ENTRIES: &str = "sirius_asset_dispatch_failed_entries";
-
-/// How a cycle of the worker ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cycle {
-    /// The game was observed, and every updater that was asked has answered.
-    Completed,
-    /// The same without an observation, because the game is under maintenance.
-    Maintenance,
-    /// There was at least one [`Meter::failure`].
-    Failed,
-}
-impl Cycle {
-    const ALL: [Self; 3] = [Self::Completed, Self::Maintenance, Self::Failed];
-    fn name(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Maintenance => "maintenance",
-            Self::Failed => "failed",
-        }
-    }
-}
 
 /// Writes what the worker of one region does.
 #[derive(Clone, Copy)]

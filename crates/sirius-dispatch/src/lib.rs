@@ -18,6 +18,7 @@ pub mod jobs;
 pub mod metrics;
 mod names;
 pub mod outbox;
+mod progress;
 pub mod source;
 #[cfg(test)]
 mod tests;

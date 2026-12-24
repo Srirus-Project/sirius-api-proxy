@@ -1,8 +1,8 @@
 //! The document of `GET .../asset-dispatch/status`.
 use crate::{
     failure::{FailureCode, OTHER},
-    metrics::Cycle,
     outbox::{Outbox, State},
+    progress::{EntryCounts, Progress},
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -32,31 +32,6 @@ pub struct DispatchStatus {
     #[serde(skip)]
     pub progress: Progress,
 }
-/// How far the worker has come, for whoever must not see a delivery.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Progress {
-    /// Failed cycles since the last completed one. A cycle during a maintenance of the game counts as
-    /// neither of them.
-    pub consecutive_failures: u32,
-    pub last_success_at: Option<DateTime<Utc>>,
-    /// The targets that do not get what the game has now before an operator helps. Older deliveries
-    /// that failed do not count.
-    pub given_up: usize,
-}
-impl Progress {
-    pub(crate) fn settle(&mut self, outcome: Cycle) {
-        match outcome {
-            Cycle::Completed => {
-                self.consecutive_failures = 0;
-                self.last_success_at = Some(Utc::now());
-            }
-            Cycle::Failed => {
-                self.consecutive_failures = self.consecutive_failures.saturating_add(1)
-            }
-            Cycle::Maintenance => {}
-        }
-    }
-}
 #[derive(Clone, Serialize)]
 pub struct ObservationStatus {
     pub at: DateTime<Utc>,
@@ -73,19 +48,6 @@ pub struct ReconcileStatus {
     pub result: &'static str,
     pub batch: usize,
     pub transport_errors: usize,
-}
-/// Working ledger only, like the list's `total`; archived completions are excluded.
-#[derive(Clone, Default, Serialize)]
-pub struct EntryCounts {
-    pub total: usize,
-    pub capacity: usize,
-    pub pending: usize,
-    pub sending: usize,
-    pub submitted: usize,
-    pub completed: usize,
-    pub failed: usize,
-    /// Pending entries the updater refused as busy since this process started.
-    pub busy_retrying: usize,
 }
 impl DispatchStatus {
     pub fn pending(outbox: &Outbox, capacity: usize) -> Self {

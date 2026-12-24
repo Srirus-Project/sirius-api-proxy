@@ -8,8 +8,9 @@ mod status;
 #[cfg(any(test, feature = "test-support"))]
 pub use command::{channel, handle};
 pub(crate) use status::{summarize, SHUTDOWN};
-pub use status::{DispatchStatus, EntryCounts, ObservationStatus, Progress, ReconcileStatus};
+pub use status::{DispatchStatus, ObservationStatus, ReconcileStatus};
 
+pub use crate::progress::{EntryCounts, Progress};
 use crate::{
     names::canonical_uuid,
     outbox::{self, valid_key, Entry, Outbox},

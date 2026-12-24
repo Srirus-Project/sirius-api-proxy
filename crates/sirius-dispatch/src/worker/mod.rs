@@ -15,8 +15,9 @@ use crate::{
     },
     failure::FailureCode,
     jobs,
-    metrics::{Cycle, Meter},
+    metrics::Meter,
     outbox::{self, Entry, Identity, Outbox},
+    progress::Cycle,
     source::SnapshotSource,
 };
 use observe::Observed;
