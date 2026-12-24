@@ -108,10 +108,7 @@ async fn master_database_migration_atomic_order_retention_replay_and_conflict() 
     use crate::{master, master_database as db, master_registry as registry};
     use sqlx::{Connection, Row};
     let mut cfg = master_database_config();
-    cfg.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    cfg.port = sirius_testkit::postgres::port();
     let mut scope = registry_scope();
     scope.environment = format!("migration-{}", uuid::Uuid::new_v4().simple());
     let key = serde_json::to_string(&scope).unwrap();
@@ -376,10 +373,7 @@ async fn master_database_migration_imports_retained_window() {
     use crate::{master_database as db, master_registry as registry};
     use sqlx::{Connection, Row};
     let mut cfg = master_database_config();
-    cfg.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    cfg.port = sirius_testkit::postgres::port();
     cfg.keep_snapshots = 10;
     let mut scope = registry_scope();
     scope.environment = format!("retention-{}", uuid::Uuid::new_v4().simple());

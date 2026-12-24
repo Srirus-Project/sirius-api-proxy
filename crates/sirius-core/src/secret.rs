@@ -27,24 +27,25 @@ pub fn token_matches(presented: &str, configured: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sirius_testkit::env::TempEnv;
 
     #[test]
     fn secrets_come_from_usable_environment_variables_only() {
-        let read = |name: &str, value: &str| {
-            std::env::set_var(name, value);
-            secret(name)
-        };
-        assert_eq!(read("SIRIUS_CORE_SECRET_A", "value").unwrap(), "value");
-        for (name, value) in [
-            ("SIRIUS_CORE_SECRET_B", ""),
-            ("SIRIUS_CORE_SECRET_C", "line\nbreak"),
-        ] {
-            let error = read(name, value).unwrap_err().to_string();
+        let variable = TempEnv::new("SIRIUS_CORE_SECRET", "value");
+        assert_eq!(secret(variable.name()).unwrap(), "value");
+        for value in ["", "line\nbreak"] {
+            variable.set(value);
+            let error = secret(variable.name()).unwrap_err().to_string();
             assert!(error.contains("empty or invalid"), "{error}");
-            assert!(!error.contains(name) && !error.contains("line"), "{error}");
+            assert!(
+                !error.contains(variable.name()) && !error.contains("line"),
+                "{error}"
+            );
         }
+        let unset = variable.name().to_owned();
+        drop(variable);
         assert!(matches!(
-            secret("SIRIUS_CORE_SECRET_UNSET"),
+            secret(&unset),
             Err(AppError::Config("missing secret environment variable"))
         ));
     }

@@ -42,10 +42,7 @@ async fn master_database_worker_start_wake_retry_auth_and_shutdown() {
     let mut cfg = regional_config(crate::region::Region::Jp);
     cfg.master_directory = Some(source.clone());
     let mut connection = master_database_config();
-    connection.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    connection.port = sirius_testkit::postgres::port();
     cfg.master_database = Some(worker::Config {
         connection: connection.clone(),
         interval_seconds: 10,
@@ -229,10 +226,7 @@ async fn master_database_read_http_integrity_retention_history_and_scope() {
     cfg.environment = format!("reader-{}", uuid::Uuid::new_v4().simple());
     cfg.master_directory = Some(source.clone());
     let mut connection = master_database_config();
-    connection.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    connection.port = sirius_testkit::postgres::port();
     cfg.master_database = Some(crate::master_database_worker::Config {
         connection: connection.clone(),
         interval_seconds: 86400,

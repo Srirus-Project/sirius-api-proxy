@@ -196,10 +196,7 @@ async fn standalone_registry_owner_database_failure_retry_and_canceled_publish()
     let mut cfg = registry_owner_config(origin, output.clone());
     cfg.scope = upstream.scope.clone();
     let mut database = master_database_config();
-    database.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    database.port = sirius_testkit::postgres::port();
     cfg.backend = service::Backend::Postgres {
         connection: database.clone(),
     };
@@ -460,10 +457,7 @@ async fn registry_local_publication_database_without_source_deduplicates() {
     let mut cfg = registry_owner_config("http://127.0.0.1:1".into(), source.clone());
     cfg.scope.environment = format!("local-publisher-{}", uuid::Uuid::new_v4().simple());
     let mut database = master_database_config();
-    database.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    database.port = sirius_testkit::postgres::port();
     cfg.backend = service::Backend::Postgres {
         connection: database.clone(),
     };

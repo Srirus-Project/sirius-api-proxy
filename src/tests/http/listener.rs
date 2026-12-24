@@ -2,6 +2,7 @@
 
 use super::AccessRecord;
 use crate::tests::support::{access_log_config, listener_tls_config};
+use sirius_testkit::tls::{LISTENER_CERT, OTHER_LISTENER_CERT};
 use std::time::Duration;
 
 #[test]
@@ -12,17 +13,9 @@ fn listener_tls_rejects_invalid_mismatched_oversized_and_unsafe_key_files() {
     cfg.handshake_timeout_ms = 0;
     assert!(cfg.load().is_err());
     cfg.handshake_timeout_ms = 100;
-    std::fs::write(
-        &cfg.certificate_file,
-        include_bytes!("../../../tests/fixtures/listener-other-cert.pem"),
-    )
-    .unwrap();
+    std::fs::write(&cfg.certificate_file, OTHER_LISTENER_CERT).unwrap();
     assert!(cfg.load().is_err()); // Valid PEM, but its public key does not match.
-    std::fs::write(
-        &cfg.certificate_file,
-        include_bytes!("../../../tests/fixtures/listener-cert.pem"),
-    )
-    .unwrap();
+    std::fs::write(&cfg.certificate_file, LISTENER_CERT).unwrap();
     std::fs::write(&cfg.private_key_file, b"invalid private key").unwrap();
     let error = cfg.load().err().unwrap().to_string();
     assert!(
@@ -102,9 +95,7 @@ async fn https_listener_preserves_auth_http2_peer_address_and_graceful_shutdown(
     let task = tokio::spawn(crate::server::serve(listener, router, Some(tls), async {
         let _ = signal.await;
     }));
-    let certificate =
-        reqwest::Certificate::from_pem(include_bytes!("../../../tests/fixtures/listener-cert.pem"))
-            .unwrap();
+    let certificate = reqwest::Certificate::from_pem(LISTENER_CERT).unwrap();
     let client = reqwest::Client::builder()
         .no_proxy()
         .tls_certs_only([certificate])

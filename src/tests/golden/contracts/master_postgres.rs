@@ -15,10 +15,7 @@ const RECORD: &str = "master-routes-postgres.json";
 
 pub(super) fn test_database() -> db::Config {
     let mut connection = master_database_config();
-    connection.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    connection.port = sirius_testkit::postgres::port();
     connection
 }
 /// Migrates the store into its own scope. The plan never changes, so a second run against the

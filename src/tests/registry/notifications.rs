@@ -173,10 +173,7 @@ async fn registry_notifications_never_announce_unpublished_database_content() {
     let mut cfg = registry_owner_config(origin, output.clone());
     cfg.scope = upstream.scope.clone();
     let mut database = master_database_config();
-    database.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    database.port = sirius_testkit::postgres::port();
     cfg.backend = service::Backend::Postgres {
         connection: database.clone(),
     };

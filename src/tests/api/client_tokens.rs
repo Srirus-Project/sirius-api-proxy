@@ -121,10 +121,7 @@ async fn client_tokens_check_credentials_region_grants_and_cache_against_postgre
     let _guard = POSTGRES_TEST_LOCK.lock().await;
     use axum::body::Body;
     use sqlx::Connection;
-    let port: u16 = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    let port = sirius_testkit::postgres::port();
     let mut database = master_database_config();
     database.port = port;
     let mut conn = sqlx::PgConnection::connect_with(&database.options().unwrap())

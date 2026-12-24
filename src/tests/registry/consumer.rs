@@ -214,10 +214,7 @@ async fn standalone_registry_postgres_pinned_contract_consumer_and_outage() {
     use crate::{master_database as db, master_registry as registry, registry_service as service};
     use sqlx::Connection;
     let mut connection = master_database_config();
-    connection.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    connection.port = sirius_testkit::postgres::port();
     let (_root, _input, source, _) = registry_fixture();
     let mut cfg = standalone_registry_config(source.clone());
     cfg.scope.environment = format!("registry-{}", uuid::Uuid::new_v4().simple());

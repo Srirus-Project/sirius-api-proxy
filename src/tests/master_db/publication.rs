@@ -13,10 +13,7 @@ async fn master_database_postgres_atomic_history_retention_integrity_and_retry()
     use crate::{master, master_database as db, master_registry as registry};
     use sqlx::{Connection, Row};
     let mut cfg = master_database_config();
-    cfg.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    cfg.port = sirius_testkit::postgres::port();
     let mut scope = registry_scope();
     scope.environment = format!("fixture-{}", uuid::Uuid::new_v4().simple());
     let scope_key = serde_json::to_string(&scope).unwrap();
@@ -191,10 +188,7 @@ async fn master_database_postgres_atomic_history_retention_integrity_and_retry()
 
 fn master_database_test_config() -> crate::master_database::Config {
     let mut cfg = master_database_config();
-    cfg.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    cfg.port = sirius_testkit::postgres::port();
     cfg
 }
 

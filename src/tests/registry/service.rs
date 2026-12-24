@@ -101,10 +101,7 @@ async fn master_bundle_postgres_http_integrity_and_retention() {
     use sqlx::Connection;
     let mut connection = master_database_config();
     connection.keep_snapshots = 1;
-    connection.port = std::env::var("SIRIUS_TEST_POSTGRES_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
+    connection.port = sirius_testkit::postgres::port();
     let (_root, input, source, _) = registry_fixture();
     let mut cfg = standalone_registry_config(source.clone());
     cfg.scope.environment = format!("bundle-{}", uuid::Uuid::new_v4().simple());
