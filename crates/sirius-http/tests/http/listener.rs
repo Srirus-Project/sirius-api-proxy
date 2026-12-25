@@ -165,7 +165,10 @@ async fn https_listener_preserves_auth_http2_peer_address_and_graceful_shutdown(
             .unwrap(),
         0
     );
-    let request = client.get(format!("{url}/slow"));
+    // Windows takes two seconds to refuse the connection below, as long as this client waits otherwise.
+    let request = client
+        .get(format!("{url}/slow"))
+        .timeout(Duration::from_secs(30));
     let pending = tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() });
     tokio::time::timeout(Duration::from_secs(1), entered.acquire())
         .await

@@ -141,8 +141,9 @@ jobs:
       # Runners have PostgreSQL installed (PGBIN/PGDATA/PGROOT set), which must not be mistaken for
       # ambient libpq client configuration.
       # Not through test-gate.sh: a Windows checkout has CRLF line endings, which break the script.
+      # One run names every failure, because nobody has this system at hand.
       - name: Run tests
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
 
   docker:
     name: Docker image
