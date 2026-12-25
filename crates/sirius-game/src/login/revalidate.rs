@@ -1,12 +1,11 @@
 //! The SDK side of a login: the client for it, `cache.login`, when it may be sent and what a refusal
 //! does to an account.
-use super::GlobalAccount;
+use super::Logins;
 use crate::{
-    accounts::Account,
-    client::GameClient,
+    accounts::{Account, GlobalAccount},
     metrics::{waiting, Lock},
     path::UpstreamAttempt,
-    path_health::{Outcome, PathHealth},
+    path_health::Outcome,
     settings::GameSettings,
     upstream::SdkLogin,
 };
@@ -53,8 +52,8 @@ pub(crate) fn sdk_client(
     .map_err(|_| AppError::Config("invalid Global SDK configuration"))
 }
 /// Proof that nobody else revalidates the SDK identity: no other region of this process, and no
-/// other process that shares the state directory. Only [`GlobalAccount::lock_revalidation`] makes
-/// one. It says nothing about the game session, so whoever has only this may not log in.
+/// other process that shares the state directory. Only [`Self::wait`] makes one. It says nothing
+/// about the game session, so whoever has only this may not log in.
 pub(crate) struct RevalidationGuard<'a> {
     global: &'a GlobalAccount,
     /// Released before the lock of this process, so that the next region finds it free. None
@@ -62,23 +61,24 @@ pub(crate) struct RevalidationGuard<'a> {
     _between_processes: Option<Exclusive>,
     _between_regions: tokio::sync::MutexGuard<'a, ()>,
 }
-impl GlobalAccount {
+impl<'a> RevalidationGuard<'a> {
     /// Waits until `deadline`. The SDK session then also knows what other processes wrote.
-    pub(crate) async fn lock_revalidation(
-        &self,
+    pub(crate) async fn wait(
+        global: &'a GlobalAccount,
         deadline: tokio::time::Instant,
-    ) -> Result<RevalidationGuard<'_>, AppError> {
-        let between_regions = tokio::time::timeout_at(deadline, self.sdk.login.lock())
+    ) -> Result<Self, AppError> {
+        let sdk = global.sdk();
+        let between_regions = tokio::time::timeout_at(deadline, sdk.turn())
             .await
             .map_err(|_| AppError::Timeout)?;
-        Ok(RevalidationGuard {
-            global: self,
-            _between_processes: self.sdk.exclusive(deadline).await?,
+        Ok(Self {
+            global,
+            _between_processes: sdk.exclusive(deadline).await?,
             _between_regions: between_regions,
         })
     }
 }
-impl GameClient {
+impl Logins {
     /// Disables an account whose SDK identity is under a refusal received earlier (possibly by
     /// another region or before a restart), without sending anything.
     pub(super) fn admit_identity(
@@ -112,44 +112,42 @@ impl GameClient {
         &self,
         account: &Account,
         global: &GlobalAccount,
-        sdk: &SdkClient,
         now: Instant,
         deadline: tokio::time::Instant,
     ) -> Result<(SdkAccount, u64), AppError> {
-        if let Some(shared) = global.sdk.reusable(Utc::now()) {
+        if let Some(shared) = global.sdk().reusable(Utc::now()) {
             global.state().attempted(now);
             return Ok(shared);
         }
         // One cache.login per identity at a time across regions (and processes sharing the state
         // directory); a waiter reuses the result instead of sending its own.
-        let seen = global.sdk.attempts();
+        let seen = global.sdk().attempts();
         let held = self.wait_for_identity(global, deadline).await?;
         self.admit_identity(account, global)?;
-        if let Some(shared) = global.sdk.reusable(Utc::now()) {
+        if let Some(shared) = global.sdk().reusable(Utc::now()) {
             global.state().attempted(now);
             return Ok(shared);
         }
         // A cache.login of another region completed and failed since this request began:
         // repeating it at once would only multiply SDK requests. The next request may try.
-        if global.sdk.attempts() != seen {
+        if global.sdk().attempts() != seen {
             return Err(AppError::UpstreamUnavailable);
         }
-        self.revalidate(SdkLogin::Call, account, &held, sdk, now, deadline)
+        self.revalidate(SdkLogin::Call, account, &held, now, deadline)
             .await
     }
     /// The SDK keepalive of one account: a `cache.login` when the last success of its identity is
     /// at least `global_login.sdk_keepalive_seconds` old. Returns whether one succeeded. It does
     /// not wait for the calls of the account, whose game session stays as it is.
     pub(crate) async fn revalidate_when_due(&self, account: &Account) -> bool {
-        let (Some(global), Some(sdk)) = (account.global(), &self.sdk) else {
+        let Some(global) = account.global() else {
             return false;
         };
         if account.is_disabled() || !global.keepalive_due() {
             return false;
         }
         let now = Instant::now();
-        let timeout = Duration::from_millis(global.config.sdk_timeout_ms * 2);
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now() + global.sdk_timeout() * 2;
         let Ok(held) = self.wait_for_identity(global, deadline).await else {
             return false;
         };
@@ -157,7 +155,7 @@ impl GameClient {
         if !global.keepalive_due() || global.next_login(now).is_some() {
             return false;
         }
-        self.revalidate(SdkLogin::Keepalive, account, &held, sdk, now, deadline)
+        self.revalidate(SdkLogin::Keepalive, account, &held, now, deadline)
             .await
             .is_ok()
     }
@@ -166,7 +164,7 @@ impl GameClient {
         global: &'a GlobalAccount,
         deadline: tokio::time::Instant,
     ) -> Result<RevalidationGuard<'a>, AppError> {
-        let taking = global.lock_revalidation(deadline);
+        let taking = RevalidationGuard::wait(global, deadline);
         waiting(self.settings.region, Lock::SdkLogin, taking).await
     }
     /// SDK `cache.login` of the identity that `held` locks; `account` is the one that asks for it.
@@ -176,25 +174,21 @@ impl GameClient {
         purpose: SdkLogin,
         account: &Account,
         held: &RevalidationGuard<'_>,
-        sdk: &SdkClient,
         now: Instant,
         deadline: tokio::time::Instant,
     ) -> Result<(SdkAccount, u64), AppError> {
         let global = held.global;
         let region = self.settings.region.name();
-        let _sdk_ticket = self
-            .sdk_path
-            .as_ref()
-            .and_then(PathHealth::admit)
-            .ok_or(AppError::UpstreamUnavailable)?;
+        let _sdk_ticket = self.paths.admit_sdk()?;
         global.state().attempted(now);
-        let session = &global.sdk;
-        let identity = &global.identity;
+        let session = global.sdk();
+        let identity = global.identity();
         let base = session.base().unwrap_or_else(|| identity.sdk.clone());
-        let mut attempt = UpstreamAttempt::sdk(self, purpose, deadline);
-        let outcome = tokio::time::timeout_at(deadline, sdk.cache_login(&identity.device, &base))
-            .await
-            .unwrap_or(Err(SdkError::Transport));
+        let mut attempt = UpstreamAttempt::sdk(&self.paths, purpose, deadline);
+        let outcome =
+            tokio::time::timeout_at(deadline, self.sdk.cache_login(&identity.device, &base))
+                .await
+                .unwrap_or(Err(SdkError::Transport));
         session.completed();
         attempt.over(match &outcome {
             Err(error) if error.transient() => Some(Outcome::Fault(error.code())),
@@ -264,19 +258,19 @@ mod tests {
         for directory in [None, Some(state.as_path())] {
             let ours = process(directory);
             let theirs = process(directory);
-            let held = ours[0].lock_revalidation(soon()).await.unwrap();
+            let held = RevalidationGuard::wait(&ours[0], soon()).await.unwrap();
             assert_eq!(held._between_processes.is_some(), directory.is_some());
-            let refused = ours[1].lock_revalidation(soon()).await;
+            let refused = RevalidationGuard::wait(&ours[1], soon()).await;
             assert!(matches!(refused, Err(AppError::Timeout)));
             // Processes know of each other through the state directory only.
-            let other = theirs[0].lock_revalidation(soon()).await;
+            let other = RevalidationGuard::wait(&theirs[0], soon()).await;
             match directory {
                 None => drop(other.unwrap()),
                 Some(_) => assert!(matches!(other, Err(AppError::Timeout))),
             }
             drop(held);
-            drop(ours[1].lock_revalidation(soon()).await.unwrap());
-            drop(theirs[0].lock_revalidation(soon()).await.unwrap());
+            drop(RevalidationGuard::wait(&ours[1], soon()).await.unwrap());
+            drop(RevalidationGuard::wait(&theirs[0], soon()).await.unwrap());
         }
     }
 }

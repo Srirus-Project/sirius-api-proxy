@@ -39,8 +39,8 @@ impl State {
 /// One SDK identity's session, shared by the accounts of every region that use it.
 pub struct SdkSession {
     file: Option<SessionFile>,
-    /// Serializes `cache.login` of this identity across regions; a waiter reuses the result.
-    pub login: tokio::sync::Mutex<()>,
+    /// See [`Self::turn`].
+    login: tokio::sync::Mutex<()>,
     /// `cache.login` requests completed (whatever the outcome) in this process.
     attempts: AtomicU64,
     /// Successful `cache.login` requests in this process.
@@ -143,6 +143,10 @@ impl SdkSession {
             at: Utc::now(),
         });
         self.persist(&mut s);
+    }
+    /// Serializes `cache.login` of this identity across regions; a waiter reuses the result.
+    pub async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.login.lock().await
     }
     /// Cross-process exclusion for one `cache.login` (with a state directory), waiting until
     /// `deadline`. Once held, the state is refreshed from the file, so a result another

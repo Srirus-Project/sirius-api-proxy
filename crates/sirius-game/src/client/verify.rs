@@ -1,5 +1,5 @@
 //! The login check of the command line.
-use crate::client::GameClient;
+use super::{calls::Call, GameClient};
 use serde_json::{json, Value};
 use sirius_core::{error::AppError, rpc::WHOAMI};
 use std::sync::Arc;
@@ -17,28 +17,17 @@ impl GameClient {
         if !self.settings.region.family().logs_in_through_sdk() {
             return Err(AppError::UnsupportedRegionOperation);
         }
-        let revalidations = self
-            .accounts
-            .lock()
-            .map_err(|_| AppError::AccountUnavailable)?
-            .find(name)
-            .and_then(|a| a.global().map(|g| g.sdk.revalidations()));
-        let identity = self
-            .call_selected(WHOAMI, json!({}), Some(name), None, None)
-            .await?;
-        let account = self
-            .accounts
-            .lock()
-            .map_err(|_| AppError::AccountUnavailable)?
-            .find(name)
-            .ok_or(AppError::NotFound)?;
+        let before = self.accounts.find(name)?;
+        let revalidations = before.and_then(|a| a.global().map(|g| g.sdk().revalidations()));
+        let identity = self.run_call(Call::as_account(name, WHOAMI)).await?;
+        let account = self.accounts.find(name)?.ok_or(AppError::NotFound)?;
         let global = account.global().ok_or(AppError::AccountUnavailable)?;
         let state = global.state();
         let session = state.session().ok_or(AppError::AccountUnavailable)?;
         let mut summary = json!({
             "region": self.settings.region,
             "account": name,
-            "sdk_cache_login": if Some(global.sdk.revalidations()) == revalidations { "reused" } else { "ok" },
+            "sdk_cache_login": if Some(global.sdk().revalidations()) == revalidations { "reused" } else { "ok" },
             "player_login": "ok",
             "credential_received": true,
             "new_player": session.is_new_user,

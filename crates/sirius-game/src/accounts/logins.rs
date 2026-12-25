@@ -20,7 +20,7 @@ pub(crate) struct Session {
 /// Login lifecycle of one Global account. Guarded by a std mutex that is never held across
 /// an await; logins themselves are serialized by the account's session lock.
 #[derive(Default)]
-pub(super) struct LoginState {
+pub(crate) struct LoginState {
     session: Option<Session>,
     /// Generation of the shared SDK session the last PlayerLogin used (see
     /// [`sirius_global_sdk::SdkSession::mark_stale`]).
@@ -36,7 +36,7 @@ pub(super) struct LoginState {
     concurrent_device: VecDeque<Instant>,
 }
 impl LoginState {
-    pub(super) fn session(&self) -> Option<&Session> {
+    pub(crate) fn session(&self) -> Option<&Session> {
         self.session.as_ref()
     }
     pub(super) fn sdk_generation(&self) -> u64 {
@@ -69,14 +69,14 @@ impl LoginState {
     }
 
     /// A login begins at `now`: it counts, whatever becomes of it.
-    pub(super) fn attempted(&mut self, now: Instant) {
+    pub(crate) fn attempted(&mut self, now: Instant) {
         self.attempts.push_back(now);
     }
     /// The PlayerLogin that follows uses the SDK session of this generation.
-    pub(super) fn sdk_ready(&mut self, generation: u64) {
+    pub(crate) fn sdk_ready(&mut self, generation: u64) {
         self.sdk_generation = generation;
     }
-    pub(super) fn logged_in(&mut self, session: Session) {
+    pub(crate) fn logged_in(&mut self, session: Session) {
         self.session = Some(session);
         self.last_login_at = Some(Utc::now());
     }
@@ -86,7 +86,7 @@ impl LoginState {
         self.last_error_code = None;
         self.last_sdk_code = None;
     }
-    pub(super) fn failed(&mut self, code: &str, sdk_code: Option<i64>) {
+    pub(crate) fn failed(&mut self, code: &str, sdk_code: Option<i64>) {
         self.last_error_code = Some(code.to_owned());
         self.last_sdk_code = sdk_code;
     }

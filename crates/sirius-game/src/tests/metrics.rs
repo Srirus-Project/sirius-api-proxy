@@ -1,6 +1,7 @@
 //! What the metrics tell about the game, the accounts and the waits of the calls.
 
 use crate::{
+    login::RevalidationGuard,
     metrics::{LOCK_WAIT, LOGIN_DURATION, REQUEST_DURATION},
     tests::support::{
         application_error_reply, client, config, empty_profile_reply, fixture, global,
@@ -155,26 +156,23 @@ async fn a_caller_counts_as_a_waiter_until_it_has_the_lock_or_gives_up() {
     let c = client(&f, cfg);
     c.call(VERSION, json!({})).await.unwrap();
 
-    let all = c.settings.upstream.max_inflight as u32;
-    let held = c.inflight.acquire_many(all).await.unwrap();
+    let held = c.test_admission().fill_for_test().await;
     gives_up(&metrics, "admission", profile_call(&c)).await;
     drop(held);
 
-    let all = c.anonymous_calls.available_permits() as u32;
-    let held = c.anonymous_calls.acquire_many(all).await.unwrap();
+    let held = c.test_admission().fill_anonymous_for_test().await;
     let list = json!({"selectedTab":0});
     let announcements = || c.call(ANNOUNCEMENTS, list.clone());
     gives_up(&metrics, "anonymous_slot", announcements()).await;
     drop(held);
 
-    let protocol = c.protocol.read().unwrap().clone();
-    let key = c.response_cache_key(&protocol, ANNOUNCEMENTS, &list, None);
-    let key = key.await.unwrap().unwrap();
-    let held = c.response_cache.fill_guard(&key).await;
+    let (protocol, responses) = (c.test_protocol().active().unwrap(), c.test_responses());
+    let key = responses.key(&protocol, ANNOUNCEMENTS, &list, None).await;
+    let held = responses.filling(&key.unwrap().unwrap()).await;
     gives_up(&metrics, "cache_fill", announcements()).await;
     drop(held);
 
-    let account = c.accounts.lock().unwrap().find("one").unwrap();
+    let account = c.test_account("one");
     let held = account.lock_session().await;
     gives_up(&metrics, "account", profile_call(&c)).await;
     drop(held);
@@ -183,9 +181,9 @@ async fn a_caller_counts_as_a_waiter_until_it_has_the_lock_or_gives_up() {
 
     let e = global::env(Region::En).await;
     let c = GameClient::for_test(e.cfg.clone());
-    let account = c.accounts.lock().unwrap().find("en-guest").unwrap();
+    let account = c.test_account("en-guest");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    let held = account.global().unwrap().lock_revalidation(deadline).await;
+    let held = RevalidationGuard::wait(account.global().unwrap(), deadline).await;
     gives_up(&metrics, "sdk_login", c.call(PLAYER_DATA, json!({}))).await;
     drop(held);
     assert_eq!(e.sdk.count(sirius_global_sdk::CACHE_LOGIN), 0);
@@ -232,11 +230,11 @@ async fn the_states_of_accounts_and_paths_are_those_of_the_scrape() {
     let accounts = "sirius_game_accounts";
     let c = client(&fixture(vec![]).await, pool_config());
     assert_eq!(scraped(&c, &metrics, accounts), ["state=ready 2"]);
-    let pool = || c.accounts.lock().unwrap();
-    pool().cool_down_all_for_test(Duration::from_millis(400));
+    let accounts_of_region = c.test_accounts();
+    accounts_of_region.cool_down_for_test(Duration::from_millis(400));
     // Longer, but not a suspension of its own.
-    pool().cool_down_all_for_test(Duration::from_millis(500));
-    pool().find("one").unwrap().disable();
+    accounts_of_region.cool_down_for_test(Duration::from_millis(500));
+    c.test_account("one").disable();
     assert_eq!(
         scraped(&c, &metrics, accounts),
         ["state=cooling 1", "state=disabled 1"]

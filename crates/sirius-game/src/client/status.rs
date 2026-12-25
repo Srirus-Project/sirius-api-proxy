@@ -1,15 +1,11 @@
 //! What a client tells about itself: its protocol bundle, its last observation and its accounts.
-use crate::{
-    client::GameClient,
-    metrics,
-    upstream::{Phase, Upstream},
-    verdict::AccountState,
-};
+use super::GameClient;
+use crate::{metrics, upstream::Upstream, verdict::AccountState};
 use chrono::{DateTime, Utc};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sirius_core::error::AppError;
 use sirius_internal::observation::Observation;
-use sirius_protocol::ProtocolStatus;
+use sirius_protocol::{ProtocolStatus, Unknowns};
 
 /// Whether the game can be used, and what is in the way. Unlike the documents below it names nobody.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,22 +27,16 @@ pub struct Health {
 
 impl GameClient {
     pub fn protocol_status(&self) -> Result<ProtocolStatus, AppError> {
-        Ok(self
-            .protocol
-            .read()
-            .map_err(|_| AppError::ProtocolDefinition)?
-            .status
-            .clone())
+        self.protocol.status()
     }
     pub async fn observation(&self) -> Observation {
         self.state.lock().await.observation()
     }
     pub async fn health(&self) -> Health {
         let suspended = |account: &AccountState| matches!(account, AccountState::Suspended(_));
-        let accounts = self.accounts.lock().map(|pool| pool.states()).ok();
+        let accounts = self.accounts.states().ok();
         // Nobody can use the accounts when their lock is broken.
         let no_account = accounts.is_none_or(|all| !all.is_empty() && all.iter().all(suspended));
-        let open = |phase| phase != Phase::Closed;
         let state = self.state.lock().await;
         let last_success_at = state.succeeded_at();
         Health {
@@ -55,37 +45,27 @@ impl GameClient {
             maintenance: state.maintenance(),
             client_outdated: state.version().client_outdated(),
             no_account,
-            game_path_open: open(self.path.phase()),
-            sdk_path_open: self.sdk_path.as_ref().is_some_and(|sdk| open(sdk.phase())),
-            cdn_credential_unapproved: !self.cdn_secrets.is_empty() && state.cdn_unapproved(),
+            game_path_open: self.paths.is_open(Upstream::Game),
+            sdk_path_open: self.paths.is_open(Upstream::Sdk),
+            cdn_credential_unapproved: state.cdn_unapproved(),
         }
     }
     pub fn account_status(&self) -> Result<Value, AppError> {
-        let mut status = {
-            let pool = self
-                .accounts
-                .lock()
-                .map_err(|_| AppError::AccountUnavailable)?;
-            json!({"generation": pool.generation, "accounts": pool.status()})
-        };
-        status["path"] = self.path.status();
-        if let Some(sdk) = &self.sdk_path {
-            status["sdk_path"] = sdk.status();
-        }
-        Ok(status)
+        self.paths.status()
+    }
+    /// What the answers have contained since the active bundle was loaded and it does not define.
+    /// Nothing means that nothing was seen, not that the bundle is as new as the game.
+    pub async fn unknown_definitions(&self) -> Unknowns {
+        self.state.lock().await.findings().unknown().clone()
     }
     /// Writes the metrics that change without an event, such as the end of a cooldown. To be called
     /// before each scrape.
     pub fn record_metrics(&self) {
-        let region = self.settings.region;
-        let accounts = self.accounts.lock().map(|pool| pool.states());
+        let accounts = self.accounts.states();
         // A region without accounts has no state of them to show.
         if let Some(accounts) = accounts.ok().filter(|accounts| !accounts.is_empty()) {
-            metrics::accounts(region, &accounts);
+            metrics::accounts(self.settings.region, &accounts);
         }
-        metrics::path(region, Upstream::Game, self.path.phase());
-        if let Some(sdk) = &self.sdk_path {
-            metrics::path(region, Upstream::Sdk, sdk.phase());
-        }
+        self.paths.record_metrics();
     }
 }

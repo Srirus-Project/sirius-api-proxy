@@ -1,8 +1,8 @@
 //! Where the game credential of an account comes from. The configuration allows one kind of account
 //! per region, and this is the only place that tells them apart: everybody else asks the account.
+use super::global::{GlobalAccount, LoginStatus};
 use crate::{
     codes::{version_signal, UNDER_MAINTENANCE},
-    login::{GlobalAccount, LoginStatus},
     player::{sendable, Auth},
     settings::{AccountConfig, GameSettings, PoolPolicy},
     verdict::Verdict,

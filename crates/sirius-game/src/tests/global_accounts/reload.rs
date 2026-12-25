@@ -14,7 +14,7 @@ use sirius_core::{
     region::Region,
     rpc::{PLAYER_DATA, PLAYER_LOGIN},
 };
-use sirius_global_sdk::{Identity, CACHE_LOGIN};
+use sirius_global_sdk::CACHE_LOGIN;
 use std::{path::Path, sync::Arc};
 
 /// Changes a value of an identity file, or adds it.
@@ -131,7 +131,7 @@ async fn an_account_that_was_turned_away_logs_in_anew_after_a_reload() {
         e.script.call_errors.lock().unwrap().push_back(refusal);
         assert!(read(&c).await.is_err());
         assert_eq!(status(&c)["disabled"], true);
-        let account = c.accounts.lock().unwrap().find("en-guest").unwrap();
+        let account = c.test_account("en-guest");
         assert_eq!(account.auth().is_some(), kept);
         c.reload_accounts().await.unwrap();
         assert_eq!(status(&c)["session_state"], "relogin_pending");
@@ -142,8 +142,8 @@ async fn an_account_that_was_turned_away_logs_in_anew_after_a_reload() {
     let e = env(Region::En).await;
     let c = GameClient::for_test(e.cfg.clone());
     read(&c).await.unwrap();
-    let identity = Identity::load(identity_path(&e)).unwrap();
-    c.sdk_sessions.session(&identity.sdk).refused(900_200);
+    let guest = c.test_account("en-guest");
+    guest.global().unwrap().sdk().refused(900_200);
     assert_eq!(status(&c)["disabled"], false);
     c.reload_accounts().await.unwrap();
     assert!(matches!(read(&c).await, Err(AppError::AccountUnavailable)));

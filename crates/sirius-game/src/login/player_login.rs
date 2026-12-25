@@ -1,8 +1,7 @@
 //! A game session for a Global account: the PlayerLogin call, what it sends and what it answers.
-use super::{state::Session, GlobalAccount};
+use super::Logins;
 use crate::{
-    accounts::{Account, SessionGuard},
-    client::GameClient,
+    accounts::{Account, GlobalAccount, Session, SessionGuard},
     codes::CLIENT_UPDATE_REQUIRED,
     player::{sendable, Auth},
     rpc::{Caller, Exchange},
@@ -22,34 +21,27 @@ const CLIENT_PACKAGE: &str = "com.bilibili.sirius";
 /// Longest player ID and credential that a login may answer.
 const MAX_HEADER_VALUE: usize = 4096;
 
-impl GameClient {
-    /// The player to call as. A Global account without a game session logs in first: SDK
-    /// `cache.login` unless the identity's shared session is still valid (another region, or
-    /// a persisted session, revalidated it and no TOKEN_* signal or expiry intervened), then
-    /// PlayerLogin, bounded by the login interval and daily cap. The session lock is held, so
-    /// concurrent calls trigger at most one login. Nothing here is retried.
-    pub(crate) async fn session_auth(
+impl Logins {
+    /// The player of an account that has no game session yet: SDK `cache.login` unless the
+    /// identity's shared session is still valid (another region, or a persisted session,
+    /// revalidated it and no TOKEN_* signal or expiry intervened), then PlayerLogin, bounded by
+    /// the login interval and daily cap. The session lock is held, so concurrent calls trigger at
+    /// most one login. Nothing here is retried.
+    pub(crate) async fn log_in(
         &self,
         protocol: &ProtocolBundle,
         session: &SessionGuard<'_>,
         deadline: tokio::time::Instant,
     ) -> Result<Auth, AppError> {
         let account = session.account();
-        if let Some(auth) = account.auth() {
-            return Ok(auth);
-        }
-        let (Some(global), Some(sdk)) = (account.global(), &self.sdk) else {
-            return Err(AppError::AccountUnavailable);
-        };
+        let global = account.global().ok_or(AppError::AccountUnavailable)?;
         let now = Instant::now();
         // A refused identity (in any region, before a restart too) is not retried before the
         // refusal retry time: repeating it only deepens a risk-control block.
         self.admit_identity(account, global)?;
         self.admit_client(global).await?;
         self.admit_login(account, global, now)?;
-        let (sdk_account, generation) = self
-            .sdk_account(account, global, sdk, now, deadline)
-            .await?;
+        let (sdk_account, generation) = self.sdk_account(account, global, now, deadline).await?;
         global.state().sdk_ready(generation);
         self.player_login(protocol, session, global, &sdk_account, deadline)
             .await
@@ -97,21 +89,22 @@ impl GameClient {
         let region = self.settings.region.name();
         let request = login_request(
             sdk_account,
-            &global.identity.device,
+            &global.identity().device,
             &self.settings.client_version,
         );
         let caller = Caller::Login {
             account: &account.name,
             bid: &sdk_account.uid,
         };
-        let Exchange { result, code, .. } = self
+        let Exchange { result, code } = self
+            .rpc
             .execute_once(protocol, PLAYER_LOGIN, request, caller, deadline)
             .await;
         let game_session =
-            match result.and_then(|value| parse_login(&value).ok_or(AppError::Protocol)) {
+            match result.and_then(|answer| parse_login(&answer.value).ok_or(AppError::Protocol)) {
                 Ok(game_session) => game_session,
                 Err(error) => {
-                    self.report(account, Some(&error), code.as_deref());
+                    self.paths.report(account, Some(&error), code.as_deref());
                     tracing::warn!(
                         error_code = code.as_deref().unwrap_or("global_login_failed"),
                         account = %account.name,

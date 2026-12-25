@@ -2,9 +2,9 @@
 use super::{
     account::{Account, Lease},
     credentials::{unusable, Credentials},
+    global::LoginStatus,
 };
 use crate::{
-    login::LoginStatus,
     settings::{AccountConfig, GameSettings, PoolPolicy},
     verdict::AccountState,
 };
@@ -29,7 +29,7 @@ pub(crate) struct AccountStatus {
 pub(crate) struct Pool {
     entries: Vec<Arc<Account>>,
     next: usize,
-    pub generation: u64,
+    generation: u64,
 }
 
 impl Pool {
@@ -88,14 +88,18 @@ impl Pool {
         })
     }
     /// Takes over from the pool that this one replaces what a reload must not undo, for accounts
-    /// of the same name: see [`GlobalAccount::inherit`](crate::login::GlobalAccount::inherit).
+    /// of the same name: see [`GlobalAccount::inherit`](super::GlobalAccount::inherit).
     /// Health and errors begin anew. No call may use the previous pool any more.
-    pub(crate) fn inherit(&self, previous: &Pool) {
+    pub(super) fn inherit(&self, previous: &Pool) {
         for account in &self.entries {
             if let Some(old) = previous.find(&account.name) {
                 account.inherit(&old);
             }
         }
+    }
+    /// Counts the pools of the region, this one included.
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
     }
     /// Applies [`Account::revoke_path_failures`] to every account.
     pub(crate) fn revoke_path_failures(&self, streak: u64, policy: &PoolPolicy) {

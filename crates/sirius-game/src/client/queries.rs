@@ -1,5 +1,5 @@
 //! The public reads, for this node and for its peers, and which of them the region has.
-use crate::client::GameClient;
+use super::{calls::Call, GameClient};
 use serde_json::Value;
 use sirius_core::{error::AppError, future::BoxFuture, rpc::for_family};
 use sirius_internal::{
@@ -10,7 +10,7 @@ use sirius_internal::{
 use std::sync::Arc;
 
 impl GameClient {
-    pub(crate) fn supported_routes(&self) -> &'static [&'static str] {
+    pub(super) fn supported_routes(&self) -> &'static [&'static str] {
         for_family(self.settings.region.family())
     }
 }
@@ -33,7 +33,7 @@ impl LocalExecutor for GameClient {
         self.supported_routes().contains(&operation.route())
     }
     fn coalesces(&self, operation: &Operation) -> bool {
-        self.shares_execution(operation.route())
+        self.flights.shares(operation.route())
     }
     fn observation(&self) -> BoxFuture<'_, Observation> {
         Box::pin(self.observation())
@@ -46,10 +46,8 @@ impl LocalExecutor for GameClient {
         let rpc = operation.rpc();
         Box::pin(async move {
             let (route, input) = rpc?;
-            let answer = self
-                .call_selected(route, input, None, None, protocol_sha256.as_deref())
-                .await?;
-            Ok(answer.value)
+            let call = Call::of(route, input).for_peer(protocol_sha256.as_deref());
+            Ok(self.run_call(call).await?.value)
         })
     }
 }

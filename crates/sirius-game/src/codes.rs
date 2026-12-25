@@ -1,6 +1,5 @@
 //! The codes that the game sends beside its answers, and those that mean something for every account.
 use hyper::header::HeaderMap;
-use serde_json::Value;
 use sirius_core::{
     error::AppError,
     family::Family,
@@ -24,10 +23,10 @@ pub(crate) fn version_signal(code: Option<&str>) -> bool {
 /// (2026-09-27) on profile and event_deck, any gRPC status. JP: static evidence only (iOS 1.0.3
 /// client): FindByProfileID is the read whose wrapper expects PLAYER_NOT_FOUND, and the client
 /// reads application codes only on gRPC 2 or 7.
-pub(crate) fn target_not_found(
+pub(crate) fn target_not_found<T>(
     family: Family,
     route: &str,
-    response: &Result<Value, AppError>,
+    response: &Result<T, AppError>,
     code: Option<&str>,
 ) -> bool {
     let matched = match family {
@@ -47,12 +46,11 @@ pub(crate) fn header<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use sirius_core::rpc::{PLAYER_DATA, WHOAMI};
 
     #[test]
     fn target_not_found_is_region_route_status_and_code_specific() {
-        let grpc = |status| Err(AppError::Grpc(status));
+        let grpc = |status| Err::<(), _>(AppError::Grpc(status));
         let code = Some("PLAYER_NOT_FOUND");
         for route in [PROFILE, EVENT_DECK] {
             for status in [2, 5, 7] {
@@ -73,7 +71,7 @@ mod tests {
                 for response in [
                     Err(AppError::Maintenance(2)),
                     Err(AppError::Timeout),
-                    Ok(json!({})),
+                    Ok(()),
                 ] {
                     assert!(!target_not_found(family, route, &response, code));
                 }

@@ -70,8 +70,9 @@ above it.
    `crates/sirius-api/src/game` turns the path into an `Operation`.
 2. `crates/sirius-routing/src/router.rs` takes this node or a peer. A peer answers through
    `crates/sirius-api/src/peer.rs` and never forwards.
-3. On this node `crates/sirius-game/src/calls.rs` runs the logical call: first the response cache, then
-   admission, account, session and version headers.
+3. On this node `crates/sirius-game/src/client` runs the logical call: first the stored response, then
+   admission, account, version headers and session. `src/lib.rs` of the crate has the order of the parts
+   that it goes through, each of which owns its state and its lock.
 4. `sirius-protocol` encodes the request. At a start or reload it selects the generated codec when the
    fingerprint of the bundle is the one that was compiled in, and the dynamic codec otherwise.
 5. `crates/sirius-game/src/rpc` sends it as HTTP/2 unary gRPC and classifies the answer. The outcome goes

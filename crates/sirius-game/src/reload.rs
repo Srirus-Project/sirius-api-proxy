@@ -1,75 +1,61 @@
 //! Replacing the protocol bundle or the accounts under a running client. The new part is loaded and
 //! checked first, and the calls that began with the old one finish with it.
-use crate::{accounts::Pool, client::GameClient};
-use chrono::Utc;
+use crate::{
+    accounts::Accounts, admission::Admission, path::Paths, protocol::Protocol, state::State,
+};
 use serde_json::Value;
 use sirius_core::error::AppError;
-use sirius_protocol::{compatible, ProtocolBundle, ProtocolStatus};
+use sirius_protocol::ProtocolStatus;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
-impl GameClient {
-    pub async fn reload_protocol(&self) -> Result<ProtocolStatus, AppError> {
-        let _reload = self.reload_lock.lock().await;
-        let directory = self.settings.protocol_directory.clone();
-        let mut candidate = tokio::task::spawn_blocking(move || ProtocolBundle::load(&directory))
-            .await
-            .map_err(|_| AppError::ProtocolDefinition)??;
+pub(crate) struct Reloads {
+    /// One reload at a time.
+    running: Mutex<()>,
+    admission: Arc<Admission>,
+    protocol: Arc<Protocol>,
+    state: Arc<Mutex<State>>,
+    accounts: Arc<Accounts>,
+    paths: Arc<Paths>,
+}
+impl Reloads {
+    pub(crate) fn new(
+        admission: Arc<Admission>,
+        protocol: Arc<Protocol>,
+        state: Arc<Mutex<State>>,
+        accounts: Arc<Accounts>,
+        paths: Arc<Paths>,
+    ) -> Self {
+        Self {
+            running: Mutex::new(()),
+            admission,
+            protocol,
+            state,
+            accounts,
+            paths,
+        }
+    }
+    pub(crate) async fn protocol(&self) -> Result<ProtocolStatus, AppError> {
+        let _reload = self.running.lock().await;
+        let candidate = self.protocol.read_again().await?;
         // Compiling does not pause RPCs. Activation waits for the current logical
         // calls (including Version/Whoami bootstrap) to finish using their old bundle.
-        let _calls = self.protocol_calls.write().await;
-        let current = self
-            .protocol
-            .read()
-            .map_err(|_| AppError::ProtocolDefinition)?
-            .clone();
-        candidate.expect_family(self.settings.region.family())?;
-        if current.status.sha256 == candidate.status.sha256 {
-            return Ok(current.status.clone());
-        }
-        compatible(&current.pool, &candidate.pool)?;
-        candidate.status.generation = current
-            .status
-            .generation
-            .checked_add(1)
-            .ok_or(AppError::ProtocolDefinition)?;
-        candidate.status.loaded_at = Utc::now();
-        let status = candidate.status.clone();
+        let _calls = self.admission.drained().await;
+        let Some(next) = self.protocol.successor(candidate)? else {
+            return self.protocol.status();
+        };
         let mut state = self.state.lock().await;
-        *self
-            .protocol
-            .write()
-            .map_err(|_| AppError::ProtocolDefinition)? = Arc::new(candidate);
+        self.protocol.activate(next)?;
         state.protocol_replaced();
-        Ok(status)
+        self.protocol.status()
     }
-    pub async fn reload_accounts(&self) -> Result<Value, AppError> {
-        let _reload = self.reload_lock.lock().await;
-        let generation = self
-            .accounts
-            .lock()
-            .map_err(|_| AppError::AccountUnavailable)?
-            .generation
-            .checked_add(1)
-            .ok_or(AppError::AccountUnavailable)?;
-        let settings = self.settings.clone();
-        let sessions = self.sdk_sessions.clone();
-        let origins = self.origins;
-        // The log of the other thread names the request as well.
-        let context = tracing::Span::current();
-        let load = move || Pool::load_with(&settings, generation, &sessions, origins);
-        let candidate = tokio::task::spawn_blocking(move || context.in_scope(load))
-            .await
-            .map_err(|_| AppError::AccountUnavailable)??;
+    /// Returns the status of the new accounts.
+    pub(crate) async fn accounts(&self) -> Result<Value, AppError> {
+        let _reload = self.running.lock().await;
+        let candidate = self.accounts.load_again().await?;
         // Activation drains logical calls before replacing locks and credentials.
-        let _calls = self.protocol_calls.write().await;
-        {
-            let mut pool = self
-                .accounts
-                .lock()
-                .map_err(|_| AppError::AccountUnavailable)?;
-            candidate.inherit(&pool);
-            *pool = candidate;
-        }
-        self.account_status()
+        let _calls = self.admission.drained().await;
+        self.accounts.replace(candidate)?;
+        self.paths.status()
     }
 }

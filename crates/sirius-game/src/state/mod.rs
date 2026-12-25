@@ -4,27 +4,25 @@
 //! The state changes through the events below only. Each of them changes everything it concerns,
 //! the staleness of the snapshot included, so no caller can forget a part or release the lock in
 //! between.
+mod findings;
+mod version;
+
+pub(crate) use findings::Findings;
+pub(crate) use version::{Renewal, Signal, VersionHeaders, VersionNeed, VersionState};
+
 use crate::{
     catalog::resource_version_component,
+    cdn::{Cdn, CdnCredentials},
     codes::{header, UNDER_MAINTENANCE},
-    unknown::Findings,
-    version::{Renewal, Signal, VersionState},
 };
 use chrono::{DateTime, Utc};
 use hyper::header::HeaderMap;
 use sirius_core::family::Family;
 use sirius_internal::{observation::Observation, snapshot::ResourceSnapshot};
 use sirius_protocol::{Unknown, Unknowns};
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 use tokio::time::Instant;
 
-/// The CDN as the answers announced it. What an answer leaves out is as before.
-#[derive(Clone)]
-pub(crate) struct Cdn {
-    pub(crate) root: String,
-    /// Whether the configured credential of `root` is the one that the game uses.
-    pub(crate) credential_valid: bool,
-}
 /// An answer beside its message.
 pub(crate) struct Report<'a> {
     /// The headers together with the trailers.
@@ -57,6 +55,7 @@ pub(crate) struct State {
     last: LastAnswer,
     /// See [`Self::succeeded`]. It outlives a protocol bundle.
     succeeded_at: Option<DateTime<Utc>>,
+    cdn_credentials: CdnCredentials,
     cdn: Cdn,
     /// Whether an answer has named a root or a credential. Until then `cdn` is the configured default.
     cdn_named: bool,
@@ -64,25 +63,27 @@ pub(crate) struct State {
     snapshot_stale: bool,
     /// See [`Self::global_version`].
     global_version: Option<(String, DateTime<Utc>)>,
-    /// Global only: last catalog `.hash` attempt as (root, resource version, hash or failure,
-    /// attempted at). Failures are remembered too, so polling cannot multiply CDN requests.
-    pub(crate) catalog_hash: Option<(String, String, Option<String>, Instant)>,
     findings: Findings,
 }
 impl State {
-    /// Before the first answer.
-    pub(crate) fn new(family: Family, version_max_age: Duration, cdn: Cdn) -> Self {
+    /// Before the first answer, which may name another CDN than `cdn_root`.
+    pub(crate) fn new(
+        family: Family,
+        version_max_age: Duration,
+        cdn_credentials: CdnCredentials,
+        cdn_root: &str,
+    ) -> Self {
         Self {
             family,
             version: VersionState::new(family, version_max_age),
             last: LastAnswer::default(),
             succeeded_at: None,
-            cdn,
+            cdn: cdn_credentials.unconfirmed(cdn_root),
+            cdn_credentials,
             cdn_named: false,
             snapshot: None,
             snapshot_stale: true,
             global_version: None,
-            catalog_hash: None,
             findings: Findings::default(),
         }
     }
@@ -105,9 +106,14 @@ impl State {
     pub(crate) fn cdn(&self) -> &Cdn {
         &self.cdn
     }
-    /// Whether the game has named a CDN or a credential for which none is configured.
+    /// The configured password of the CDN, unless the game uses another one.
+    pub(crate) fn cdn_password(&self) -> Option<&str> {
+        self.cdn_credentials.password(&self.cdn)
+    }
+    /// Whether there are credentials and the game has named a CDN or a credential that is not one
+    /// of them.
     pub(crate) fn cdn_unapproved(&self) -> bool {
-        self.cdn_named && !self.cdn.credential_valid
+        !self.cdn_credentials.is_empty() && self.cdn_named && !self.cdn.credential_valid
     }
     pub(crate) fn maintenance(&self) -> bool {
         self.last.maintenance
@@ -138,11 +144,10 @@ impl State {
         &self.findings
     }
 
-    /// An answer arrived, whatever it says. `cdn_secrets` are the configured credentials by root.
+    /// An answer arrived, whatever it says.
     pub(crate) fn answered(
         &mut self,
         report: &Report<'_>,
-        cdn_secrets: &BTreeMap<String, String>,
         now: DateTime<Utc>,
     ) -> (Observed, Option<Signal>) {
         let Report {
@@ -174,8 +179,7 @@ impl State {
         }
         if let Some(credential) = header(metadata, "x-sirius-cred") {
             self.cdn_named = true;
-            let configured = cdn_secrets.get(&self.cdn.root);
-            self.cdn.credential_valid = configured.is_some_and(|c| c == credential);
+            self.cdn.credential_valid = self.cdn_credentials.approves(&self.cdn.root, credential);
             if !self.cdn.credential_valid {
                 self.snapshot_stale = true;
             }
@@ -258,11 +262,8 @@ mod tests {
     const ROOT: &str = "https://cdn.example";
 
     fn state(family: Family) -> State {
-        let cdn = Cdn {
-            root: ROOT.into(),
-            credential_valid: true,
-        };
-        State::new(family, Duration::from_secs(600), cdn)
+        let credentials = CdnCredentials::of([(ROOT, "configured")]);
+        State::new(family, Duration::from_secs(600), credentials, ROOT)
     }
     fn snapshot() -> ResourceSnapshot {
         ResourceSnapshot {
@@ -297,8 +298,7 @@ mod tests {
             code: header(&metadata, "x-sirius-error-code"),
             sent_version: Some("v1"),
         };
-        let secrets = BTreeMap::from([(ROOT.into(), "configured".into())]);
-        state.answered(&report, &secrets, Utc::now()).0
+        state.answered(&report, Utc::now()).0
     }
 
     /// The event itself marks the snapshot: no caller has a chance to do it later, or not at all.

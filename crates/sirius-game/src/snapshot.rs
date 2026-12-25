@@ -2,33 +2,100 @@
 //! and the catalog hash on Global.
 use crate::{
     catalog::{fetch_catalog_hash, global_catalog_urls, select_platform},
-    client::GameClient,
+    cdn::Cdn,
     codes::header,
-    state::Cdn,
+    protocol::Protocol,
+    settings::{GameSettings, ResourceSnapshotConfig},
+    state::State,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hyper::header::HeaderMap;
 use serde_json::{json, Value};
-use sirius_core::{error::AppError, rpc::VERSION, secret::secret};
+use sirius_core::{error::AppError, secret::secret};
 use sirius_internal::snapshot::ResourceSnapshot;
 use sirius_net::authorization::CdnAuthorization;
 use std::{sync::Arc, time::Duration};
+use tokio::{sync::Mutex, time::Instant};
 
-impl GameClient {
-    pub async fn refresh_resource_snapshot(self: &Arc<Self>) -> Result<ResourceSnapshot, AppError> {
-        let started = Utc::now();
-        self.call(VERSION, json!({})).await?;
+/// Seconds after which an observation is too old to be told as the current one.
+const CURRENT: std::ops::RangeInclusive<i64> = 0..=300;
+
+/// Keeps the snapshot in the state.
+pub(crate) struct Snapshots {
+    settings: Arc<GameSettings>,
+    state: Arc<Mutex<State>>,
+    protocol: Arc<Protocol>,
+    /// Global only, see [`Catalog`].
+    catalog: Option<Catalog>,
+}
+/// Where a Global region gets the hash of its catalog from (`resource_snapshot`).
+struct Catalog {
+    config: ResourceSnapshotConfig,
+    /// Follows no redirects.
+    http: reqwest::Client,
+    /// The last request for a hash. Whoever builds a snapshot holds it, so that at most one request
+    /// is in flight.
+    last: Mutex<Option<Attempt>>,
+}
+impl Catalog {
+    fn new(config: &ResourceSnapshotConfig, user_agent: &str) -> Result<Self, AppError> {
+        let http = config
+            .network
+            .client(user_agent)
+            .map_err(|_| AppError::Config("invalid resource snapshot network configuration"))?;
+        Ok(Self {
+            config: config.clone(),
+            http,
+            last: Mutex::new(None),
+        })
+    }
+}
+/// A failure is remembered too, so polling cannot multiply the requests to the CDN.
+struct Attempt {
+    root: String,
+    version: String,
+    hash: Option<String>,
+    at: Instant,
+}
+/// What the next Global snapshot is built from.
+struct Plan {
+    root: String,
+    version: String,
+    /// User name and password of the CDN.
+    basic: Option<(String, String)>,
+}
+impl Snapshots {
+    pub(crate) fn new(
+        settings: Arc<GameSettings>,
+        state: Arc<Mutex<State>>,
+        protocol: Arc<Protocol>,
+    ) -> Result<Self, AppError> {
+        let catalog = match &settings.resource_snapshot {
+            None => None,
+            Some(config) => Some(Catalog::new(config, settings.user_agent)?),
+        };
+        Ok(Self {
+            catalog,
+            settings,
+            state,
+            protocol,
+        })
+    }
+    fn built_from_catalog(&self) -> bool {
+        let family = self.settings.region.family();
+        family.builds_snapshots_from_catalog()
+    }
+    /// The snapshot after a Version call that began at `started` and succeeded.
+    pub(crate) async fn refreshed(
+        &self,
+        started: DateTime<Utc>,
+    ) -> Result<ResourceSnapshot, AppError> {
         // The game can say so in a successful answer, too.
         if self.state.lock().await.maintenance() {
             return Err(AppError::Maintenance(0));
         }
-        if self
-            .settings
-            .region
-            .family()
-            .builds_snapshots_from_catalog()
-        {
-            self.ensure_global_snapshot().await?;
+        if self.built_from_catalog() {
+            self.build().await?;
         }
         let state = self.state.lock().await;
         if state.snapshot_stale() || !state.succeeding() {
@@ -38,122 +105,133 @@ impl GameClient {
             .snapshot()
             .cloned()
             .ok_or(AppError::SnapshotUnavailable)?;
-        if snapshot.observed_at < started
-            || !(0..=300).contains(&(Utc::now() - snapshot.observed_at).num_seconds())
-        {
+        if snapshot.observed_at < started || !is_current(snapshot.observed_at) {
             return Err(AppError::SnapshotUnavailable);
         }
         Ok(snapshot)
     }
-    pub async fn snapshot(&self) -> Result<Value, AppError> {
-        if self
-            .settings
-            .region
-            .family()
-            .builds_snapshots_from_catalog()
-            && self.settings.resource_snapshot.is_some()
-        {
+    /// The last snapshot and whether it is stale, without a call to the game.
+    pub(crate) async fn current(&self) -> Result<Value, AppError> {
+        if self.built_from_catalog() && self.catalog.is_some() {
             // Failures leave the previous snapshot (reported stale) or none; they are logged.
-            let _ = self.ensure_global_snapshot().await;
+            let _ = self.build().await;
         }
         let s = self.state.lock().await;
         let snapshot = s.snapshot().ok_or(AppError::SnapshotUnavailable)?;
-        let stale = s.snapshot_stale() || (Utc::now() - snapshot.observed_at).num_seconds() > 300;
+        let age = (Utc::now() - snapshot.observed_at).num_seconds();
+        let stale = s.snapshot_stale() || age > *CURRENT.end();
         Ok(json!({"snapshot":snapshot,"stale":stale}))
     }
+
     /// Builds the Global (schema 3) snapshot for the latest VERSION observation. The catalog
     /// `.hash` is fetched from exactly the configured root, outside the state lock, at most once
     /// per root/version per `catalog_hash_ttl_seconds`; concurrent builds share one request.
-    async fn ensure_global_snapshot(&self) -> Result<(), AppError> {
-        let (Some(config), Some(http)) = (&self.settings.resource_snapshot, &self.snapshot_http)
-        else {
+    async fn build(&self) -> Result<(), AppError> {
+        let catalog = self.catalog.as_ref();
+        let catalog = catalog.ok_or(AppError::SnapshotUnavailable)?;
+        let mut last = catalog.last.lock().await;
+        let Some(plan) = self.plan(&catalog.config, &*self.state.lock().await)? else {
+            return Ok(());
+        };
+        let hash = self.hash(catalog, &plan, &mut last).await?;
+        self.publish(&catalog.config, plan, hash).await
+    }
+    /// Decides what to build from the state. None if the snapshot already says it.
+    fn plan(
+        &self,
+        config: &ResourceSnapshotConfig,
+        state: &State,
+    ) -> Result<Option<Plan>, AppError> {
+        if !state.succeeding() {
             return Err(AppError::SnapshotUnavailable);
-        };
-        let _build = self.snapshot_build.lock().await;
-        let platform = self.settings.platform.name();
-        let ttl = Duration::from_secs(config.catalog_hash_ttl_seconds);
-        let (version, root, cached, basic) = {
-            let s = self.state.lock().await;
-            if !s.succeeding() {
-                return Err(AppError::SnapshotUnavailable);
-            }
-            let (version, observed_at) = s
-                .global_version()
-                .cloned()
-                .ok_or(AppError::SnapshotUnavailable)?;
-            let Cdn {
-                root,
-                credential_valid,
-            } = s.cdn();
-            // Never follow a server-announced root; only the configured root is fetched.
-            if *root != self.settings.default_cdn_root
-                || !(0..=300).contains(&(Utc::now() - observed_at).num_seconds())
-            {
-                return Err(AppError::SnapshotUnavailable);
-            }
-            if !s.snapshot_stale()
-                && s.snapshot().is_some_and(|snapshot| {
-                    snapshot.observed_at == observed_at && snapshot.resource_version == version
-                })
-            {
-                return Ok(());
-            }
-            let basic = match config.cdn_authorization {
-                CdnAuthorization::None => {
-                    if self.settings.cdn_credential_env.contains_key(root) {
-                        return Err(AppError::SnapshotUnavailable);
-                    }
-                    None
+        }
+        let observation = state.global_version();
+        let (version, observed_at) = observation.ok_or(AppError::SnapshotUnavailable)?;
+        let root = &state.cdn().root;
+        // Never follow a server-announced root; only the configured root is fetched.
+        if *root != self.settings.default_cdn_root || !is_current(*observed_at) {
+            return Err(AppError::SnapshotUnavailable);
+        }
+        if !state.snapshot_stale()
+            && state.snapshot().is_some_and(|snapshot| {
+                snapshot.observed_at == *observed_at && snapshot.resource_version == *version
+            })
+        {
+            return Ok(None);
+        }
+        let basic = match config.cdn_authorization {
+            CdnAuthorization::None => {
+                if self.settings.cdn_credential_env.contains_key(root) {
+                    return Err(AppError::SnapshotUnavailable);
                 }
-                CdnAuthorization::Basic => {
-                    let name = config
-                        .username_env
-                        .as_ref()
-                        .ok_or(AppError::SnapshotUnavailable)?;
-                    let username = secret(name).map_err(|_| AppError::SnapshotUnavailable)?;
-                    let password = self
-                        .cdn_secrets
-                        .get(root)
-                        .filter(|_| *credential_valid && !username.contains(':'))
-                        .ok_or(AppError::SnapshotUnavailable)?;
-                    Some((username, password.clone()))
-                }
-            };
-            let cached = s
-                .catalog_hash
-                .as_ref()
-                .filter(|(r, v, _, at)| r == root && v == &version && at.elapsed() < ttl)
-                .map(|(_, _, hash, _)| hash.clone());
-            (version, root.clone(), cached, basic)
+                None
+            }
+            CdnAuthorization::Basic => {
+                let name = config.username_env.as_ref();
+                let name = name.ok_or(AppError::SnapshotUnavailable)?;
+                let username = secret(name).map_err(|_| AppError::SnapshotUnavailable)?;
+                let password = state.cdn_password().filter(|_| !username.contains(':'));
+                let password = password.ok_or(AppError::SnapshotUnavailable)?;
+                Some((username, password.to_owned()))
+            }
         };
-        let (catalog_url, hash_url, bundle_base_url) =
-            global_catalog_urls(&root, platform, &version);
-        let hash = match cached {
-            Some(hash) => hash.ok_or(AppError::SnapshotUnavailable)?,
+        Ok(Some(Plan {
+            root: root.clone(),
+            version: version.clone(),
+            basic,
+        }))
+    }
+    /// The catalog hash for `plan`: that of the last request if it is recent enough, or a new one.
+    async fn hash(
+        &self,
+        catalog: &Catalog,
+        plan: &Plan,
+        last: &mut Option<Attempt>,
+    ) -> Result<String, AppError> {
+        let ttl = Duration::from_secs(catalog.config.catalog_hash_ttl_seconds);
+        let known = last.as_ref().filter(|attempt| {
+            attempt.root == plan.root
+                && attempt.version == plan.version
+                && attempt.at.elapsed() < ttl
+        });
+        let hash = match known {
+            Some(attempt) => attempt.hash.clone(),
             None => {
-                let hash = fetch_catalog_hash(
-                    http,
-                    &config.network,
-                    &hash_url,
-                    basic.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
-                )
-                .await
-                .ok();
-                self.state.lock().await.catalog_hash = Some((
-                    root.clone(),
-                    version.clone(),
-                    hash.clone(),
-                    tokio::time::Instant::now(),
-                ));
-                hash.ok_or(AppError::SnapshotUnavailable)?
+                let platform = self.settings.platform.name();
+                let (_, url, _) = global_catalog_urls(&plan.root, platform, &plan.version);
+                let basic = plan.basic.as_ref();
+                let basic = basic.map(|(user, password)| (user.as_str(), password.as_str()));
+                let network = &catalog.config.network;
+                let fetched = fetch_catalog_hash(&catalog.http, network, &url, basic).await;
+                let hash = fetched.ok();
+                *last = Some(Attempt {
+                    root: plan.root.clone(),
+                    version: plan.version.clone(),
+                    hash: hash.clone(),
+                    at: Instant::now(),
+                });
+                hash
             }
         };
-        let protocol_version = self.protocol_status()?.version;
+        hash.ok_or(AppError::SnapshotUnavailable)
+    }
+    /// The observation may have moved on while the hash was fetched: publishes only if the latest
+    /// successful VERSION still reports this resource version on this root.
+    async fn publish(
+        &self,
+        config: &ResourceSnapshotConfig,
+        plan: Plan,
+        hash: String,
+    ) -> Result<(), AppError> {
+        let Plan {
+            root,
+            version,
+            basic,
+        } = plan;
+        let protocol_version = self.protocol.status()?.version;
         let mut s = self.state.lock().await;
-        // The observation may have moved on while the hash was fetched: publish only if the
-        // latest successful VERSION still reports this resource version on this root.
         let observed_at = match s.global_version() {
-            Some((current, at)) if current == &version => *at,
+            Some((current, at)) if *current == version => *at,
             _ => return Err(AppError::SnapshotUnavailable),
         };
         if s.cdn().root != root || !s.succeeding() || (basic.is_some() && !s.cdn().credential_valid)
@@ -162,15 +240,14 @@ impl GameClient {
         }
         let (credential_ref, authorization) = match config.cdn_authorization {
             CdnAuthorization::None => (String::new(), "none"),
-            CdnAuthorization::Basic => (
-                self.settings
-                    .cdn_credential_env
-                    .get(&root)
-                    .ok_or(AppError::SnapshotUnavailable)?
-                    .clone(),
-                "basic",
-            ),
+            CdnAuthorization::Basic => {
+                let reference = self.settings.cdn_credential_env.get(&root);
+                let reference = reference.ok_or(AppError::SnapshotUnavailable)?;
+                (reference.clone(), "basic")
+            }
         };
+        let platform = self.settings.platform.name();
+        let (catalog_url, _, bundle_base_url) = global_catalog_urls(&root, platform, &version);
         let master_version = s.version().master().map(str::to_owned);
         s.snapshot_taken(ResourceSnapshot {
             schema_version: 3,
@@ -193,15 +270,13 @@ impl GameClient {
         });
         Ok(())
     }
-    pub(crate) async fn promote_snapshot(&self, metadata: &HeaderMap, protocol_version: &str) {
+
+    /// Takes the JP (schema 2) snapshot from the headers of an answer, if they announce one.
+    pub(crate) async fn announced(&self, metadata: &HeaderMap, protocol_version: &str) {
         // Global snapshots come from the VERSION body and the catalog `.hash`, never from the
         // `x-asset-version` header (always `unknown` on Global).
-        if !self
-            .settings
-            .region
-            .family()
-            .announces_snapshots_in_header()
-        {
+        let family = self.settings.region.family();
+        if !family.announces_snapshots_in_header() {
             return;
         }
         let Some(raw) = header(metadata, "x-asset-version") else {
@@ -245,4 +320,7 @@ impl GameClient {
             cdn_authorization: None,
         });
     }
+}
+fn is_current(observed_at: DateTime<Utc>) -> bool {
+    CURRENT.contains(&(Utc::now() - observed_at).num_seconds())
 }

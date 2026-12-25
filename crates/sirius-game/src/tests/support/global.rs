@@ -1,7 +1,7 @@
 //! Global accounts with an SDK mock and a scripted game.
 
 use super::global_region_config;
-use crate::{AccountConfig, GameClient, GameSettings, LoginConfig};
+use crate::{keepalive, AccountConfig, GameClient, GameSettings, LoginConfig};
 use serde_json::{json, Value};
 use sirius_core::region::Region;
 use sirius_testkit::{
@@ -62,6 +62,12 @@ pub(in crate::tests) async fn env(region: Region) -> Env {
         f,
         cfg,
     }
+}
+
+/// One check of the keepalive worker. Returns how many identities it has revalidated.
+pub(in crate::tests) async fn sdk_keepalive(c: &Arc<GameClient>) -> usize {
+    let worker = keepalive::Worker::for_client(c.clone()).unwrap();
+    worker.check().await
 }
 
 pub(in crate::tests) fn status(c: &GameClient) -> Value {

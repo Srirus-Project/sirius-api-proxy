@@ -147,10 +147,8 @@ impl Recorder {
         let servers = self
             .step("server list", public_call(client, Operation::Servers {}))
             .await;
-        assert_eq!(
-            servers.is_ok(),
-            client.settings.region.family() == Family::Global
-        );
+        let family = client.protocol_status().unwrap().family;
+        assert_eq!(servers.is_ok(), family == Family::Global);
         // Beyond the integers that a JSON number keeps exactly.
         let profile = || Operation::Profile {
             profile_id: 9_007_199_254_740_993,

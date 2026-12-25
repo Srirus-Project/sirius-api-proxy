@@ -2,21 +2,21 @@
 use super::{
     classify::{classify, RawAnswer},
     request::Caller,
+    Rpc,
 };
 use crate::{
-    client::GameClient,
     codes::{target_not_found, version_signal},
     kind::RpcKind,
     metrics,
     path::UpstreamAttempt,
     state::{Observed, Report},
-    transport,
+    transport, unknown,
     version::Announcement,
 };
 use chrono::Utc;
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, header::HeaderMap, Response};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sirius_core::{
     error::AppError,
     rpc::{SERVER_LIST, VERSION, WHOAMI},
@@ -24,16 +24,38 @@ use sirius_core::{
 use sirius_protocol::{normalize_servers, Decoded, ProtocolBundle};
 use std::time::Duration;
 
+/// What a call got from the game.
+#[derive(Clone)]
+pub(crate) struct Answer {
+    pub(crate) value: Value,
+    /// Only for VERSION.
+    pub(crate) announcement: Option<Announcement>,
+}
+impl From<Value> for Answer {
+    fn from(value: Value) -> Self {
+        Self {
+            value,
+            announcement: None,
+        }
+    }
+}
 /// The end of one attempt.
 pub(crate) struct Exchange {
-    pub(crate) result: Result<Value, AppError>,
+    pub(crate) result: Result<Answer, AppError>,
     /// The response's `x-sirius-error-code` (only `[A-Z0-9_]`), unless it is about a player that was
     /// looked up.
     pub(crate) code: Option<String>,
-    /// Only for a successful VERSION.
-    pub(crate) announcement: Option<Announcement>,
 }
-impl GameClient {
+impl Rpc {
+    /// Asks the game for its versions, which are then what the other calls state.
+    pub(crate) async fn version(
+        &self,
+        protocol: &ProtocolBundle,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), AppError> {
+        let answered = self.execute(protocol, VERSION, json!({}), deadline).await;
+        answered.result.map(drop)
+    }
     /// A call without an account. It may be repeated, up to `upstream.anonymous_attempts` times.
     pub(crate) async fn execute(
         &self,
@@ -80,7 +102,7 @@ impl GameClient {
         // Counts for the path and the metrics when it is dropped, so also when this call is
         // abandoned.
         let kind = RpcKind::of(route);
-        let mut attempt = UpstreamAttempt::game(self, kind, caller.account(), deadline);
+        let mut attempt = UpstreamAttempt::game(&self.paths, kind, caller.account(), deadline);
         let exchange = self
             .exchange(protocol, route, input, caller, deadline, &mut attempt)
             .await;
@@ -105,7 +127,6 @@ impl GameClient {
                 return Exchange {
                     result: Err(error),
                     code: None,
-                    announcement: None,
                 }
             }
         };
@@ -115,6 +136,7 @@ impl GameClient {
             metrics::answered_with(self.settings.region, RpcKind::of(route), code);
         }
         let observed = self
+            .versions
             .observe(&Report {
                 metadata: &answer.metadata,
                 grpc_status: class.grpc_status,
@@ -123,20 +145,16 @@ impl GameClient {
             })
             .await;
         let maintenance = observed.maintenance;
-        let accepted = match class.message {
+        let result = match class.message {
             Ok(message) => {
                 self.accept(protocol, route, caller, message, &answer.metadata, observed)
                     .await
             }
             Err(error) => Err(error),
         };
-        if accepted.is_ok() && !maintenance {
+        if result.is_ok() && !maintenance {
             self.state.lock().await.succeeded(Utc::now());
         }
-        let (result, announcement) = match accepted {
-            Ok((value, announcement)) => (Ok(value), announcement),
-            Err(error) => (Err(error), None),
-        };
         if target_not_found(
             self.settings.region.family(),
             route,
@@ -148,13 +166,11 @@ impl GameClient {
             return Exchange {
                 result: Err(AppError::NotFound),
                 code: None,
-                announcement: None,
             };
         }
         Exchange {
             result,
             code: class.code,
-            announcement,
         }
     }
     /// Sends the request and waits for the answer. Beside it, the Master version that the request
@@ -233,9 +249,10 @@ impl GameClient {
         message: &[u8],
         metadata: &HeaderMap,
         observed: Observed,
-    ) -> Result<(Value, Option<Announcement>), AppError> {
+    ) -> Result<Answer, AppError> {
         let Decoded { mut value, unknown } = protocol.decode_answer(route, message)?;
-        self.note_unknown(protocol, route, message, unknown).await;
+        let region = self.settings.region;
+        unknown::note(&self.state, region, protocol, route, message, unknown).await;
         if route == WHOAMI
             && value.get("playerId").and_then(Value::as_str)
                 != caller.player().map(|auth| auth.player_id.as_str())
@@ -246,12 +263,16 @@ impl GameClient {
             normalize_servers(&protocol.pool, &mut value);
         }
         let announcement = if route == VERSION {
-            Some(self.adopt_version(&value, metadata, observed).await?)
+            Some(self.versions.adopt(&value, metadata, observed).await?)
         } else {
             None
         };
-        self.promote_snapshot(metadata, &protocol.status.version)
+        self.snapshots
+            .announced(metadata, &protocol.status.version)
             .await;
-        Ok((value, announcement))
+        Ok(Answer {
+            value,
+            announcement,
+        })
     }
 }

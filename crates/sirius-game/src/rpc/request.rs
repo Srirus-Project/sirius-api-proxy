@@ -1,6 +1,7 @@
 //! A call as an HTTP/2 request. The names, values and order of the headers are what the game sees,
 //! so the transcripts of `tests/fixtures/game-wire` pin them.
-use crate::{client::GameClient, kind::RpcKind, player::Auth, version::VersionHeaders};
+use super::Rpc;
+use crate::{kind::RpcKind, player::Auth, state::VersionHeaders};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{header::HeaderValue, Request};
@@ -63,7 +64,7 @@ fn frame(encoded: &[u8]) -> Vec<u8> {
     frame.extend_from_slice(encoded);
     frame
 }
-impl GameClient {
+impl Rpc {
     /// `remaining` is the time until the deadline of the call, and `versions` what
     /// [`RpcKind::headers`] lets this call state. A caller that cannot name what the call needs is
     /// refused.

@@ -1,6 +1,6 @@
-//! One configured Global account: its SDK identity and what follows from it. The fields stay inside
-//! of `login`; the rest of the crate sees the player to call as, a status and verdicts.
-use super::state::{LoginState, Session};
+//! One configured Global account: its SDK identity, what is remembered about its logins and what
+//! follows from both. The logins themselves are in [`crate::login`].
+use super::logins::{LoginState, Session};
 use crate::{
     codes::{version_signal, UNDER_MAINTENANCE},
     player::Auth,
@@ -41,12 +41,12 @@ pub(crate) struct LoginStatus {
     sdk_validated_at: Option<DateTime<Utc>>,
 }
 pub(crate) struct GlobalAccount {
-    pub(super) identity: Identity,
+    identity: Identity,
     /// The player that the identity file names for this region.
     expected_player_id: Option<String>,
-    pub(super) config: LoginConfig,
+    config: LoginConfig,
     /// The SDK session it shares with the other regions' accounts of the same identity.
-    pub(super) sdk: Arc<SdkSession>,
+    sdk: Arc<SdkSession>,
     state: Mutex<LoginState>,
 }
 impl GlobalAccount {
@@ -65,7 +65,17 @@ impl GlobalAccount {
             state: Mutex::new(LoginState::default()),
         })
     }
-    pub(super) fn state(&self) -> MutexGuard<'_, LoginState> {
+    pub(crate) fn identity(&self) -> &Identity {
+        &self.identity
+    }
+    pub(crate) fn sdk(&self) -> &SdkSession {
+        &self.sdk
+    }
+    /// How long one request to the SDK may take.
+    pub(crate) fn sdk_timeout(&self) -> Duration {
+        Duration::from_millis(self.config.sdk_timeout_ms)
+    }
+    pub(crate) fn state(&self) -> MutexGuard<'_, LoginState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// The ID of the SDK user.
@@ -77,7 +87,7 @@ impl GlobalAccount {
         let state = self.state();
         state.session().map(|session| self.player(account, session))
     }
-    pub(super) fn player(&self, account: &str, session: &Session) -> Auth {
+    pub(crate) fn player(&self, account: &str, session: &Session) -> Auth {
         Auth {
             account: account.to_owned(),
             player_id: session.player_id.clone(),
@@ -86,20 +96,20 @@ impl GlobalAccount {
         }
     }
     /// Whether `player_id` is the player that the identity file names, if it names one.
-    pub(super) fn expects(&self, player_id: &str) -> Option<bool> {
+    pub(crate) fn expects(&self, player_id: &str) -> Option<bool> {
         let expected = self.expected_player_id.as_ref();
         expected.map(|expected| expected == player_id)
     }
     /// When the next login may be attempted, if not now.
-    pub(super) fn next_login(&self, now: Instant) -> Option<Instant> {
+    pub(crate) fn next_login(&self, now: Instant) -> Option<Instant> {
         self.state().next_allowed(now, &self.config)
     }
     /// The refusal of the identity that is still in force.
-    pub(super) fn refusal(&self) -> Option<Refusal> {
+    pub(crate) fn refusal(&self) -> Option<Refusal> {
         let retry = seconds(self.config.sdk_refusal_retry_seconds);
         self.sdk.refusal(Utc::now(), retry)
     }
-    pub(super) fn keepalive_due(&self) -> bool {
+    pub(crate) fn keepalive_due(&self) -> bool {
         let interval = seconds(self.config.sdk_keepalive_seconds);
         self.sdk.keepalive_due(Utc::now(), interval)
     }

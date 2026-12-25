@@ -349,7 +349,8 @@ async fn quarantined_accounts_serve_retained_entries_only_within_stale_window() 
     // The first account serves the profile, so the second one fills the ranking entry.
     profile_call(&c).await.unwrap();
     c.call(route, json!({"musicId":"1"})).await.unwrap();
-    c.cool_down_accounts_for_test(Duration::from_secs(60));
+    c.test_accounts()
+        .cool_down_for_test(Duration::from_secs(60));
     let before = c.account_status().unwrap()["accounts"].clone();
     let value = c.call(route, json!({"musicId":"1"})).await.unwrap();
     assert_eq!(value["players"][0]["score"], 1);
@@ -390,7 +391,8 @@ async fn quarantined_accounts_serve_retained_entries_only_within_stale_window() 
         c.call(route, json!({"musicId":"1"})).await.unwrap()["players"][0]["score"],
         1
     );
-    c.cool_down_accounts_for_test(Duration::from_secs(60));
+    c.test_accounts()
+        .cool_down_for_test(Duration::from_secs(60));
     assert!(matches!(
         c.call(route, json!({"musicId":"1"})).await,
         Err(AppError::AccountUnavailable)

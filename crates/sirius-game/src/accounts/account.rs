@@ -1,7 +1,10 @@
 //! One account: whether it may be used, who uses it, and what the outcome of a call does to it.
-use super::{credentials::Credentials, health::Health};
+use super::{
+    credentials::Credentials,
+    global::{GlobalAccount, LoginStatus},
+    health::Health,
+};
 use crate::{
-    login::{GlobalAccount, LoginStatus},
     metrics,
     player::Auth,
     settings::PoolPolicy,
@@ -80,7 +83,7 @@ impl Account {
             None => AccountState::LoginNeeded,
         }
     }
-    /// The identity of an account that logs in. Only [`crate::login`] can do something with it.
+    /// The identity of an account that logs in. Only [`crate::login`] does something with it.
     pub(crate) fn global(&self) -> Option<&GlobalAccount> {
         self.credentials.global()
     }

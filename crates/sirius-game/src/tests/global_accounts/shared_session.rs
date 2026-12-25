@@ -1,9 +1,10 @@
 //! One SDK session per identity, shared by regions and kept across restarts.
 
 use crate::{
+    login::RevalidationGuard,
     tests::support::{
         count,
-        global::{global_config, global_pool, status, upstream, Upstream},
+        global::{global_config, global_pool, sdk_keepalive, status, upstream, Upstream},
         sdk::{
             identity_file, sdk_mock, SdkMock, ACCESS_KEY, REFRESHED_ID_TOKEN, SDK_HTTP_ERROR, UDID,
         },
@@ -375,13 +376,13 @@ async fn sdk_keepalive_revalidates_an_old_identity_once_across_regions() {
     let d = shared(true).await;
     // Never revalidated by this deployment: nothing is sent.
     let fresh = d.start();
-    assert_eq!(fresh[0].sdk_keepalive().await, 0);
+    assert_eq!(sdk_keepalive(&fresh[0]).await, 0);
     assert!(crate::keepalive::Worker::for_client(fresh[0].clone()).is_some());
     fresh[0].call(PLAYER_DATA, json!({})).await.unwrap();
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 1);
     assert!(status(&fresh[0])["sdk_validated_at"].is_string());
     // Recently revalidated: not due.
-    assert_eq!(fresh[1].sdk_keepalive().await, 0);
+    assert_eq!(sdk_keepalive(&fresh[1]).await, 0);
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 1);
     drop(fresh);
     // 21 days later (restart in between): both regions check concurrently, one
@@ -397,7 +398,7 @@ async fn sdk_keepalive_revalidates_an_old_identity_once_across_regions() {
         .iter()
         .map(|(_, f, _)| count(f, PLAYER_LOGIN))
         .collect();
-    let (a, b) = tokio::join!(clients[0].sdk_keepalive(), clients[1].sdk_keepalive());
+    let (a, b) = tokio::join!(sdk_keepalive(&clients[0]), sdk_keepalive(&clients[1]));
     assert_eq!(a + b, 1);
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 2);
     let after: Vec<usize> = d
@@ -409,7 +410,7 @@ async fn sdk_keepalive_revalidates_an_old_identity_once_across_regions() {
     let validated: chrono::DateTime<chrono::Utc> =
         serde_json::from_value(status(&clients[1])["sdk_validated_at"].clone()).unwrap();
     assert!(chrono::Utc::now() - validated < chrono::Duration::minutes(1));
-    assert_eq!(clients[0].sdk_keepalive().await, 0);
+    assert_eq!(sdk_keepalive(&clients[0]).await, 0);
     // The revalidated session serves the next login without another cache.login.
     clients[1].call(PLAYER_DATA, json!({})).await.unwrap();
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 2);
@@ -422,7 +423,7 @@ async fn sdk_keepalive_never_revalidates_a_refused_identity() {
     age_state(&d, 25, true);
     let clients = d.start();
     assert_eq!(status(&clients[0])["sdk_session"], "refused");
-    assert_eq!(clients[0].sdk_keepalive().await, 0);
+    assert_eq!(sdk_keepalive(&clients[0]).await, 0);
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 1);
 }
 
@@ -441,7 +442,7 @@ async fn sdk_keepalive_goes_on_while_the_game_demands_a_newer_client() {
     assert!(matches!(result, Err(AppError::AccountUnavailable)));
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 1);
     // The identity expires without it.
-    assert_eq!(clients[0].sdk_keepalive().await, 1);
+    assert_eq!(sdk_keepalive(&clients[0]).await, 1);
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 2);
     assert_eq!(count(f, PLAYER_LOGIN), 1);
 }
@@ -452,12 +453,11 @@ async fn sdk_keepalive_does_not_wait_for_the_session_of_a_running_call() {
     d.start()[0].call(PLAYER_DATA, json!({})).await.unwrap();
     age_state(&d, 21, false);
     let clients = d.start();
-    let account = clients[0].accounts.lock().unwrap().find("hk-guest");
-    let account = account.unwrap();
+    let account = clients[0].test_account("hk-guest");
     let running = account.lock_session().await;
     let metrics = sirius_testkit::metrics::Metrics::collect();
     let events = lines(async {
-        let keepalive = clients[0].sdk_keepalive();
+        let keepalive = sdk_keepalive(&clients[0]);
         let revalidated = tokio::time::timeout(Duration::from_secs(10), keepalive).await;
         assert_eq!(revalidated.unwrap(), 1);
     })
@@ -477,10 +477,9 @@ async fn sdk_keepalive_does_not_wait_for_the_session_of_a_running_call() {
     // then finds the result instead of asking the SDK once more.
     age_state(&d, 21, false);
     let clients = d.start();
-    let account = clients[0].accounts.lock().unwrap().find("hk-guest");
-    let account = account.unwrap();
+    let account = clients[0].test_account("hk-guest");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    let revalidating = account.global().unwrap().lock_revalidation(deadline);
+    let revalidating = RevalidationGuard::wait(account.global().unwrap(), deadline);
     let revalidating = revalidating.await.unwrap();
     let login = clients[1].call(PLAYER_DATA, json!({}));
     tokio::pin!(login);

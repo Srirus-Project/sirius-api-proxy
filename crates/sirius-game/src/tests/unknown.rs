@@ -120,7 +120,7 @@ async fn a_look_that_fails_leaves_the_answer_as_it_is() {
         status,
     };
     assert!(without_definitions.unknown(VERSION, &[]).is_err());
-    *c.protocol.write().unwrap() = Arc::new(without_definitions);
+    c.test_protocol().activate(without_definitions).unwrap();
     let events = lines(async {
         assert_eq!(version(&c).await, json!({"version":"master-fixture"}));
     })
