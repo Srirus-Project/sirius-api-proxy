@@ -91,7 +91,7 @@ jobs:
       - name: Run regression tests
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/test-target
-        run: cargo test --release --locked --workspace
+        run: cargo test --release --locked --workspace --no-fail-fast
 
       - name: Build release binary
         run: cargo build --release --locked -p sirius-api-proxy
