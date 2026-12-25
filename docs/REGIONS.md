@@ -98,7 +98,7 @@ Notes:
 - `GetPlayerData` responses include the Global-only fields `chatReportUsedToday` and `roomIds`.
 - Upgrading from the earlier two-RPC Global bundle changes field names and file names, so a
   running instance cannot hot-reload across that change, and a 1.2.1 binary refuses to start on
-  the old bundle (`Error: ProtocolDefinition`; after 1.3.7 the text names the region, the file and the
+  the old bundle (`Error: ProtocolDefinition`; since 1.4.0 the text names the region, the file and the
   reason). Replace a Global `protocol_directory` kept outside
   the release package with the package's `protocol/global/1.0.1`, then restart.
 

@@ -63,7 +63,7 @@ before. `CHANGELOG.md` says what to look at first, what behaves differently and 
 4. Use new settings only when the release stays.
 
 **Before you go back, remove every setting that the old release does not know.** Releases refuse a file
-with an unknown key and do not start. After 1.3.7 these are new:
+with an unknown key and do not start. 1.4.0 added these:
 
 | Remove | From | And change back |
 | --- | --- | --- |

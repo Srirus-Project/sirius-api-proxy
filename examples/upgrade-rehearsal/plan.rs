@@ -293,7 +293,7 @@ pub fn plan(root: &Path, outside: &Outside, postgres: &Postgres, sdk_port: u16) 
     }
 }
 
-/// The settings that are new after 1.3.7, each as the change that it makes to a file.
+/// The settings that are new in 1.4.0, each as the change that it makes to a file.
 pub fn new_settings(second: &str, registry: bool) -> Vec<(&'static str, Value)> {
     let owner = "REHEARSAL_MASTER_NOTIFY";
     let tokens = match registry {

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 **An upgrade from 1.3.7 needs no change of the configuration and no clean-up of the stored state. The same
 holds for the way back, as long as none of the four [new settings](#new-settings) is used.** Both were
