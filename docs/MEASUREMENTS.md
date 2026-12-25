@@ -5,14 +5,15 @@ tried. A measurement of the protocol codecs is in [PROTO_RELOAD.md](PROTO_RELOAD
 
 ## Memory allocator and gzip code of the image
 
-Measured in December 2026 after 1.3.7. The image keeps the memory allocator of musl and the gzip code of
-`miniz_oxide`. mimalloc 0.1.52 as the allocator and zlib-rs 0.6.10 for gzip are not used. The condition
-was a clear gain under a realistic load, about 5 %, without more memory.
+Measured in December 2026 after 1.3.7. The image allocates with mimalloc 0.1.52 in an economical setting,
+which the Dockerfile sets, and keeps the gzip code of `miniz_oxide`; zlib-rs 0.6.10 is not used. Builds that
+do not use musl keep the allocator of their system.
 
-- mimalloc saves a lot of CPU time but fails on memory. In an economical setting it halves the latency and
-  needs 1.5 MiB more after the start, 7 MiB more at rest after a load and twice the peak. None of nine
-  other combinations of its versions 2 and 3 with their options, which were measured in one round each,
-  came close to the memory of musl.
+- mimalloc saves a lot of CPU time and costs memory. In the economical setting it halves the latency and
+  needs 1.5 MiB more after the start, 7 MiB more at rest after a load and twice the peak. That is little for
+  the servers this runs on, so the speed decided. With its defaults the peak is eight times that of musl.
+  None of nine other combinations of its versions 2 and 3 with their options, which were measured in one
+  round each, came close to the memory of musl.
 - zlib-rs has no proven gain. At 40 requests a second it changes nothing outside the noise. A Master table
   with gzip takes 7 % less CPU time for one client, but it is 30 % larger. With many clients the
   differences are smaller than the noise.

@@ -2,6 +2,12 @@
 use sirius_api_proxy::cli::{self, account, database, dispatch, git, master, registry, serve};
 use std::process::ExitCode;
 
+/// The allocator of musl has one lock for all threads, which limits the requests a second.
+/// docs/MEASUREMENTS.md has the numbers and the settings of the image.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     sirius_http::health::mark_started();

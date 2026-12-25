@@ -38,6 +38,8 @@ COPY --from=builder /app/target/release/sirius-api-proxy /usr/local/bin/sirius-a
 COPY --from=builder /app/protocol /app/protocol
 RUN mkdir -p /app/master-data && chown sirius:sirius /app/master-data
 ENV SIRIUS_CONFIG_PATH=/app/sirius-api-config.yaml
+# With the defaults of mimalloc the service needs several times the memory, see docs/MEASUREMENTS.md.
+ENV MIMALLOC_ARENA_EAGER_COMMIT=0 MIMALLOC_ALLOW_THP=0 MIMALLOC_PURGE_DELAY=0
 ARG VERSION=dev
 LABEL org.opencontainers.image.version="${VERSION}"
 USER sirius

@@ -298,8 +298,11 @@ Messages, codes and fields that are not named above are the same.
 - The listener no longer uses `axum-server`. Its protocols, TLS settings and answers are the same.
 - The image is compiled with Rust 1.100. The oldest supported compiler stays 1.96 and has a CI job of
   its own.
-- The image keeps the memory allocator of musl and the gzip code of `miniz_oxide`. mimalloc and zlib-rs
-  were measured and are not used; the numbers are in `docs/MEASUREMENTS.md`.
+- The program in the Docker image allocates memory with mimalloc instead of the allocator of musl. The event
+  ranking gets about twice the requests a second with 32 clients, and a request at a moderate load needs less
+  than half the CPU time. It needs more memory: 1.5 MiB more after the start, 7 MiB more at rest after a load,
+  and a peak of 61 MiB instead of 29 under load. Other builds are unchanged. zlib-rs for gzip was measured
+  too and is not used; the numbers are in `docs/MEASUREMENTS.md`.
 - The Alpine packages of the image (`ca-certificates`, `git`, `openssh-keygen`, `tzdata`) are installed
   again for every image that CI tests and publishes, instead of coming from the build cache. The smoke
   test prints their versions. For a local image use `docker build --pull --no-cache-filter runtime .`.

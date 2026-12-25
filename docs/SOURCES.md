@@ -11,3 +11,7 @@ their origin. This project is not affiliated with or endorsed by the game's publ
 
 The standard Protobuf descriptor dependency retains Google's BSD notice in
 [LICENSE-protobuf](../LICENSE-protobuf), sourced from the upstream protobuf project.
+
+The program in the container image allocates with [mimalloc](https://github.com/microsoft/mimalloc) through its
+[Rust wrapper](https://github.com/purpleprotocol/mimalloc_rust); [LICENSE-mimalloc](../LICENSE-mimalloc) has both
+MIT notices. Other builds do not contain it.

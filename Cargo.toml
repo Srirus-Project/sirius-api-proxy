@@ -118,6 +118,7 @@ md-5 = { version = "0.11", default-features = false }
 metrics = "0.25"
 # Only the recorder and its text format. The default features bring a listener of their own and aws-lc.
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
+mimalloc = { version = "0.1.52", default-features = false }
 pbjson = "0.9"
 pbjson-build = "0.9"
 proc-macro2 = "1"
@@ -185,6 +186,9 @@ tokio = { workspace = true, features = ["full"] }
 tracing.workspace = true
 url.workspace = true
 yaml_serde.workspace = true
+
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc.workspace = true
 
 [dev-dependencies]
 sirius-telemetry = { workspace = true, features = ["test-support"] }
