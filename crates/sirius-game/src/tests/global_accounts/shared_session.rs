@@ -275,10 +275,28 @@ async fn regions_waiting_on_a_failed_cache_login_do_not_repeat_it() {
     let d = shared(false).await;
     d.sdk.codes.lock().unwrap().push_back(SDK_HTTP_ERROR);
     let clients = d.start();
-    let (a, b) = tokio::join!(
+    // The identity is held until both regions wait for it. Otherwise a slow machine could start the
+    // second call only after the login of the first has failed, and then it may try once more.
+    let metrics = sirius_testkit::metrics::Metrics::collect();
+    let account = clients[0].test_account("hk-guest");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let held = RevalidationGuard::wait(account.global().unwrap(), deadline).await;
+    let both_wait = async {
+        let waiter =
+            |region| format!(r#"sirius_game_lock_waiters{{region="{region}",lock="sdk_login"}} 1"#);
+        let expected = ["en", "hk"].map(waiter);
+        let waiters = || metrics.samples("sirius_game_lock_waiters");
+        while !expected.iter().all(|waiter| waiters().contains(waiter)) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(held.unwrap());
+    };
+    let (a, b, both_waited) = tokio::join!(
         clients[0].call(PLAYER_DATA, json!({})),
-        clients[1].call(PLAYER_DATA, json!({}))
+        clients[1].call(PLAYER_DATA, json!({})),
+        tokio::time::timeout(Duration::from_secs(10), both_wait)
     );
+    both_waited.unwrap();
     assert!(a.is_err() && b.is_err());
     // One SDK request for both regions; neither account is disabled.
     assert_eq!(d.sdk.count(sirius_global_sdk::CACHE_LOGIN), 1);
