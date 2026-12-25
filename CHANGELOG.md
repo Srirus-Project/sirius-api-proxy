@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The image is based on Alpine 3.25, which brings Git 2.56 and OpenSSH 10.6.
+
 ## 1.4.0
 
 **An upgrade from 1.3.7 needs no change of the configuration and no clean-up of the stored state. The same
