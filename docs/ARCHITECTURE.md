@@ -156,6 +156,8 @@ manifest uses has to go.
   names only those before it, and a new one needs its place there.
 - The root package has no protocol family checks, RPC names, SQL or file formats. The test finds the first
   two, and the manifest links no database client.
+- The modules of a crate do not need each other, neither directly nor through others: what two of them
+  need goes into one below both. `sirius-master` and the root package also list their order.
 - A crate does not re-export the modules of another crate.
 - Regions and families are compared by their types. Only the files listed there write out a name.
 - A source file has at most 500 lines without tests, and a `mod` declaration reaches every one.

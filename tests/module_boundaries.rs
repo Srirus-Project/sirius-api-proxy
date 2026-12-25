@@ -9,7 +9,11 @@ use sirius_testkit::{
     paths::workspace_root,
     sources::{sources, Part, Source, Word},
 };
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 /// The modules of the root package, lowest first. A module only names those before it.
 const ORDER: [&str; 5] = ["config", "adapters", "assembly", "cli", "main"];
@@ -131,6 +135,168 @@ fn names_written_out(source: &Source) -> Vec<String> {
     names
         .map(|word| problem(source, word, "ask Region or Family"))
         .collect()
+}
+
+/// The place of a file: its package, the module of the package that it belongs to and how many
+/// modules it is below the root. Nothing for the root itself and for a build script.
+fn place(path: &str) -> Option<(&str, &str, usize)> {
+    let (package, inside) = path.split_once("src/")?;
+    let inside = inside.strip_suffix(".rs")?;
+    let inside = inside.strip_suffix("/mod").unwrap_or(inside);
+    let mut modules = inside.split('/');
+    let module = modules.next()?;
+    (!matches!(inside, "lib" | "main")).then(|| (package, module, 1 + modules.count()))
+}
+/// The names that follow the root of the package in the paths of a file `depth` modules below it.
+fn named_from_the_root(source: &Source, depth: usize) -> Vec<&Word> {
+    let words = &source.words;
+    let text = |at: usize| words.get(at).map_or("", |word| &*word.text);
+    let mut names = Vec::new();
+    for start in 0..words.len() {
+        let mut at = start;
+        if text(at) == "crate" {
+            at += 1;
+        } else {
+            while text(at) == "super" && text(at + 1) == "::" {
+                at += 2;
+            }
+            // `at` is behind the last `super::`, or nowhere new.
+            if at != start + 2 * depth {
+                continue;
+            }
+            at -= 1;
+        }
+        if text(at) != "::" {
+            continue;
+        }
+        if text(at + 1) != "{" {
+            names.extend(words.get(at + 1));
+            continue;
+        }
+        let mut level = 0;
+        for (at, word) in words.iter().enumerate().skip(at + 1) {
+            match text(at) {
+                "{" => level += 1,
+                "}" => level -= 1,
+                _ if level == 1 && matches!(text(at - 1), "{" | ",") => names.push(word),
+                _ => {}
+            }
+            if level == 0 {
+                break;
+            }
+        }
+    }
+    names
+}
+/// What a root re-exports, by its name, with the module that it is from.
+fn re_exports(root: &Source) -> BTreeMap<&str, &str> {
+    let mut words = root.words.iter().map(|word| &*word.text);
+    let mut exports = BTreeMap::new();
+    while words.any(|word| word == "use") {
+        let Some(module) = words.next() else { break };
+        let names = words.by_ref().take_while(|word| *word != ";");
+        exports.extend(names.map(|name| (name, module)));
+    }
+    exports
+}
+/// The references between modules of one package that need each other, directly or through others.
+fn cycles(sources: &[Source]) -> Vec<String> {
+    let placed = sources.iter().filter_map(|s| Some((s, place(&s.path)?)));
+    let mut packages = BTreeMap::<&str, Vec<(&Source, &str, usize)>>::new();
+    for (source, (package, module, depth)) in placed {
+        let files = packages.entry(package).or_default();
+        files.push((source, module, depth));
+    }
+    let mut problems = Vec::new();
+    for (package, files) in packages {
+        let mut modules: BTreeSet<_> = files.iter().map(|(_, module, _)| *module).collect();
+        let root = format!("{package}src/lib.rs");
+        let root = sources.iter().find(|source| source.path == root);
+        let exports = root.map(re_exports).unwrap_or_default();
+        let mut references = Vec::new();
+        for (source, from, depth) in files {
+            for word in named_from_the_root(source, depth) {
+                let name = &*word.text;
+                let to = exports.get(name).copied().unwrap_or(name);
+                if to != from && modules.contains(to) {
+                    references.push((from, to, source, word));
+                }
+            }
+        }
+        // Takes away what nothing needs or what needs nothing, until only the cycles are left.
+        loop {
+            let left = modules.clone();
+            let within = |a: &str, b: &str| left.contains(a) && left.contains(b);
+            let needed: BTreeSet<_> = references
+                .iter()
+                .filter(|(from, to, ..)| within(from, to))
+                .map(|(from, to, ..)| (*from, *to))
+                .collect();
+            modules.retain(|module| {
+                needed.iter().any(|(from, _)| from == module)
+                    && needed.iter().any(|(_, to)| to == module)
+            });
+            if modules == left {
+                break;
+            }
+        }
+        let cyclic = references
+            .iter()
+            .filter(|(from, to, ..)| modules.contains(from) && modules.contains(to));
+        problems.extend(cyclic.map(|(from, to, source, word)| {
+            let why = format!("{from} and {to} are in a cycle, move what both need below them");
+            problem(source, word, &why)
+        }));
+    }
+    problems
+}
+
+#[test]
+fn the_modules_of_a_crate_do_not_need_each_other() {
+    none(cycles(&sources(Part::Program)));
+}
+
+#[test]
+fn a_cycle_of_modules_is_reported_with_file_and_line() {
+    let file = |path: &str, code: &str| {
+        let path = format!("crates/sirius-core/src/{path}.rs");
+        Source::of_program(&path, code)
+    };
+    let third = "use crate::{\n    below::{first, X},\n    first::Y,\n};";
+    for (second, reported) in [
+        ("use super::below;", None),
+        ("// crate::third", None),
+        (
+            "#[cfg(test)]\nmod tests {\n    use crate::third::Z;\n}",
+            None,
+        ),
+        ("let third = super::super::below::third;", None),
+        ("\nuse super::super::third;", Some("2: third")),
+        ("use crate::{below, third::Z};", Some("1: third")),
+        ("fn f() { crate::third::g() }", Some("1: third")),
+        ("use crate::Z;", Some("1: Z")),
+    ] {
+        let lib = "mod below;\npub use below::X;\npub use third::{Y, Z};";
+        let found = cycles(&[
+            file("lib", lib),
+            file("above", "use crate::{first, third};"),
+            file("below", "fn f() {}"),
+            file("first/mod", "use super::below;"),
+            file("first/second", second),
+            file("third", third),
+        ]);
+        let expected = reported.map(|place| {
+            [
+                format!("crates/sirius-core/src/first/second.rs:{place} - first and third"),
+                "crates/sirius-core/src/third.rs:3: first - third and first".to_owned(),
+            ]
+        });
+        let expected: Vec<_> = expected.into_iter().flatten().collect();
+        assert_eq!(found.len(), expected.len(), "{second}: {found:?}");
+        for (found, expected) in found.iter().zip(expected) {
+            assert!(found.starts_with(&expected), "{second}: {found}");
+        }
+    }
 }
 
 #[test]
